@@ -413,6 +413,110 @@ function filterLayerEligible(faces, movingSide, planeOrigin, planeNormal, layerS
   return set;
 }
 
+// ---------------------------------------------------------------------------
+// What does a pinch at point P actually grab?
+// A finger pinching a corner takes the layers whose paper has a real CORNER there.
+// A layer whose paper merely continues through P (P on a straight edge — even if a
+// crease split that edge into two faces — or inside the sheet) is not picked up.
+// ---------------------------------------------------------------------------
+
+function pointInPolyXY(px, py, pts) {
+  let inside = false;
+  for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+    const xi = pts[i].x, yi = pts[i].y, xj = pts[j].x, yj = pts[j].y;
+    if (((yi > py) !== (yj > py)) && (px < ((xj - xi) * (py - yi)) / (yj - yi + 1e-12) + xi)) inside = !inside;
+  }
+  return inside;
+}
+
+/**
+ * Per-layer description of the paper at a point: is the layer present there, and does
+ * it form a real corner (connected paper around the point spans < ~175°)?
+ * viewSign = +1 when looking at the front (+z), -1 from the back; result is sorted
+ * nearest-to-viewer first.
+ */
+export function analyzeGrabPoint(faces, pt, viewSign = 1) {
+  const eps = 1.5e-3;
+  const byLayer = new Map();
+  const getL = (layer) => {
+    let L = byLayer.get(layer);
+    if (!L) { L = { layer, present: false, covers: false, cornerFaces: [] }; byLayer.set(layer, L); }
+    return L;
+  };
+  faces.forEach((f, idx) => {
+    const n = f.pts.length;
+    let vIdx = -1;
+    for (let k = 0; k < n; k++) {
+      if (Math.hypot(f.pts[k].x - pt.x, f.pts[k].y - pt.y) < eps) { vIdx = k; break; }
+    }
+    if (vIdx >= 0) {
+      const P = f.pts[vIdx], A = f.pts[(vIdx + n - 1) % n], B = f.pts[(vIdx + 1) % n];
+      const ax = A.x - P.x, ay = A.y - P.y, bx = B.x - P.x, by = B.y - P.y;
+      const la = Math.hypot(ax, ay), lb = Math.hypot(bx, by);
+      if (la < 1e-9 || lb < 1e-9) return;
+      const ang = Math.acos(Math.max(-1, Math.min(1, (ax * bx + ay * by) / (la * lb))));
+      const L = getL(f.layer);
+      L.present = true;
+      L.cornerFaces.push({ idx, ang });
+      return;
+    }
+    // On an edge interior or strictly inside: this layer continues straight through the point
+    let onEdge = false;
+    for (let k = 0; k < n && !onEdge; k++) {
+      const a = f.pts[k], b = f.pts[(k + 1) % n];
+      const ex = b.x - a.x, ey = b.y - a.y;
+      const len2 = ex * ex + ey * ey;
+      if (len2 < 1e-12) continue;
+      const tt = ((pt.x - a.x) * ex + (pt.y - a.y) * ey) / len2;
+      if (tt <= 0 || tt >= 1) continue;
+      if (Math.hypot(pt.x - (a.x + ex * tt), pt.y - (a.y + ey * tt)) < eps) onEdge = true;
+    }
+    if (onEdge || pointInPolyXY(pt.x, pt.y, f.pts)) {
+      const L = getL(f.layer);
+      L.present = true;
+      L.covers = true;
+    }
+  });
+  const out = [];
+  for (const L of byLayer.values()) {
+    // Join same-layer faces that are physically the same paper around the point (shared UV
+    // edge) and add up their angles: two 90° pieces split by a crease = a straight edge.
+    const groups = [];
+    const used = new Set();
+    for (const cf of L.cornerFaces) {
+      if (used.has(cf.idx)) continue;
+      const group = [cf];
+      used.add(cf.idx);
+      for (let qi = 0; qi < group.length; qi++) {
+        for (const other of L.cornerFaces) {
+          if (used.has(other.idx)) continue;
+          if (facesShareUVEdge(faces[group[qi].idx], faces[other.idx])) { used.add(other.idx); group.push(other); }
+        }
+      }
+      groups.push(group.reduce((acc, g) => acc + g.ang, 0));
+    }
+    const sharpCorner = groups.some(sum => sum < (175 * Math.PI) / 180);
+    const straightOrFlat = L.covers || groups.some(sum => sum >= (175 * Math.PI) / 180);
+    out.push({ layer: L.layer, present: L.present, corner: sharpCorner, continuous: straightOrFlat });
+  }
+  out.sort((a, b) => (b.layer - a.layer) * viewSign);
+  return out;
+}
+
+/**
+ * Layer to fold on its own when the user pinches `pt`, or null for the whole stack:
+ * the nearest layer has a real corner at the point while some layer beneath it does not
+ * (it just continues under the flap), so only the flap was picked up.
+ */
+export function suggestGrabLayer(faces, pt, viewSign = 1) {
+  const info = analyzeGrabPoint(faces, pt, viewSign).filter(l => l.present);
+  if (info.length < 2) return null;
+  const top = info[0];
+  if (!top.corner || top.continuous) return null;
+  const someBelowNotCorner = info.slice(1).some(l => !l.corner || l.continuous);
+  return someBelowNotCorner ? top.layer : null;
+}
+
 /**
  * Extract 2D UV crease segment generated when a polygon is split by a plane.
  */
