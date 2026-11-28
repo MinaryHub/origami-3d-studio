@@ -1,6 +1,6 @@
 import fs from 'fs';
 import { ORIGAMI_CATALOG } from '../src/kinematicModels.js';
-import { compilePlanarTimeline, computeSnapPoints, compilePlanarStep, createInitialPaper, estimateBendRadius, bendTipOffset, paperAreaBySide } from '../src/planarEngine.js';
+import { compilePlanarTimeline, computeSnapPoints, compilePlanarStep, createInitialPaper, estimateBendRadius, bendTipOffset, paperAreaBySide, suggestGrabLayer, analyzeGrabPoint } from '../src/planarEngine.js';
 import { GifEncoder } from '../src/gifEncoder.js';
 import { dist } from '../src/math3d.js';
 
@@ -537,6 +537,41 @@ console.log('\n=== 11. Verifying Scissors Cut (fold -> snip -> unfold keeps the 
   ]);
   assert(Math.abs(uvArea(tl2.finalState.faces) - 0.955) < 1e-6 && !covers(tl2.finalState.faces, 0, 0), 'step-by-step unfolding keeps the hole too');
   console.log('  [OK] Scissors cut through all layers, cut masks survive unfold (kirigami), animation & bookkeeping verified');
+}
+
+console.log('\n=== 12. Verifying Pinch Grab Analysis (flap corner vs. whole-stack corner) ===');
+{
+  const P = (x, y) => ({ x, y, z: 0 });
+  const U = (u, v) => ({ u, v });
+  // Base sheet split by a vertical crease (two faces meeting at (0,-1) on a straight edge) + a flap tip on top
+  const faces = [
+    { pts: [P(-1, -1), P(0, -1), P(0, 0), P(-1, 0)], uvs: [U(0, 0), U(0.5, 0), U(0.5, 0.5), U(0, 0.5)], layer: 0 },
+    { pts: [P(0, -1), P(1, -1), P(1, 0), P(0, 0)], uvs: [U(0.5, 0), U(1, 0), U(1, 0.5), U(0.5, 0.5)], layer: 0 },
+    { pts: [P(-0.5, 0), P(0.5, 0), P(0, -1)], uvs: [U(0.25, 0.5), U(0.75, 0.5), U(0.5, 1)], layer: 1 },
+  ];
+  const info = analyzeGrabPoint(faces, P(0, -1));
+  assert(info[0].layer === 1 && info[0].corner, 'flap tip is a real corner of the top layer');
+  assert(!info[1].corner && info[1].continuous, 'crease-split base edge counts as a straight edge, not a corner');
+  assert(suggestGrabLayer(faces, P(0, -1)) === 1, 'pinching a flap tip resting on a straight edge grabs only the flap');
+  assert(suggestGrabLayer(faces, P(-1, -1)) === null, 'a corner of the base sheet alone grabs the whole stack');
+  // Folded triangle: both layers share the corner -> whole stack
+  const tri = compilePlanarTimeline({ width: 2, height: 2 }, [{ type: 'valley', p1: [-1, 1], p2: [1, -1], side: 1, angleDeg: 180 }]).finalState;
+  assert(suggestGrabLayer(tri.faces, P(-1, -1)) === null, 'shared corner of a folded triangle grabs both layers');
+  // Reported case: inverted-triangle flap (half fold + both top-layer corners folded in) — tip folds alone
+  const env = compilePlanarTimeline({ width: 2, height: 2 }, [
+    { type: 'precrease', p1: [0, -1], p2: [0, 1], side: 1 },
+    { type: 'valley', p1: [-1, 0], p2: [1, 0], side: 1, angleDeg: 180 },
+    { type: 'valley', p1: [0, -1], p2: [-1, 0], side: 1, angleDeg: 180, layerScope: 'top' },
+    { type: 'valley', p1: [0, -1], p2: [1, 0], side: -1, angleDeg: 180, layerScope: 'top' },
+  ]).finalState;
+  const g = suggestGrabLayer(env.faces, P(0, -1));
+  assert(g !== null, 'inverted-triangle tip on the folded edge is recognised as a flap grab');
+  const tipFold = compilePlanarStep(env, { type: 'valley', p1: [-1, -0.6], p2: [1, -0.6], side: -1, angleDeg: 180, layerScope: 'top', targetLayer: g, seedPoint: [0, -1] });
+  const allFold = compilePlanarStep(env, { type: 'valley', p1: [-1, -0.6], p2: [1, -0.6], side: -1, angleDeg: 180, layerScope: 'all' });
+  const lowBase = (st) => st.endState.faces.filter(f => Math.min(...f.pts.map(p => p.y)) < -0.99).length;
+  assert(lowBase(tipFold) > 0, 'flap-only fold leaves the base sheet below the crease in place');
+  assert(lowBase(allFold) === 0, 'whole-stack fold would have lifted everything below the crease');
+  console.log('  [OK] Pinch grab picks only a flap whose corner rests on a straight edge; shared corners still grab the stack');
 }
 
 console.log(`\nSUMMARY: ${passed} passed, ${failed} failed`);

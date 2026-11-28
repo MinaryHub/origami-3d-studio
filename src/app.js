@@ -6,7 +6,7 @@
 // ============================================================================
 
 import { v3, sub, dot, cross, norm, screenToPlane, worldToCamera, projectPoint, splitPolygonByPlane } from './math3d.js';
-import { compilePlanarTimeline, compilePlanarStep, computeSnapPoints, createInitialPaper, estimateBendRadius, bendTipOffset, paperAreaBySide } from './planarEngine.js';
+import { compilePlanarTimeline, compilePlanarStep, computeSnapPoints, createInitialPaper, estimateBendRadius, bendTipOffset, paperAreaBySide, suggestGrabLayer } from './planarEngine.js';
 import { ORIGAMI_CATALOG, PAPER_PRESETS } from './kinematicModels.js';
 import { renderOrigami3D, renderCreasePattern2D, computeLayerThick, isScreenPointOccluded } from './renderer3d.js';
 import { GifEncoder } from './gifEncoder.js';
@@ -1314,6 +1314,7 @@ export function initOrigamiStudio() {
     };
     const snapKey = snapTarget ? (snapKeyMap[snapTarget.kind] || 'snapMid') : '';
     const labelKeys = [];
+    if (state.dragAutoFlap && state.freeLayerScope === 'all') labelKeys.push('autoFlapLabel');
     if (snapKey) labelKeys.push(snapKey);
     state.dragSnapped = !!snapTarget;
 
@@ -1839,8 +1840,14 @@ export function initOrigamiStudio() {
         state.dragFoldActive = true;
         state.dragShiftFlip = !!e.shiftKey;
         state.dragAltFree = !!e.altKey;
-        state.dragPickedLayer = pickFrontMostLayerAt(x, y, snap, w, h);
-        state.dragAutoFlap = state.freeLayerScope === 'all' && isRaisedInteriorFlapSnap(snap);
+        // In "All layers" mode a pinch still only picks up what the fingers hold: if the
+        // nearest layer has a real corner here and paper beneath merely continues under it,
+        // only that flap is grabbed (the physical closure adds anything hinged to it).
+        const grabLayer = (state.freeLayerScope === 'all' && snap && state.compiledPlanar)
+          ? suggestGrabLayer(state.compiledPlanar.finalState.faces, startPt, isViewingBackSide() ? -1 : 1)
+          : null;
+        state.dragPickedLayer = grabLayer ?? pickFrontMostLayerAt(x, y, snap, w, h);
+        state.dragAutoFlap = state.freeLayerScope === 'all' && (grabLayer !== null || isRaisedInteriorFlapSnap(snap));
         state.dragCancelZone = false;
         state.lastSnapId = '';
         state.dragStart = startPt;
