@@ -386,7 +386,12 @@ function sortFacesBackToFront(items) {
     return a.layerKey - b.layerKey;
   });
 
-  if (n > 480) return items;
+  // Beyond this, fall back to stacking order: for flat-folded paper the layer index alone
+  // is the correct back-to-front order (far better than average depth, which flips stacked
+  // layers as the view turns).
+  if (n > 6000) {
+    return items.slice().sort((a, b) => (a.layerKey - b.layerKey) || (b.avgZ - a.avgZ));
+  }
 
   const adj = Array.from({ length: n }, () => []);
   const indeg = new Int32Array(n);
@@ -404,99 +409,190 @@ function sortFacesBackToFront(items) {
     return 2; // straddling
   };
 
+  // Plane clusters: faces lying in (almost) the same plane — e.g. every layer of a flat-folded
+  // model — are ordered purely by layer, exactly what the pairwise rule below would decide for
+  // each overlapping pair. Chaining them by layer replaces O(n²) overlap tests with O(n).
+  const clusterOf = new Int32Array(n).fill(-1);
+  const clusters = [];
   for (let i = 0; i < n; i++) {
+    const it = items[i];
+    if (it.isSpine) continue;
+    let nrm = it.worldNormal;
+    if (nrm.z < -1e-9 || (Math.abs(nrm.z) <= 1e-9 && (nrm.y < 0 || (nrm.y === 0 && nrm.x < 0)))) nrm = scale(nrm, -1);
+    const c = it.planeCenter || polyCentroid(it.worldPts);
+    let found = -1;
+    for (let k = 0; k < clusters.length; k++) {
+      const cl = clusters[k];
+      if (dot(cl.n, nrm) > 0.996 && Math.abs(dot(cl.n, sub(c, cl.c))) < 0.012) { found = k; break; }
+    }
+    if (found === -1) { clusters.push({ n: nrm, c, members: [] }); found = clusters.length - 1; }
+    clusterOf[i] = found;
+    clusters[found].members.push(i);
+  }
+
+  const processPair = (i, j) => {
     const A = items[i];
-    for (let j = i + 1; j < n; j++) {
-      const B = items[j];
-      // Fast 2D screen bounding-box rejection
-      if (A.maxX <= B.minX + 0.3 || B.maxX <= A.minX + 0.3 ||
-          A.maxY <= B.minY + 0.3 || B.maxY <= A.minY + 0.3) {
-        continue;
-      }
-      // Exact 2D convex polygon interior overlap test (eliminates diagonal & edge-sharing false cycles!)
-      if (!polysOverlap2D(A.scrPts, B.scrPts)) {
-        continue;
-      }
+    const B = items[j];
+    if (clusterOf[i] >= 0 && clusterOf[i] === clusterOf[j]) return; // handled by the layer chain
+    // Fast 2D screen bounding-box rejection
+    if (A.maxX <= B.minX + 0.3 || B.maxX <= A.minX + 0.3 ||
+        A.maxY <= B.minY + 0.3 || B.maxY <= A.minY + 0.3) {
+      return;
+    }
+    // Exact 2D convex polygon interior overlap test (eliminates diagonal & edge-sharing false cycles!)
+    if (!polysOverlap2D(A.scrPts, B.scrPts)) {
+      return;
+    }
 
-      // Spine vs sheet: never let a buried fold spine punch through a covering front sheet
-      if (A.isSpine !== B.isSpine) {
-        const spine = A.isSpine ? A : B;
-        const sheet = A.isSpine ? B : A;
-        const spineIdx = A.isSpine ? i : j;
-        const sheetIdx = A.isSpine ? j : i;
-        if (sheet.layerKey > spine.spineMaxLayerKey + 0.05) {
-          adj[spineIdx].push(sheetIdx); indeg[sheetIdx]++; continue;
-        }
-        if (sheet.layerKey < spine.spineMinLayerKey - 0.05) {
-          adj[sheetIdx].push(spineIdx); indeg[spineIdx]++; continue;
-        }
+    // Spine vs sheet: never let a buried fold spine punch through a covering front sheet
+    if (A.isSpine !== B.isSpine) {
+      const spine = A.isSpine ? A : B;
+      const sheet = A.isSpine ? B : A;
+      const spineIdx = A.isSpine ? i : j;
+      const sheetIdx = A.isSpine ? j : i;
+      if (sheet.layerKey > spine.spineMaxLayerKey + 0.05) {
+        adj[spineIdx].push(sheetIdx); indeg[sheetIdx]++; return;
       }
-
-      // Parallel stacked paper sheets -> order strictly by layerKey (immune to large-vs-small avgZ distortion!)
-      if (!A.isSpine && !B.isSpine && Math.abs(dot(A.camNormal, B.camNormal)) > 0.992) {
-        const planeDist = Math.abs(dot(sub(A.camCenter, B.camCenter), B.camNormal));
-        if (planeDist < 0.022 && Math.abs(A.layerKey - B.layerKey) > 1e-4) {
-          if (A.layerKey < B.layerKey) { adj[i].push(j); indeg[j]++; }
-          else { adj[j].push(i); indeg[i]++; }
-          continue;
-        }
+      if (sheet.layerKey < spine.spineMinLayerKey - 0.05) {
+        adj[sheetIdx].push(spineIdx); indeg[spineIdx]++; return;
       }
+    }
 
-      // Fast depth interval separation (cam Z: larger = farther)
-      if (A.minZ > B.maxZ + 1e-4) {
-        adj[i].push(j); indeg[j]++; continue;
-      }
-      if (B.minZ > A.maxZ + 1e-4) {
-        adj[j].push(i); indeg[i]++; continue;
-      }
-
-      // Plane test in camera space
-      const aVsB = planeSide(A.camPts, B.camCenter, B.camNormal);
-      if (aVsB === -1) { adj[i].push(j); indeg[j]++; continue; }
-      if (aVsB === 1) { adj[j].push(i); indeg[i]++; continue; }
-
-      const bVsA = planeSide(B.camPts, A.camCenter, A.camNormal);
-      if (bVsA === 1) { adj[i].push(j); indeg[j]++; continue; }
-      if (bVsA === -1) { adj[j].push(i); indeg[i]++; continue; }
-
-      // Coplanar fallback -> sort by signed layerKey
-      if (aVsB === 0 || bVsA === 0) {
+    // Parallel stacked paper sheets -> order strictly by layerKey (immune to large-vs-small avgZ distortion!)
+    if (!A.isSpine && !B.isSpine && Math.abs(dot(A.camNormal, B.camNormal)) > 0.992) {
+      const planeDist = Math.abs(dot(sub(A.camCenter, B.camCenter), B.camNormal));
+      if (planeDist < 0.022 && Math.abs(A.layerKey - B.layerKey) > 1e-4) {
         if (A.layerKey < B.layerKey) { adj[i].push(j); indeg[j]++; }
-        else if (B.layerKey < A.layerKey) { adj[j].push(i); indeg[i]++; }
+        else { adj[j].push(i); indeg[i]++; }
+        return;
+      }
+    }
+
+    // Fast depth interval separation (cam Z: larger = farther)
+    if (A.minZ > B.maxZ + 1e-4) {
+      adj[i].push(j); indeg[j]++; return;
+    }
+    if (B.minZ > A.maxZ + 1e-4) {
+      adj[j].push(i); indeg[i]++; return;
+    }
+
+    // Plane test in camera space
+    const aVsB = planeSide(A.camPts, B.camCenter, B.camNormal);
+    if (aVsB === -1) { adj[i].push(j); indeg[j]++; return; }
+    if (aVsB === 1) { adj[j].push(i); indeg[i]++; return; }
+
+    const bVsA = planeSide(B.camPts, A.camCenter, A.camNormal);
+    if (bVsA === 1) { adj[i].push(j); indeg[j]++; return; }
+    if (bVsA === -1) { adj[j].push(i); indeg[i]++; return; }
+
+    // Coplanar fallback -> sort by signed layerKey
+    if (aVsB === 0 || bVsA === 0) {
+      if (A.layerKey < B.layerKey) { adj[i].push(j); indeg[j]++; }
+      else if (B.layerKey < A.layerKey) { adj[j].push(i); indeg[i]++; }
+    }
+  };
+
+  for (const cl of clusters) {
+    if (cl.members.length < 2) continue;
+    const m = cl.members.slice().sort((a, b) => (items[a].layerKey - items[b].layerKey) || (a - b));
+    // One chain in layer order (faces within one layer never overlap, so any order among them is fine)
+    for (let k = 1; k < m.length; k++) {
+      adj[m[k - 1]].push(m[k]);
+      indeg[m[k]]++;
+    }
+  }
+
+  // Broad phase: uniform screen grid so only faces that can actually overlap are compared
+  // (keeps the exact depth ordering affordable for many-step models with 1000+ faces).
+  let gMinX = Infinity, gMinY = Infinity, areaSum = 0;
+  for (const it of items) {
+    if (it.minX < gMinX) gMinX = it.minX;
+    if (it.minY < gMinY) gMinY = it.minY;
+    areaSum += Math.max(1, (it.maxX - it.minX) * (it.maxY - it.minY));
+  }
+  const cell = Math.max(24, Math.min(320, Math.sqrt(areaSum / n) * 1.5));
+  const grid = new Map();
+  const stamp = new Int32Array(n).fill(-1);
+  for (let i = 0; i < n; i++) {
+    const it = items[i];
+    const cx0 = Math.floor((it.minX - gMinX) / cell), cx1 = Math.floor((it.maxX - gMinX) / cell);
+    const cy0 = Math.floor((it.minY - gMinY) / cell), cy1 = Math.floor((it.maxY - gMinY) / cell);
+    for (let cx = cx0; cx <= cx1; cx++) {
+      for (let cy = cy0; cy <= cy1; cy++) {
+        const key = cx * 100003 + cy;
+        let bucket = grid.get(key);
+        if (!bucket) { bucket = []; grid.set(key, bucket); }
+        for (let b = 0; b < bucket.length; b++) {
+          const j = bucket[b];
+          if (stamp[j] === i) continue;
+          stamp[j] = i;
+          processPair(j, i);
+        }
+        bucket.push(i);
       }
     }
   }
 
   // Kahn's topological sort: among ready nodes (indeg === 0), prefer lowest layerKey
   // so coplanar stacked paper layers stay contiguous for unified flap shadows,
-  // while preserving avgZ descending order within the same layer.
-  const visited = new Uint8Array(n);
-  const result = [];
-  for (let step = 0; step < n; step++) {
-    let pick = -1;
-    let pickLayer = Infinity;
-    for (let i = 0; i < n; i++) {
-      if (!visited[i] && indeg[i] === 0) {
-        if (pick === -1 || items[i].layerKey < pickLayer - 0.05) {
-          pick = i;
-          pickLayer = items[i].layerKey;
-        }
+  // while preserving avgZ descending order within the same layer. (Binary heap.)
+  const before = (a, b) => {
+    const la = items[a].layerKey, lb = items[b].layerKey;
+    if (Math.abs(la - lb) > 0.05) return la < lb;
+    return a < b;
+  };
+  const heap = [];
+  const push = (v) => {
+    heap.push(v);
+    let k = heap.length - 1;
+    while (k > 0) {
+      const p = (k - 1) >> 1;
+      if (!before(heap[k], heap[p])) break;
+      [heap[k], heap[p]] = [heap[p], heap[k]];
+      k = p;
+    }
+  };
+  const pop = () => {
+    const top = heap[0];
+    const last = heap.pop();
+    if (heap.length > 0) {
+      heap[0] = last;
+      let k = 0;
+      for (;;) {
+        const l = 2 * k + 1, r = l + 1;
+        let m = k;
+        if (l < heap.length && before(heap[l], heap[m])) m = l;
+        if (r < heap.length && before(heap[r], heap[m])) m = r;
+        if (m === k) break;
+        [heap[k], heap[m]] = [heap[m], heap[k]];
+        k = m;
       }
     }
+    return top;
+  };
+  const visited = new Uint8Array(n);
+  for (let i = 0; i < n; i++) if (indeg[i] === 0) push(i);
+  const result = [];
+  while (result.length < n) {
+    let pick = -1;
+    while (heap.length > 0) {
+      const c = pop();
+      if (!visited[c]) { pick = c; break; }
+    }
     if (pick === -1) {
+      // Cycle: break it at the node with the fewest unresolved predecessors
       let bestDeg = Infinity;
       for (let i = 0; i < n; i++) {
-        if (!visited[i] && indeg[i] < bestDeg) {
-          bestDeg = indeg[i];
-          pick = i;
-        }
+        if (!visited[i] && indeg[i] < bestDeg) { bestDeg = indeg[i]; pick = i; }
       }
     }
     visited[pick] = 1;
     result.push(items[pick]);
     const neighbors = adj[pick];
     for (let k = 0; k < neighbors.length; k++) {
-      indeg[neighbors[k]]--;
+      const nb = neighbors[k];
+      indeg[nb]--;
+      if (indeg[nb] === 0 && !visited[nb]) push(nb);
     }
   }
 
@@ -873,8 +969,12 @@ export function renderOrigami3D(ctx, width, height, frameData, options = {}) {
   };
 
   const paperPattern = (!showWireframe && paperTexture) ? getPaperPattern(ctx) : null;
+  // Heavily folded models (hundreds of faces) switch to a lighter material pass so orbiting
+  // stays smooth: one texture pass over the whole silhouette, no per-face edge shading, and
+  // a single, tighter contact shadow.
   const MatrixCtor = typeof DOMMatrix !== 'undefined' ? DOMMatrix : null;
-  const paperMaterial = !showWireframe && paperTexture;
+  const heavyModel = paperItems.length > 240;
+  const paperMaterial = !showWireframe && paperTexture && !heavyModel;
 
   // Screen-space direction toward the key light (for emboss lips & rim highlights)
   const keyCam = worldToCamera(add(cam.eye, studioLights.keyLight), cam);
@@ -1077,7 +1177,11 @@ export function renderOrigami3D(ctx, width, height, frameData, options = {}) {
       const tilt = 1 - Math.abs(first.worldNormal.z);
       const isTilted = tilt > 0.04;
       const isLiftedGroup = !!liftedSet && liftedSet.has(first);
-      if (showShadow && (isRaised || isTilted) && !first.isBendStrip && !isLiftedGroup) {
+      let groupArea = 0;
+      if (heavyModel) {
+        for (let r = idx; r < end; r++) groupArea += (drawSeq[r].maxX - drawSeq[r].minX) * (drawSeq[r].maxY - drawSeq[r].minY);
+      }
+      if (showShadow && (isRaised || isTilted) && !first.isBendStrip && !isLiftedGroup && (!heavyModel || groupArea > 120)) {
         ctx.save();
         ctx.beginPath();
         for (let r = idx; r < end; r++) tracePoly(drawSeq[r].scrPts);
@@ -1087,12 +1191,13 @@ export function renderOrigami3D(ctx, width, height, frameData, options = {}) {
         ctx.shadowColor = isDark
           ? (isTilted ? 'rgba(0, 0, 0, 0.45)' : 'rgba(0, 0, 0, 0.40)')
           : (isTilted ? 'rgba(42, 28, 16, 0.22)' : 'rgba(42, 28, 16, 0.22)');
-        ctx.shadowBlur = (isTilted ? (4.4 + tilt * 6.4) : 5.0) * dprS;
+        ctx.shadowBlur = heavyModel ? 0 : (isTilted ? (4.4 + tilt * 6.4) : 5.0) * dprS;
+        if (heavyModel) ctx.shadowColor = isDark ? 'rgba(0, 0, 0, 0.30)' : 'rgba(42, 28, 16, 0.13)';
         ctx.shadowOffsetX = (isTilted ? (1.3 + tilt * 2.6) : 1.2) * dprS;
         ctx.shadowOffsetY = (isTilted ? (1.9 + tilt * 3.6) : 1.8) * dprS;
         ctx.fillStyle = first.shaded.fill;
         ctx.fill();
-        if (!isTilted) {
+        if (!isTilted && !heavyModel) {
           ctx.shadowColor = isDark ? 'rgba(0, 0, 0, 0.45)' : 'rgba(42, 28, 16, 0.20)';
           ctx.shadowBlur = 1.4 * dprS;
           ctx.shadowOffsetX = 0.5 * dprS;
@@ -1125,7 +1230,7 @@ export function renderOrigami3D(ctx, width, height, frameData, options = {}) {
         ctx.lineWidth = it.isBendStrip ? 0.9 : 0.55;
         ctx.stroke();
 
-        if (paperPattern && MatrixCtor && (spanW > 3 || spanH > 3)) {
+        if (paperPattern && MatrixCtor && !heavyModel && (spanW > 3 || spanH > 3)) {
           const m = faceTextureMatrix(it.origFace, it.scrPts);
           if (m) {
             try {
@@ -1235,6 +1340,29 @@ export function renderOrigami3D(ctx, width, height, frameData, options = {}) {
 
       idx = end;
     }
+  }
+
+  // 4c'. Heavy models: a single fibre-texture pass over the whole visible paper silhouette
+  if (heavyModel && paperPattern && !showWireframe) {
+    try {
+      paperPattern.setTransform(new (typeof DOMMatrix !== 'undefined' ? DOMMatrix : Object)([1.6, 0, 0, 1.6, 0, 0]));
+    } catch { /* ignore */ }
+    ctx.save();
+    ctx.beginPath();
+    for (const it of paperItems) {
+      const pts = it.scrPts;
+      let a2 = 0;
+      for (let k = 0; k < pts.length; k++) { const a = pts[k], b = pts[(k + 1) % pts.length]; a2 += a.x * b.y - b.x * a.y; }
+      const ordered = a2 < 0 ? pts.slice().reverse() : pts;
+      ctx.moveTo(ordered[0].x, ordered[0].y);
+      for (let k = 1; k < ordered.length; k++) ctx.lineTo(ordered[k].x, ordered[k].y);
+      ctx.closePath();
+    }
+    ctx.globalCompositeOperation = 'soft-light';
+    ctx.globalAlpha = 0.8;
+    ctx.fillStyle = paperPattern;
+    ctx.fill('nonzero');
+    ctx.restore();
   }
 
   // 4d. Fresh-crease "press" flash: a soft sheen that sweeps along a crease the
