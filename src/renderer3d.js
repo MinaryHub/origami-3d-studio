@@ -941,6 +941,13 @@ export function renderOrigami3D(ctx, width, height, frameData, options = {}) {
           if (!itemA.origFace.bent && !itemB.origFace.bent) {
             (itemA.ridgeEdges || (itemA.ridgeEdges = []))[ea.ei] = true;
             (itemB.ridgeEdges || (itemB.ridgeEdges = []))[eb.ei] = true;
+            // Folded flat (180°): the two layers are ONE sheet wrapped round the fold. Remember
+            // the matching edge so it renders as one rounded bend, not two cut edges.
+            if (normDot < -0.9) {
+              const rev = uvMatch(ea.u1, eb.u2);
+              (itemA.rimPartner || (itemA.rimPartner = []))[ea.ei] = { item: itemB, s1: sb1, s2: sb2 };
+              (itemB.rimPartner || (itemB.rimPartner = []))[eb.ei] = { item: itemA, s1: rev ? ea.s2 : ea.s1, s2: rev ? ea.s1 : ea.s2 };
+            }
           }
 
           const a1 = ea.w1, a2 = ea.w2;
@@ -1142,6 +1149,56 @@ export function renderOrigami3D(ctx, width, height, frameData, options = {}) {
       ctx.fillStyle = g;
       ctx.fill();
     }
+    ctx.restore();
+  };
+
+  const drawFoldRim = (it, e, partner) => {
+    const pts = it.scrPts;
+    const n = pts.length;
+    const a = pts[e], b = pts[(e + 1) % n];
+    const pa = partner.s1, pb = partner.s2;
+    const ex = b.x - a.x, ey = b.y - a.y;
+    const el = Math.hypot(ex, ey);
+    if (el < 2) return;
+    let cx = 0, cy = 0;
+    for (let k = 0; k < n; k++) { cx += pts[k].x; cy += pts[k].y; }
+    cx /= n; cy /= n;
+    let nx = -ey / el, ny = ex / el;
+    if ((cx - (a.x + b.x) * 0.5) * nx + (cy - (a.y + b.y) * 0.5) * ny > 0) { nx = -nx; ny = -ny; } // outward
+    const gap = Math.max(Math.hypot(pa.x - a.x, pa.y - a.y), Math.hypot(pb.x - b.x, pb.y - b.y));
+    if (gap > 14) return; // layers far apart on screen: not a tight flat fold
+    const pxPerUnit = it.avgScale || 200;
+    const w = Math.max(2.2, Math.min(6.5, gap + 1.4 + pxPerUnit * 0.004));
+    // centre line of the bend, bulging slightly past the fold line
+    const out = w * 0.22;
+    const c1 = { x: (a.x + pa.x) * 0.5 + nx * out, y: (a.y + pa.y) * 0.5 + ny * out };
+    const c2 = { x: (b.x + pb.x) * 0.5 + nx * out, y: (b.y + pb.y) * 0.5 + ny * out };
+    ctx.save();
+    ctx.lineCap = 'round';
+    // the wrapped paper surface
+    ctx.beginPath();
+    ctx.moveTo(c1.x, c1.y);
+    ctx.lineTo(c2.x, c2.y);
+    ctx.strokeStyle = it.shaded.fill;
+    ctx.lineWidth = w;
+    ctx.stroke();
+    // soft outer silhouette where the bend turns away from view
+    const so = w * 0.5;
+    ctx.beginPath();
+    ctx.moveTo(c1.x + nx * so, c1.y + ny * so);
+    ctx.lineTo(c2.x + nx * so, c2.y + ny * so);
+    ctx.strokeStyle = isDark ? 'rgba(0,0,0,0.30)' : 'rgba(60,40,24,0.20)';
+    ctx.lineWidth = 0.8;
+    ctx.stroke();
+    // catch-light on the curved top of the bend, stronger when facing the light
+    const facingLight = Math.max(0, -(nx * lightDirX + ny * lightDirY));
+    const hl = isDark ? 0.16 : (0.30 + 0.30 * facingLight);
+    ctx.beginPath();
+    ctx.moveTo(c1.x - nx * w * 0.08, c1.y - ny * w * 0.08);
+    ctx.lineTo(c2.x - nx * w * 0.08, c2.y - ny * w * 0.08);
+    ctx.strokeStyle = `rgba(255,253,247,${hl})`;
+    ctx.lineWidth = Math.max(0.8, w * 0.32);
+    ctx.stroke();
     ctx.restore();
   };
 
@@ -1415,6 +1472,7 @@ export function renderOrigami3D(ctx, width, height, frameData, options = {}) {
           const kinds = it.edgeKinds;
           for (let e = 0; e < pts.length; e++) {
             if (kinds[e] === 'fold') {
+              if (it.rimPartner && it.rimPartner[e]) continue; // drawn as a rounded bend below
               const a = pts[e], b = pts[(e + 1) % pts.length];
               ctx.moveTo(a.x, a.y);
               ctx.lineTo(b.x, b.y);
@@ -1430,6 +1488,19 @@ export function renderOrigami3D(ctx, width, height, frameData, options = {}) {
         ctx.lineWidth = 0.55;
         ctx.stroke();
       }
+
+      // Pass 4d: flat folds — the sheet wraps round the fold line in one rounded bend that
+      // joins the two layers (drawn once both of them are down, so the upper one covers it right)
+      for (let r = idx; r < end; r++) {
+        const it = drawSeq[r];
+        if (it.rimPartner) {
+          for (let e = 0; e < it.rimPartner.length; e++) {
+            const pr = it.rimPartner[e];
+            if (pr && pr.item._drawn) drawFoldRim(it, e, pr);
+          }
+        }
+      }
+      for (let r = idx; r < end; r++) drawSeq[r]._drawn = true;
 
       idx = end;
     }
@@ -1768,6 +1839,8 @@ function drawFreeStudioOverlay(ctx, width, height, cam, overlay, isDark, layerTh
     // 1. When idle (not dragging), show clean, occlusion-culled grab rings ONLY on visible corners & major edges
     if (!dragStart && snapPoints) {
       for (const sp of snapPoints) {
+        // Minimal guides: only the corner/edge point under the pointer is marked
+        if (!(hoveredSnap && hoveredSnap === sp)) continue;
         if (sp.kind === 'center' || sp.kind === 'quarter' || sp.kind === 'intersect') continue;
         if (sp.kind === 'midpoint' && (sp.edgeLen ?? 1) < 0.34) continue;
         const spLayer = viewSideZ >= 0 ? (sp.maxLayer ?? 0) : (sp.minLayer ?? 0);
@@ -1803,6 +1876,7 @@ function drawFreeStudioOverlay(ctx, width, height, cam, overlay, isDark, layerTh
           if (Math.hypot(sp.x - dragStart.x, sp.y - dragStart.y) < 0.08) continue;
           const pr = projectPoint(worldToCamera(snapWorldPos(sp, layerThick, viewSideZ), cam), width, height);
           const isTarget = Math.hypot(sp.x - dragCurrent.x, sp.y - dragCurrent.y) < 0.03;
+          if (!isTarget) continue; // minimal guides: only the target the corner snaps to
           drawSnapDot(pr, sp, isTarget, true);
         }
       }
@@ -2006,17 +2080,12 @@ function drawFreeStudioOverlay(ctx, width, height, cam, overlay, isDark, layerTh
   }
 
   if (snapPoints && !p2) {
-    // Dense Line Fold targets: corners always, finer points only near the pointer
-    const focus = hoverWorld ? projectPoint(worldToCamera(hoverWorld, cam), width, height) : null;
-    const dense = snapPoints.length > 40;
+    // Minimal guides: only the point the pointer is snapping to (and the chosen start)
     for (const sp of snapPoints) {
-      const pr = projectPoint(worldToCamera(snapWorldPos(sp, layerThick, viewSideZ), cam), width, height);
       const isHov = hoveredSnap && hoveredSnap === sp;
       const isSelected = p1 && Math.hypot(sp.x - p1.x, sp.y - p1.y) < 0.02;
-      const major = sp.kind === 'vertex' || sp.kind === 'center';
-      if (dense && !major && !isHov && !isSelected) {
-        if (!focus || Math.hypot(pr.x - focus.x, pr.y - focus.y) > 120) continue;
-      }
+      if (!isHov && !isSelected) continue;
+      const pr = projectPoint(worldToCamera(snapWorldPos(sp, layerThick, viewSideZ), cam), width, height);
       const rad = isHov || isSelected ? 7.5 : sp.kind === 'vertex' ? 5.2 : sp.kind === 'quarter' || sp.kind === 'face' ? 3 : 3.6;
 
       ctx.beginPath();
