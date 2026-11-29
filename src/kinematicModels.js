@@ -1180,8 +1180,10 @@ const PLANAR_LIBRARY = [
     defaultCamera: { yaw: 0.48, pitch: 0.38, distance: 4.5 },
     paper: { width: 2, height: 2, rotationDeg: 0 },
     steps: [
-      { type: 'mountain', p1: [0, -1], p2: [0, 1], side: -1, angleDeg: 145, label: '세로 산 접기 (뒤로 접기)', technique: '산 접기', desc: '오른쪽 절반을 뒤쪽으로 꺾어 앞쪽에서 산등성이가 보이도록 접습니다.' },
-      { type: 'mountain', p1: [-1, 0.3], p2: [0.2, 1], side: 1, angleDeg: 180, label: '위 모서리 뒤로 숨기기', technique: '산 접기', desc: '모서리를 뒤쪽으로 완전히 접어 깔끔한 실루엣을 만듭니다.' },
+      // Corner first while the sheet is flat: a straight crease cannot run through the
+      // 145° bend afterwards without tearing, but the tucked corner happily bends along.
+      { type: 'mountain', p1: [-1, 0.3], p2: [0.2, 1], side: 1, angleDeg: 180, label: '위 모서리 뒤로 숨기기', technique: '산 접기', desc: '종이가 평평할 때 위 모서리를 뒤쪽으로 완전히 접어 깔끔한 실루엣을 만듭니다.' },
+      { type: 'mountain', p1: [0, -1], p2: [0, 1], side: -1, angleDeg: 145, label: '세로 산 접기 (뒤로 접기)', technique: '산 접기', desc: '숨긴 모서리째 오른쪽 절반을 뒤쪽으로 꺾어 앞쪽에서 산등성이가 보이도록 접습니다.' },
     ],
   },
   {
