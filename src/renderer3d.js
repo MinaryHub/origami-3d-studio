@@ -1594,6 +1594,7 @@ function drawFreeStudioOverlay(ctx, width, height, cam, overlay, isDark, layerTh
     dragCancelZone = false, dragCancelLabel = 'Release to cancel', dragBlocked = false,
     dragPointer = null, dragSnapped = false, dragAngleSnap = 0,
     cutStart = null, cutCurrent = null, cutPreviewFaces = null, cutPointer = null, cutLabel = '', cutReach = 1.5,
+    lineBadge = '', lineReach = null,
   } = overlay;
   ctx.save();
 
@@ -1983,24 +1984,61 @@ function drawFreeStudioOverlay(ctx, width, height, cam, overlay, isDark, layerTh
     }
   }
 
+  const lineEnd = p2 || hoverWorld;
+
+  // The whole crease, extended across the paper: the fold happens along this line
+  if (p1 && lineEnd && lineReach && Math.hypot(lineEnd.x - p1.x, lineEnd.y - p1.y) > 1e-3) {
+    const L = Math.hypot(lineEnd.x - p1.x, lineEnd.y - p1.y);
+    const ux = (lineEnd.x - p1.x) / L, uy = (lineEnd.y - p1.y) / L;
+    const c = lineReach.center;
+    const tc = (c.x - p1.x) * ux + (c.y - p1.y) * uy;
+    const R = lineReach.radius * 1.08;
+    const e1 = projectPoint(worldToCamera(v3(p1.x + ux * (tc - R), p1.y + uy * (tc - R), 0), cam), width, height);
+    const e2 = projectPoint(worldToCamera(v3(p1.x + ux * (tc + R), p1.y + uy * (tc + R), 0), cam), width, height);
+    ctx.beginPath();
+    ctx.setLineDash([3, 6]);
+    ctx.strokeStyle = isDark ? 'rgba(255,255,255,0.55)' : 'rgba(41,37,36,0.45)';
+    ctx.lineWidth = 1.4;
+    ctx.moveTo(e1.x, e1.y);
+    ctx.lineTo(e2.x, e2.y);
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
+
   if (snapPoints && !p2) {
+    // Dense Line Fold targets: corners always, finer points only near the pointer
+    const focus = hoverWorld ? projectPoint(worldToCamera(hoverWorld, cam), width, height) : null;
+    const dense = snapPoints.length > 40;
     for (const sp of snapPoints) {
       const pr = projectPoint(worldToCamera(snapWorldPos(sp, layerThick, viewSideZ), cam), width, height);
       const isHov = hoveredSnap && hoveredSnap === sp;
       const isSelected = p1 && Math.hypot(sp.x - p1.x, sp.y - p1.y) < 0.02;
-      const rad = isHov || isSelected ? 7.5 : sp.kind === 'vertex' ? 5.2 : 3.6;
+      const major = sp.kind === 'vertex' || sp.kind === 'center';
+      if (dense && !major && !isHov && !isSelected) {
+        if (!focus || Math.hypot(pr.x - focus.x, pr.y - focus.y) > 120) continue;
+      }
+      const rad = isHov || isSelected ? 7.5 : sp.kind === 'vertex' ? 5.2 : sp.kind === 'quarter' || sp.kind === 'face' ? 3 : 3.6;
 
       ctx.beginPath();
-      ctx.arc(pr.x, pr.y, rad, 0, Math.PI * 2);
+      if (sp.kind === 'face' && !isHov && !isSelected) {
+        // Face centre: a small diamond
+        ctx.moveTo(pr.x, pr.y - rad - 1);
+        ctx.lineTo(pr.x + rad + 1, pr.y);
+        ctx.lineTo(pr.x, pr.y + rad + 1);
+        ctx.lineTo(pr.x - rad - 1, pr.y);
+        ctx.closePath();
+      } else {
+        ctx.arc(pr.x, pr.y, rad, 0, Math.PI * 2);
+      }
       ctx.fillStyle = isSelected ? '#cf4436' : isHov ? accent : (isDark ? 'rgba(255,255,255,0.88)' : 'rgba(255,255,255,0.94)');
       ctx.fill();
       ctx.lineWidth = isHov || isSelected ? 2.2 : 1.6;
-      ctx.strokeStyle = isSelected || isHov ? '#ffffff' : (sp.kind === 'vertex' ? '#2563eb' : '#78716c');
+      ctx.strokeStyle = isSelected || isHov ? '#ffffff'
+        : (sp.kind === 'vertex' ? '#2563eb' : sp.kind === 'face' ? '#0d9488' : '#78716c');
       ctx.stroke();
     }
   }
 
-  const lineEnd = p2 || hoverWorld;
   if (p1 && lineEnd) {
     const s1 = projectPoint(worldToCamera(p1, cam), width, height);
     const s2 = projectPoint(worldToCamera(lineEnd, cam), width, height);
@@ -2030,6 +2068,22 @@ function drawFreeStudioOverlay(ctx, width, height, cam, overlay, isDark, layerTh
       ctx.strokeStyle = '#ffffff';
       ctx.lineWidth = 2;
       ctx.stroke();
+    }
+
+    // Angle / snap badge next to the moving end
+    if (lineBadge) {
+      ctx.font = '600 12px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+      const tw = ctx.measureText(lineBadge).width;
+      const bw = tw + 16, bh = 22;
+      let bx = s2.x + 14, by = s2.y - 32;
+      if (bx + bw > width - 6) bx = s2.x - 14 - bw;
+      if (by < 6) by = s2.y + 12;
+      ctx.fillStyle = isDark ? 'rgba(250, 250, 249, 0.94)' : 'rgba(24, 22, 20, 0.88)';
+      roundRect(ctx, bx, by, bw, bh, 11);
+      ctx.fill();
+      ctx.fillStyle = isDark ? '#1c1917' : '#ffffff';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(lineBadge, bx + 8, by + 11.5);
     }
   }
 

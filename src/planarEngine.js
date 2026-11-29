@@ -2111,9 +2111,14 @@ function segIntersect2D(a, b, c, d) {
  * midpoints, crease/edge intersections, quarter divisions, and paper center)
  * for intuitive Free Fold Studio interaction.
  */
-export function computeSnapPoints(paperState) {
+/**
+ * Magnetic targets on the paper. `dense` (Line Fold) adds 25% / 75% points on every edge
+ * and crease, and the centre of every face, on top of the corners / midpoints / centre /
+ * crease crossings used by drag folding.
+ */
+export function computeSnapPoints(paperState, { dense = false } = {}) {
   const raw = [];
-  const priority = { vertex: 4, center: 3, intersect: 2, midpoint: 1, quarter: 0 };
+  const priority = { vertex: 4, center: 3, intersect: 2, midpoint: 1, face: 0.5, quarter: 0 };
   const addUnique = (p, kind, layer = 0, edgeLen = 1) => {
     for (const q of raw) {
       if (Math.hypot(q.x - p.x, q.y - p.y) < 0.03) {
@@ -2188,10 +2193,20 @@ export function computeSnapPoints(paperState) {
     }
   }
 
-  // Quarter divisions (1/4 and 3/4) on sufficiently long edges
+  // Face centres (Line Fold): the middle of every visible flat region of paper
+  if (dense) {
+    for (const f of paperState.faces) {
+      if (Math.abs(polyNormal(f.pts).z) < 0.999) continue;
+      if (polyArea3D(f.pts) < 0.02) continue;
+      addUnique(polyCentroid(f.pts), 'face', f.layer || 0, 1);
+    }
+  }
+
+  // Quarter divisions (1/4 and 3/4) on sufficiently long edges (every edge for Line Fold)
   const paperSpan = Math.max(0.4, Math.hypot(maxX - minX, maxY - minY));
-  const minQuarterLen = Math.max(0.55, paperSpan * 0.34);
-  for (let i = 0; i < edgeLimit; i++) {
+  const minQuarterLen = dense ? 0.16 : Math.max(0.55, paperSpan * 0.34);
+  const quarterLimit = dense ? Math.min(uniqueEdges.length, 240) : edgeLimit;
+  for (let i = 0; i < quarterLimit; i++) {
     const { a, b, len, minLayer, maxLayer } = uniqueEdges[i];
     if (len < minQuarterLen) continue;
     const p25 = { x: a.x + (b.x - a.x) * 0.25, y: a.y + (b.y - a.y) * 0.25, z: a.z + (b.z - a.z) * 0.25 };
