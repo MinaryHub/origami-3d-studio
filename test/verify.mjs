@@ -666,5 +666,97 @@ console.log('\n=== 14. Verifying One Physical Hinge per Fold & Refusal of Imposs
   console.log('  [OK] Single hinge per fold, impossible folds refused, no interpenetration in guarded sequences');
 }
 
+console.log('\n=== 15. Connected paper folds together (no tearing) ===');
+{
+  // Two faces that touch along an edge in paper (UV) space must still touch in 3D there.
+  const tornSeams = (faces) => {
+    const segs = [];
+    faces.forEach((f, fi) => {
+      const n = f.uvs.length;
+      for (let k = 0; k < n; k++) {
+        const a = f.uvs[k], b = f.uvs[(k + 1) % n];
+        const L = Math.hypot(b.u - a.u, b.v - a.v);
+        if (L > 1e-5) segs.push({ fi, a, b, pa: f.pts[k], pb: f.pts[(k + 1) % n], L });
+      }
+    });
+    const torn = [];
+    for (let i = 0; i < segs.length; i++) for (let j = i + 1; j < segs.length; j++) {
+      const s = segs[i], t = segs[j];
+      if (s.fi === t.fi) continue;
+      const dx = s.b.u - s.a.u, dy = s.b.v - s.a.v, nx = -dy / s.L, ny = dx / s.L;
+      if (Math.abs((t.a.u - s.a.u) * nx + (t.a.v - s.a.v) * ny) > 1e-5) continue;
+      if (Math.abs((t.b.u - s.a.u) * nx + (t.b.v - s.a.v) * ny) > 1e-5) continue;
+      const q1 = ((t.a.u - s.a.u) * dx + (t.a.v - s.a.v) * dy) / (s.L * s.L);
+      const q2 = ((t.b.u - s.a.u) * dx + (t.b.v - s.a.v) * dy) / (s.L * s.L);
+      const lo = Math.max(0, Math.min(q1, q2)), hi = Math.min(1, Math.max(q1, q2));
+      if ((hi - lo) * s.L < 0.01) continue; // hairline slivers at a vertex are invisible
+      for (const q of [lo, (lo + hi) / 2, hi]) {
+        const qt = (q - q1) / (q2 - q1);
+        const X = { x: s.pa.x + (s.pb.x - s.pa.x) * q, y: s.pa.y + (s.pb.y - s.pa.y) * q, z: s.pa.z + (s.pb.z - s.pa.z) * q };
+        const Y = { x: t.pa.x + (t.pb.x - t.pa.x) * qt, y: t.pa.y + (t.pb.y - t.pa.y) * qt, z: t.pa.z + (t.pb.z - t.pa.z) * qt };
+        const g = Math.hypot(X.x - Y.x, X.y - Y.y, X.z - Y.z);
+        if (g > 5e-3) { torn.push(g); break; }
+      }
+    }
+    return torn;
+  };
+
+  // Every library model stays in one piece at every step
+  for (const item of ORIGAMI_CATALOG) {
+    if (typeof item.evaluate === 'function') continue;
+    const tl = compilePlanarTimeline(item.paper || { width: 2, height: 2 }, item.steps);
+    let worst = 0;
+    for (const c of tl.compiledSteps) for (const g of tornSeams(c.endState.faces)) worst = Math.max(worst, g);
+    assert(worst === 0, `${item.id} never tears paper (worst gap ${worst.toFixed(3)})`);
+  }
+
+  // Random fold sequences (full and partial, whole stack and top flap only) never tear
+  let seed = 9001;
+  const rnd = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
+  let tornFolds = 0, kept = 0;
+  for (let m = 0; m < 16; m++) {
+    const steps = [];
+    let before = 0;
+    for (let k = 0; k < 20 && steps.length < 5; k++) {
+      const fs0 = compilePlanarTimeline({ width: 2, height: 2 }, steps).finalState.faces;
+      const xs = fs0.flatMap(f => f.pts.map(p => p.x)), ys = fs0.flatMap(f => f.pts.map(p => p.y));
+      const cx = (Math.min(...xs) + Math.max(...xs)) / 2 + (rnd() - 0.5) * 0.6 * (Math.max(...xs) - Math.min(...xs));
+      const cy = (Math.min(...ys) + Math.max(...ys)) / 2 + (rnd() - 0.5) * 0.6 * (Math.max(...ys) - Math.min(...ys));
+      const a = rnd() * Math.PI;
+      const scope = rnd() < 0.5 ? 'top' : 'all';
+      const st = { type: rnd() < 0.75 ? 'valley' : 'mountain', p1: [cx - Math.cos(a) * 3, cy - Math.sin(a) * 3], p2: [cx + Math.cos(a) * 3, cy + Math.sin(a) * 3], side: rnd() < 0.5 ? 1 : -1, angleDeg: rnd() < 0.5 ? 90 : 180, layerScope: scope };
+      st.foldDir = st.type;
+      if (scope === 'top') {
+        const nrm = [-(st.p2[1] - st.p1[1]), st.p2[0] - st.p1[0]];
+        const cand = fs0.flatMap(f => f.pts).filter(p => ((p.x - st.p1[0]) * nrm[0] + (p.y - st.p1[1]) * nrm[1]) * st.side > 0.05);
+        if (cand.length) { const p = cand[Math.floor(rnd() * cand.length)]; st.seedPoint = [p.x, p.y]; }
+      }
+      const tl = compilePlanarTimeline({ width: 2, height: 2 }, [...steps, st]);
+      if (tl.compiledSteps[tl.compiledSteps.length - 1].blocked) continue;
+      steps.push(st); kept++;
+      const now = tornSeams(tl.finalState.faces).length;
+      if (now > before) tornFolds++;
+      before = now;
+    }
+  }
+  assert(tornFolds === 0, `random fold sequences keep connected paper together (${tornFolds} of ${kept} folds tore)`);
+
+  // A pleat's creases share one hinge plane: the pleated paper stays joined mid-fold too
+  const pl = compilePlanarTimeline({ width: 2, height: 2 }, [
+    { type: 'valley', p1: [-3, 0.2], p2: [3, 0.2], side: 1, angleDeg: 90 },
+    { type: 'pleat', p1: [-0.4, -3], p2: [-0.4, 3], side: 1, offset: 0.3, angleDeg: 180 },
+  ]);
+  const plStep = pl.compiledSteps[pl.compiledSteps.length - 1];
+  if (!plStep.blocked) {
+    for (const t of [0.3, 0.6, 1]) {
+      const fs1 = plStep.evaluate(t).faces || plStep.evaluate(t);
+      assert(tornSeams(fs1).length === 0, `pleat over a lifted flap stays joined at t=${t}`);
+    }
+  } else {
+    assert(true, `pleat across a standing flap is refused (${plStep.blocked})`);
+  }
+  console.log('  [OK] Connected paper always folds together');
+}
+
 console.log(`\nSUMMARY: ${passed} passed, ${failed} failed`);
 if (failed > 0) process.exit(1);
