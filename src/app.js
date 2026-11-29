@@ -96,6 +96,7 @@ export function initOrigamiStudio() {
     dragLiveKey: '',
     dragRefAngle: 0,
     dragAngleSnap: 0, // 0 = none, 45 = diagonal (45°/135°), 90 = edge-aligned (0°/90°)
+    dragBlocked: '', // 'cross' | 'collide' when real paper could not make the dragged fold
     settle: null,
     creaseFlash: null,
     // Scissors cut gesture
@@ -570,6 +571,7 @@ export function initOrigamiStudio() {
     state.dragUnfoldArc = null;
     state.dragLiveKey = '';
     state.dragAngleSnap = 0;
+    state.dragBlocked = '';
     state.cutActive = false;
     state.cutStart = null;
     state.cutCurrent = null;
@@ -581,11 +583,22 @@ export function initOrigamiStudio() {
   // ---- Free Fold Actions ----
   function addFreeStep(step, startOffsetT = 0, alreadyFolded = false) {
     if (!alreadyFolded) finishSettleNow();
+    const prevRedo = state.freeRedo;
     state.freeSteps.push(step);
     state.freeRedo = [];
     clearInteractiveDraft();
     rebuildCompiledTimeline();
     const lastCompiled = state.compiledPlanar?.compiledSteps?.[state.compiledPlanar.compiledSteps.length - 1];
+    if (lastCompiled?.blocked) {
+      // Real paper could not do this (crease through standing paper / paper through paper)
+      state.freeSteps.pop();
+      state.freeRedo = prevRedo;
+      rebuildCompiledTimeline();
+      showToast(t(lastCompiled.blocked === 'cross' ? 'toastBlockedCross' : 'toastBlockedCollide'), 3600);
+      triggerHaptic([12, 40, 12]);
+      syncUI();
+      return false;
+    }
     if (lastCompiled?.physicsNote) {
       showToast(t(lastCompiled.physicsNote === 'tear' ? 'toastPhysTear' : 'toastPhysCollide'), 3200);
     }
@@ -1434,9 +1447,13 @@ export function initOrigamiStudio() {
     // Recompile only when the crease actually moved (lift easing re-runs this every frame)
     const key = `${built.step.type}|${p1.x.toFixed(4)},${p1.y.toFixed(4)},${p2.x.toFixed(4)},${p2.y.toFixed(4)}|${side}|${worldDir}|${worldScope}|${state.freeMirror}`;
     if (!state.dragLiveCompiled || state.dragLiveKey !== key) {
+      const wasBlocked = !!state.dragLiveCompiled?.blocked;
       state.dragLiveCompiled = compilePlanarStep(state.compiledPlanar.finalState, built.step);
       state.dragLiveKey = key;
+      if (state.dragLiveCompiled.blocked && !wasBlocked) triggerHaptic([10, 30, 10]);
     }
+    state.dragBlocked = state.dragLiveCompiled.blocked || '';
+    if (state.dragBlocked) state.dragSnapLabel = t('foldBlockedLabel');
     state.dragProgress = Math.max(0.02, Math.min(0.995, fold.theta / targetRad));
   }
 
@@ -1586,6 +1603,14 @@ export function initOrigamiStudio() {
       if (p0 > 0.01) {
         startSettle({ compiled, from: p0, to: 0, kind: 'spring', dur: 0.24 + 0.16 * p0 });
       }
+      return;
+    }
+
+    if (!isUnfold && compiled.blocked) {
+      // The paper refuses: it springs back and we say why
+      startSettle({ compiled, from: p0, to: 0, kind: 'spring', dur: 0.28 + 0.16 * p0 });
+      showToast(t(compiled.blocked === 'cross' ? 'toastBlockedCross' : 'toastBlockedCollide'), 3600);
+      triggerHaptic([12, 40, 12]);
       return;
     }
 
@@ -2338,7 +2363,10 @@ export function initOrigamiStudio() {
           textEl.textContent = t('bannerDragUnfoldActive');
         } else {
           const note = state.dragLiveCompiled?.physicsNote;
-          const base = note
+          const blockedNote = state.dragLiveCompiled?.blocked;
+          const base = blockedNote
+            ? t(blockedNote === 'cross' ? 'bannerBlockedCross' : 'bannerBlockedCollide')
+            : note
             ? t(note === 'tear' ? 'bannerPhysTear' : 'bannerPhysCollide')
             : state.dragSnapLabel
               ? t('bannerDragActiveSnap', state.dragSnapLabel)
@@ -2623,6 +2651,7 @@ export function initOrigamiStudio() {
           unfoldGhost: state.dragUnfoldGhost,
           unfoldGhostLabel: t('unfoldBadge'),
           dragCancelZone: state.dragCancelZone,
+          dragBlocked: !!state.dragBlocked,
           dragCancelLabel: t('dragCancelBadge'),
           dragPointer: state.dragPointer,
           dragSnapped: state.dragSnapped,

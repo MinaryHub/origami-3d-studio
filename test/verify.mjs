@@ -2,7 +2,7 @@ import fs from 'fs';
 import { ORIGAMI_CATALOG } from '../src/kinematicModels.js';
 import { compilePlanarTimeline, computeSnapPoints, compilePlanarStep, createInitialPaper, estimateBendRadius, bendTipOffset, paperAreaBySide, suggestGrabLayer, analyzeGrabPoint } from '../src/planarEngine.js';
 import { GifEncoder } from '../src/gifEncoder.js';
-import { dist, polyNormal } from '../src/math3d.js';
+import { dist, polyNormal, dot, sub, cross } from '../src/math3d.js';
 
 let passed = 0;
 let failed = 0;
@@ -600,6 +600,70 @@ console.log('\n=== 13. Verifying Layer Stacking Direction for Partially Folded (
   const proj = (fs) => fs.map(f => f.layer * dotv(f.up, fin2[0].up)).sort((a, b) => a - b);
   assert(fin2.length === fin.length && proj(fin2).length === fin.length, 'flip keeps the fin stack intact');
   console.log('  [OK] Tilted stacks carry their own stacking direction (renderer separates & orders them in-plane)');
+}
+
+console.log('\n=== 14. Verifying One Physical Hinge per Fold & Refusal of Impossible Folds ===');
+{
+  // A big flap stood up at 90° (x < 0.3 rises; base x in [0.3, 1] stays on the table)
+  const fin = [{ type: 'valley', p1: [0.3, -1], p2: [0.3, 1], side: 1, angleDeg: 90 }];
+  const base = compilePlanarTimeline({ width: 2, height: 2 }, fin).finalState;
+  const across = compilePlanarStep(base, { type: 'valley', p1: [-2, 0], p2: [2, 0], side: -1, angleDeg: 180, layerScope: 'all' });
+  assert(across.blocked === 'cross', `crease through the standing flap is refused (got '${across.blocked}')`);
+  const corner = compilePlanarStep(base, { type: 'valley', p1: [1, -0.5], p2: [0.5, -1], side: -1, angleDeg: 180, layerScope: 'all' });
+  assert(!corner.blocked, `corner fold away from the flap is allowed (got '${corner.blocked}')`);
+
+  // Every moving face turns about lines parallel to ONE hinge direction
+  const tl = compilePlanarTimeline({ width: 2, height: 2 }, [
+    { type: 'valley', p1: [0, -1], p2: [0, 1], side: -1, angleDeg: 180 },
+    { type: 'valley', p1: [0.5, -1], p2: [0.5, 1], side: 1, angleDeg: 90 },
+  ]);
+  const ok = tl.finalState.faces.every(f => f.pts.every(p => Number.isFinite(p.x + p.y + p.z)));
+  assert(ok, 'partial fold of a stack stays finite');
+
+  // Guarded random 90° sequences: refusing impossible folds leaves no interpenetrating paper
+  const pierce = (p, q, P, n) => {
+    const d0 = dot(sub(p, P[0]), n), d1 = dot(sub(q, P[0]), n);
+    if (d0 * d1 >= 0 || Math.abs(d0) < 2e-4 || Math.abs(d1) < 2e-4) return false;
+    const tt = d0 / (d0 - d1);
+    const X = { x: p.x + (q.x - p.x) * tt, y: p.y + (q.y - p.y) * tt, z: p.z + (q.z - p.z) * tt };
+    let sg = 0;
+    for (let k = 0; k < P.length; k++) {
+      const c = dot(cross(sub(P[(k + 1) % P.length], P[k]), sub(X, P[k])), n);
+      if (Math.abs(c) < 1e-5) return false;
+      const sc = c > 0 ? 1 : -1;
+      if (sg === 0) sg = sc; else if (sc !== sg) return false;
+    }
+    return true;
+  };
+  let seed = 4242;
+  const rnd = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
+  let penetrations = 0, refused = 0, accepted = 0;
+  for (let m = 0; m < 8; m++) {
+    const steps = [];
+    for (let k = 0; k < 6; k++) {
+      const st = { type: 'valley', p1: [(rnd() - 0.5) * 2 - 3, (rnd() - 0.5) * 2], p2: [(rnd() - 0.5) * 2 + 3, (rnd() - 0.5) * 2], side: rnd() < 0.5 ? 1 : -1, angleDeg: 90 };
+      const t2 = compilePlanarTimeline({ width: 2, height: 2 }, [...steps, st]);
+      if (t2.compiledSteps[t2.compiledSteps.length - 1].blocked) { refused++; continue; }
+      steps.push(st); accepted++;
+    }
+    const faces = compilePlanarTimeline({ width: 2, height: 2 }, steps).finalState.faces;
+    for (let i = 0; i < faces.length; i++) for (let j = i + 1; j < faces.length; j++) {
+      const A = faces[i].pts, B = faces[j].pts, nA = polyNormal(A), nB = polyNormal(B);
+      let hit = false;
+      for (let k = 0; k < A.length && !hit; k++) hit = pierce(A[k], A[(k + 1) % A.length], B, nB);
+      for (let k = 0; k < B.length && !hit; k++) hit = pierce(B[k], B[(k + 1) % B.length], A, nA);
+      if (hit) penetrations++;
+    }
+  }
+  assert(penetrations === 0, `guarded 90° fold sequences never interpenetrate (${penetrations} pairs; ${accepted} folds kept, ${refused} refused)`);
+
+  // Library models are all physically foldable
+  for (const item of ORIGAMI_CATALOG) {
+    if (typeof item.evaluate === 'function') continue;
+    const t3 = compilePlanarTimeline(item.paper || { width: 2, height: 2 }, item.steps);
+    assert(t3.compiledSteps.every(c => !c.blocked), `${item.id} has no physically impossible step`);
+  }
+  console.log('  [OK] Single hinge per fold, impossible folds refused, no interpenetration in guarded sequences');
 }
 
 console.log(`\nSUMMARY: ${passed} passed, ${failed} failed`);

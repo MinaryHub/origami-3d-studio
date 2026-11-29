@@ -462,6 +462,7 @@ function sortFacesBackToFront(items, view = null) {
     clusters[found].members.push(i);
   }
 
+  const softEdges = [];
   const processPair = (i, j) => {
     const A = items[i];
     const B = items[j];
@@ -541,8 +542,9 @@ function sortFacesBackToFront(items, view = null) {
         };
         const za = depthOn(A), zb = depthOn(B);
         if (za !== null && zb !== null && Math.abs(za - zb) > 1e-5) {
-          if (za > zb) { adj[i].push(j); indeg[j]++; } // A farther -> draw A first
-          else { adj[j].push(i); indeg[i]++; }
+          // Soft: only applied later if it does not contradict the exact constraints
+          if (za > zb) softEdges.push([i, j]); // A farther -> draw A first
+          else softEdges.push([j, i]);
         }
       }
     }
@@ -586,6 +588,33 @@ function sortFacesBackToFront(items, view = null) {
         }
         bucket.push(i);
       }
+    }
+  }
+
+  // Soft depth hints: add each one only if the reverse order is not already implied
+  // (no path back), so they can never create a cycle with the exact constraints.
+  if (softEdges.length) {
+    const seen = new Int32Array(n).fill(-1);
+    const stack = [];
+    const reaches = (from, to, stampId) => {
+      stack.length = 0;
+      stack.push(from);
+      seen[from] = stampId;
+      while (stack.length) {
+        const v = stack.pop();
+        if (v === to) return true;
+        const nb = adj[v];
+        for (let k = 0; k < nb.length; k++) {
+          const w = nb[k];
+          if (seen[w] !== stampId) { seen[w] = stampId; stack.push(w); }
+        }
+      }
+      return false;
+    };
+    const limit = Math.min(softEdges.length, 600);
+    for (let e = 0; e < limit; e++) {
+      const [a, b] = softEdges[e];
+      if (!reaches(b, a, e)) { adj[a].push(b); indeg[b]++; }
     }
   }
 
@@ -1562,7 +1591,7 @@ function drawFreeStudioOverlay(ctx, width, height, cam, overlay, isDark, layerTh
     snapPoints, hoveredSnap, p1, p2, hoverWorld, foldType, hoverSide, previewFaces,
     dragStart, dragCurrent, dragSnapLabel, dragCrease, dragMirrorCrease = null,
     mirrorAxisX = null, dragIsUnfold = false, unfoldGhost = null, unfoldGhostLabel = 'Unfold',
-    dragCancelZone = false, dragCancelLabel = 'Release to cancel',
+    dragCancelZone = false, dragCancelLabel = 'Release to cancel', dragBlocked = false,
     dragPointer = null, dragSnapped = false, dragAngleSnap = 0,
     cutStart = null, cutCurrent = null, cutPreviewFaces = null, cutPointer = null, cutLabel = '', cutReach = 1.5,
   } = overlay;
@@ -1924,6 +1953,8 @@ function drawFreeStudioOverlay(ctx, width, height, cam, overlay, isDark, layerTh
         const by = Math.max(12, anchor.y - 44);
         ctx.fillStyle = dragCancelZone
           ? 'rgba(180, 83, 9, 0.94)'
+          : dragBlocked
+            ? 'rgba(185, 28, 28, 0.95)'
           : dragIsUnfold
             ? 'rgba(13, 148, 136, 0.94)'
             : 'rgba(24, 22, 20, 0.88)';
