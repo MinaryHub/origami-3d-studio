@@ -1311,8 +1311,9 @@ const PLANAR_LIBRARY = [
         technique: '대칭 뿔 접기',
         desc: '위로 올린 양 날개를 바깥쪽 사선으로 펼쳐 위풍당당한 투구 뿔을 세웁니다.',
         folds: [
-          { p1: [0.06, -0.608], p2: [0.55, -0.18], side: 1, xFilter: 'pos', foldType: 'valley', angleDeg: 180, layerScope: 'top' },
-          { p1: [-0.06, -0.608], p2: [-0.55, -0.18], side: -1, xFilter: 'neg', foldType: 'valley', angleDeg: 180, layerScope: 'top' },
+          // Creases start exactly at the flap's bottom point, so they never cut into the hinge below
+          { p1: [0, -0.608], p2: [0.55, -0.18], side: 1, xFilter: 'pos', foldType: 'valley', angleDeg: 180, layerScope: 'top' },
+          { p1: [0, -0.608], p2: [-0.55, -0.18], side: -1, xFilter: 'neg', foldType: 'valley', angleDeg: 180, layerScope: 'top' },
         ],
       },
       { type: 'valley', p1: [-0.8, -0.85], p2: [0.8, -0.85], side: -1, angleDeg: 180, layerScope: 'top', label: '앞쪽 챙 접어 올리기', technique: '계곡 접기', desc: '아래쪽 앞 겹을 위로 접어 투구 이마 장식 챙을 만듭니다.' },

@@ -1398,6 +1398,22 @@ html, body {
     opacity: 0.35;
   }
 
+  /* Free-studio row: Unfold carries the longest label, Tools the shortest job */
+  #mob-bar-free > .mob-pill-accent { flex: 1; }
+  #mob-bar-free > .mob-pill-dir { flex: 0.95; }
+  #mob-bar-free > .mob-pill-unfold { flex: 1.15; }
+  #mob-bar-free > .mob-pill-primary { flex: 1; }
+
+  /* Let the free-studio pills share the row instead of pushing Tools off-screen */
+  .mob-bar-row > .mob-pill-primary,
+  .mob-bar-row > .mob-pill-accent,
+  .mob-bar-row > .mob-pill-dir,
+  .mob-bar-row > .mob-pill-unfold {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
   /* Compact Timeline Scrubber on Mobile */
   .timeline-dock {
     border-top: none;
@@ -2048,4 +2064,29 @@ html, body {
   .swap-colors-btn, .paper-orient-btn, .loop-btn, .mirror-toggle-card {
     transition-duration: 0.01s;
   }
+}
+
+/* Narrow phones (≤ 380px): compact bottom bar so Undo/Redo and Tools all fit */
+@media (max-width: 380px) {
+  .mob-bar-row {
+    gap: 4px;
+  }
+  .mob-bar-row > .mob-pill-primary,
+  .mob-bar-row > .mob-pill-accent,
+  .mob-bar-row > .mob-pill-dir,
+  .mob-bar-row > .mob-pill-unfold {
+    padding: 0 3px;
+    font-size: 10.5px;
+    height: 38px;
+  }
+  .mob-bar-row > .mob-icon-btn {
+    width: 30px;
+    height: 38px;
+    font-size: 14px;
+  }
+  /* Size each pill by its own label (works for both English and Korean labels) */
+  #mob-bar-free > .mob-pill-accent,
+  #mob-bar-free > .mob-pill-dir,
+  #mob-bar-free > .mob-pill-unfold,
+  #mob-bar-free > .mob-pill-primary { flex: 1 1 auto; }
 }

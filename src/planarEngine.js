@@ -108,6 +108,41 @@ function pointDistToPolyXY(px, py, pts) {
   return inside ? 0 : Math.sqrt(minSq);
 }
 
+/**
+ * Shared paper boundary ("seam") between two faces: parts of their UV boundaries that lie on
+ * the same line and overlap. Unlike exact edge matching this also finds T-junction seams,
+ * where one side of a seam was split into several edges by an earlier crease.
+ * Calls visit(edgeIndexOfA, t0, t1) with the overlapping parameter range on A's edge.
+ */
+function forEachUVSeam(fA, fB, visit) {
+  if (!fA.uvs || !fB.uvs) return;
+  const tol = 1e-4;
+  const nA = fA.uvs.length, nB = fB.uvs.length;
+  for (let i = 0; i < nA; i++) {
+    const a1 = fA.uvs[i], a2 = fA.uvs[(i + 1) % nA];
+    const dx = a2.u - a1.u, dy = a2.v - a1.v;
+    const L2 = dx * dx + dy * dy;
+    if (L2 < 1e-10) continue;
+    const L = Math.sqrt(L2);
+    const nx = -dy / L, ny = dx / L;
+    for (let j = 0; j < nB; j++) {
+      const b1 = fB.uvs[j], b2 = fB.uvs[(j + 1) % nB];
+      if (Math.abs((b1.u - a1.u) * nx + (b1.v - a1.v) * ny) > tol) continue;
+      if (Math.abs((b2.u - a1.u) * nx + (b2.v - a1.v) * ny) > tol) continue;
+      const t1 = ((b1.u - a1.u) * dx + (b1.v - a1.v) * dy) / L2;
+      const t2 = ((b2.u - a1.u) * dx + (b2.v - a1.v) * dy) / L2;
+      const lo = Math.max(0, Math.min(t1, t2)), hi = Math.min(1, Math.max(t1, t2));
+      if ((hi - lo) * L > 2e-4) visit(i, lo, hi);
+    }
+  }
+}
+
+function facesShareUVSeam(fA, fB) {
+  let found = false;
+  forEachUVSeam(fA, fB, () => { found = true; });
+  return found;
+}
+
 function facesShareUVEdge(fA, fB) {
   if (!fA.uvs || !fB.uvs) return false;
   const eps = 3.5e-3;
@@ -260,7 +295,7 @@ function selectLayerEligible(faces, movingSide, planeOrigin, planeNormal, layerS
         // 1. Same-layer UV neighbors (keeps creased single-layer flaps intact)
         for (const nxt of layerIndices) {
           if (visited.has(nxt)) continue;
-          if (facesShareUVEdge(faces[cur], faces[nxt])) {
+          if (facesShareUVSeam(faces[cur], faces[nxt])) {
             visited.add(nxt);
             queue.push(nxt);
           }
@@ -316,35 +351,28 @@ function movingSidePart(face, planeOrigin, planeNormal, movingSide) {
  * a real tear (they come from rounding in hand-authored crease coordinates).
  */
 function movingHingeLength(fA, fB, planeOrigin, planeNormal, movingSide) {
-  if (!fA.uvs || !fB.uvs) return 0;
-  const eps = 3.5e-3;
-  const margin = 0.025;
-  const uvEq = (a, b) => Math.hypot(a.u - b.u, a.v - b.v) < eps;
-  const nA = fA.uvs.length, nB = fB.uvs.length;
-  let best = 0;
-  for (let i = 0; i < nA; i++) {
-    const a1 = fA.uvs[i], a2 = fA.uvs[(i + 1) % nA];
-    if (Math.hypot(a2.u - a1.u, a2.v - a1.v) < 4e-3) continue;
-    const p1 = fA.pts[i], p2 = fA.pts[(i + 1) % nA];
-    const d1 = dot(sub(p1, planeOrigin), planeNormal) * movingSide;
-    const d2 = dot(sub(p2, planeOrigin), planeNormal) * movingSide;
-    if (d1 <= margin && d2 <= margin) continue;
-    let shared = false;
-    for (let j = 0; j < nB && !shared; j++) {
-      const b1 = fB.uvs[j], b2 = fB.uvs[(j + 1) % nB];
-      shared = (uvEq(a1, b2) && uvEq(a2, b1)) || (uvEq(a1, b1) && uvEq(a2, b2));
-    }
-    if (!shared) continue;
-    const L = dist(p1, p2);
+  // Length of the seam between fA and fB that lies beyond the crease on the moving side.
+  // If fA moves and fB stays, that much paper would have to TEAR.
+  const margin = 1e-3;
+  let total = 0;
+  forEachUVSeam(fA, fB, (i, lo, hi) => {
+    const n = fA.pts.length;
+    const P = fA.pts[i], Q = fA.pts[(i + 1) % n];
+    const at = (t) => ({ x: P.x + (Q.x - P.x) * t, y: P.y + (Q.y - P.y) * t, z: (P.z || 0) + ((Q.z || 0) - (P.z || 0)) * t });
+    const A = at(lo), B = at(hi);
+    const dA = dot(sub(A, planeOrigin), planeNormal) * movingSide;
+    const dB = dot(sub(B, planeOrigin), planeNormal) * movingSide;
+    const len = dist(A, B);
+    if (dA <= margin && dB <= margin) return;
     let frac;
-    if (d1 > margin && d2 > margin) frac = 1;
+    if (dA > margin && dB > margin) frac = 1;
     else {
-      const hi = Math.max(d1, d2), lo = Math.min(d1, d2);
-      frac = hi - lo > 1e-9 ? (hi - margin) / (hi - lo) : 0;
+      const hiD = Math.max(dA, dB), loD = Math.min(dA, dB);
+      frac = hiD - loD > 1e-12 ? (hiD - margin) / (hiD - loD) : 0;
     }
-    best = Math.max(best, L * frac);
-  }
-  return best;
+    total += len * frac;
+  });
+  return total;
 }
 
 /** Positive-area overlap of two convex polygons in XY (separating axis, with inset tolerance). */
@@ -380,7 +408,7 @@ function closePhysicalFoldSet(faces, selected, movingSide, planeOrigin, planeNor
     if (p.x < minX) minX = p.x; if (p.x > maxX) maxX = p.x;
     if (p.y < minY) minY = p.y; if (p.y > maxY) maxY = p.y;
   }
-  const minTear = Math.max(0.02, 0.025 * Math.hypot(maxX - minX, maxY - minY));
+  const minTear = 4e-3; // numerical noise only: any real shared seam beyond the crease tears
   if (set.size === 0) return { set, note: '' };
   // Faces with paper on the moving side are the only ones that could be affected
   const parts = new Map();
@@ -792,6 +820,18 @@ function planesLinePoint(n1, d1, n2, d2) {
   return add(scale(n1, k1), scale(n2, k2));
 }
 
+// A face reaching across a cutting plane by more than a hair on BOTH sides: a rigid crease
+// would have to run through it, so (when it is not in the creased plane) the paper would tear.
+function straddlesPlane(f, point, normal) {
+  let lo = 0, hi = 0;
+  for (const p of f.pts) {
+    const d = dot(sub(p, point), normal);
+    if (d < lo) lo = d;
+    if (d > hi) hi = d;
+  }
+  return hi > 2e-3 && -lo > 2e-3;
+}
+
 function resolveFoldHinge(faces, eligible, p1, planeNormal, axis, side, seedPoint) {
   const EPS = 1e-4;
   const split = [];
@@ -854,11 +894,7 @@ function resolveFoldHinge(faces, eligible, p1, planeNormal, axis, side, seedPoin
     && Math.abs(dot(Nf, polyCentroid(f.pts)) - refOffset) < 2e-3;
   // Paper the crease would have to run through although it is not in the creased plane:
   // a standing/tilted face with real area on both sides cannot be folded rigidly here.
-  const crossTilted = split.filter(i => {
-    if (isFamily(faces[i])) return false;
-    const { pos, neg } = splitPolygonByPlane(faces[i].pts, faces[i].uvs, p1, planeNormal);
-    return pos && neg && polyArea3D(pos.pts) > 2e-3 && polyArea3D(neg.pts) > 2e-3;
-  });
+  const crossTilted = split.filter(i => !isFamily(faces[i]) && straddlesPlane(faces[i], p1, planeNormal));
   return {
     crossTilted,
     origin,
@@ -922,6 +958,61 @@ function isFlatPaper(faces) {
 }
 
 /** Evaluate a fold at a few angles and report whether moving paper hits stationary paper. */
+// Paper that is one piece in UV space must stay one piece in 3D: a moving face and a still
+// face sharing a seam anywhere off the hinge line would be ripped apart by the fold.
+function uvBox(f) {
+  let u0 = Infinity, v0 = Infinity, u1 = -Infinity, v1 = -Infinity;
+  for (const q of f.uvs) { u0 = Math.min(u0, q.u); v0 = Math.min(v0, q.v); u1 = Math.max(u1, q.u); v1 = Math.max(v1, q.v); }
+  return { u0, v0, u1, v1 };
+}
+function seamGap(fA, fB) {
+  let worst = 0;
+  const nA = fA.uvs.length, nB = fB.uvs.length;
+  for (let i = 0; i < nA; i++) {
+    const a1 = fA.uvs[i], a2 = fA.uvs[(i + 1) % nA];
+    const dx = a2.u - a1.u, dy = a2.v - a1.v;
+    const L = Math.hypot(dx, dy);
+    if (L < 1e-5) continue;
+    const nx = -dy / L, ny = dx / L;
+    for (let j = 0; j < nB; j++) {
+      const b1 = fB.uvs[j], b2 = fB.uvs[(j + 1) % nB];
+      if (Math.abs((b1.u - a1.u) * nx + (b1.v - a1.v) * ny) > 1e-4) continue;
+      if (Math.abs((b2.u - a1.u) * nx + (b2.v - a1.v) * ny) > 1e-4) continue;
+      const t1 = ((b1.u - a1.u) * dx + (b1.v - a1.v) * dy) / (L * L);
+      const t2 = ((b2.u - a1.u) * dx + (b2.v - a1.v) * dy) / (L * L);
+      if (Math.abs(t2 - t1) < 1e-9) continue;
+      const lo = Math.max(0, Math.min(t1, t2)), hi = Math.min(1, Math.max(t1, t2));
+      if ((hi - lo) * L < 0.01) continue; // hairline slivers at a vertex don't count
+      const PA = fA.pts[i], PA2 = fA.pts[(i + 1) % nA], PB = fB.pts[j], PB2 = fB.pts[(j + 1) % nB];
+      for (const q of [lo, (lo + hi) / 2, hi]) {
+        const qb = (q - t1) / (t2 - t1);
+        const gx = PA.x + (PA2.x - PA.x) * q - (PB.x + (PB2.x - PB.x) * qb);
+        const gy = PA.y + (PA2.y - PA.y) * q - (PB.y + (PB2.y - PB.y) * qb);
+        const gz = PA.z + (PA2.z - PA.z) * q - (PB.z + (PB2.z - PB.z) * qb);
+        worst = Math.max(worst, Math.hypot(gx, gy, gz));
+      }
+    }
+  }
+  return worst;
+}
+function foldTears(evaluate) {
+  for (const prog of [0.5, 1]) {
+    const faces = evaluate(prog, { progress: prog, bend: false }).faces;
+    const moving = [], still = [];
+    for (const f of faces) {
+      if (!f.uvs) continue;
+      (f.moving ? moving : still).push({ f, b: uvBox(f) });
+    }
+    for (const m of moving) {
+      for (const st of still) {
+        if (m.b.u0 > st.b.u1 + 1e-4 || st.b.u0 > m.b.u1 + 1e-4 || m.b.v0 > st.b.v1 + 1e-4 || st.b.v0 > m.b.v1 + 1e-4) continue;
+        if (seamGap(m.f, st.f) > 5e-3) return true;
+      }
+    }
+  }
+  return false;
+}
+
 function foldCollides(evaluate) {
   for (const prog of [0.25, 0.5, 0.75, 1]) {
     const faces = evaluate(prog, { progress: prog, bend: false }).faces;
@@ -1193,6 +1284,7 @@ function compilePlanarStepRaw(baseState, step) {
       rotationDeg: baseState.rotationDeg,
     };
     compactLayers(endState.faces);
+    if (!mfBlocked && foldTears(evaluate)) mfBlocked = 'cross';
     if (!mfBlocked && !isFlatPaper(baseState.faces) && foldCollides(evaluate)) mfBlocked = 'collide';
     return { evaluate, endState, physicsNote: mfNote, blocked: mfBlocked };
   }
@@ -1212,15 +1304,24 @@ function compilePlanarStepRaw(baseState, step) {
     const isBackPleat = step.foldDir === 'mountain' || step.creaseType === 'mountain';
     const firstType = isBackPleat ? 'mountain' : 'valley';
     const secondType = isBackPleat ? 'valley' : 'mountain';
-    const firstSign = (isBackPleat ? -1 : 1) * side;
-    const targetAng1 = firstSign * (angleDeg * Math.PI) / 180;
-    const targetAng2 = -targetAng1; // second crease is opposite
-
     const plScope = step.layerScope || 'all';
     const eligible = filterLayerEligible(baseState.faces, side, p1, planeNormal, plScope, step.targetLayer ?? null, step.seedPoint ?? null, {
       upward: !isBackPleat,
       inward: (plScope === 'top' && isBackPleat) || (plScope === 'bottom' && !isBackPleat),
     });
+
+    // Both creases lie in the one paper plane the first crease runs through; every moving
+    // piece turns about those two parallel lines (see resolveFoldHinge).
+    const plHinge = resolveFoldHinge(baseState.faces, eligible, p1, planeNormal, axis, side, step.seedPoint ?? null);
+    const h1o = plHinge ? plHinge.origin : p1;
+    const hAx = plHinge ? plHinge.axis : axis;
+    const h2o = plHinge ? add(plHinge.origin, scale(plHinge.rdir, offset)) : q1;
+    const cut2 = plHinge ? h2o : q1; // second cutting plane passes through the second crease line
+    const firstSign = (isBackPleat ? -1 : 1) * (plHinge ? plHinge.sign : side);
+    const targetAng1 = firstSign * (angleDeg * Math.PI) / 180;
+    const targetAng2 = -targetAng1; // second crease is opposite
+    let plBlocked = plHinge && plHinge.crossTilted.length ? 'cross' : '';
+
     const pieces = []; // group: 0 = stationary, 1 = middle strip, 2 = far region
     const addedCreases = [];
 
@@ -1228,6 +1329,14 @@ function compilePlanarStepRaw(baseState, step) {
       const f = baseState.faces[i];
       if (!eligible.has(i)) {
         pieces.push({ pts: f.pts, uvs: f.uvs, layer: f.layer, up: f.up, group: 0 });
+        continue;
+      }
+      if (plHinge && !plHinge.isFamily(f)) {
+        // Outside the creased plane: carried along whole by where it sits
+        if (straddlesPlane(f, cut2, planeNormal)) plBlocked = 'cross';
+        const c = polyCentroid(f.pts);
+        const g = dot(sub(c, p1), planeNormal) * side <= 0 ? 0 : (dot(sub(c, cut2), planeNormal) * side <= 0 ? 1 : 2);
+        pieces.push({ pts: f.pts, uvs: f.uvs, layer: f.layer, up: f.up, group: g });
         continue;
       }
       const s1 = splitPolygonByPlane(f.pts, f.uvs, p1, planeNormal);
@@ -1238,8 +1347,8 @@ function compilePlanarStepRaw(baseState, step) {
       const move1 = side > 0 ? s1.pos : s1.neg;
       if (stay1) pieces.push({ ...stay1, layer: f.layer, up: f.up, group: 0 });
       if (move1) {
-        const s2 = splitPolygonByPlane(move1.pts, move1.uvs, q1, planeNormal);
-        const seg2 = extractCreaseSegmentUV(s2.pos, s2.neg, q1, planeNormal);
+        const s2 = splitPolygonByPlane(move1.pts, move1.uvs, cut2, planeNormal);
+        const seg2 = extractCreaseSegmentUV(s2.pos, s2.neg, cut2, planeNormal);
         if (seg2) addedCreases.push({ ...seg2, type: secondType });
 
         const midStrip = side > 0 ? s2.neg : s2.pos;
@@ -1260,7 +1369,7 @@ function compilePlanarStepRaw(baseState, step) {
       const e = progressOf(t, opts);
       const a1 = targetAng1 * e;
       const a2 = targetAng2 * e;
-      const q1Moved = rotateAroundAxis(q1, p1, axis, a1);
+      const q1Moved = rotateAroundAxis(h2o, h1o, hAx, a1);
 
       const faces = pieces.map(pc => {
         if (pc.group === 0) {
@@ -1271,10 +1380,11 @@ function compilePlanarStepRaw(baseState, step) {
             ? (isBackPleat ? minAll - 1 - (pc.layer - minAll) : maxAll + 1 + (maxAll - pc.layer))
             : pc.layer;
           return {
-            pts: pc.pts.map(p => rotateAroundAxis(p, p1, axis, a1)),
+            pts: pc.pts.map(p => rotateAroundAxis(p, h1o, hAx, a1)),
             uvs: pc.uvs,
             layer,
-            up: (e > 0.51 && angleDeg >= 165) ? upOf(pc) : rotUp(pc, axis, a1),
+            up: (e > 0.51 && angleDeg >= 165) ? upOf(pc) : rotUp(pc, hAx, a1),
+            moving: true,
           };
         }
         // Group 2: first rotate around p1 by a1, then around q1Moved by a2 (stays parallel!)
@@ -1283,12 +1393,13 @@ function compilePlanarStepRaw(baseState, step) {
           : pc.layer;
         return {
           pts: pc.pts.map(p => {
-            const pMid = rotateAroundAxis(p, p1, axis, a1);
-            return rotateAroundAxis(pMid, q1Moved, axis, a2);
+            const pMid = rotateAroundAxis(p, h1o, hAx, a1);
+            return rotateAroundAxis(pMid, q1Moved, hAx, a2);
           }),
           uvs: pc.uvs,
           layer,
-          up: (e > 0.51 && angleDeg >= 165) ? upOf(pc) : rotUp(pc, axis, a1 + a2),
+          up: (e > 0.51 && angleDeg >= 165) ? upOf(pc) : rotUp(pc, hAx, a1 + a2),
+          moving: true,
         };
       });
       return {
@@ -1312,7 +1423,9 @@ function compilePlanarStepRaw(baseState, step) {
       rotationDeg: baseState.rotationDeg,
     };
     compactLayers(endState.faces);
-    return { evaluate, endState, physicsNote: eligible.physicsNote || '' };
+    if (!plBlocked && foldTears(evaluate)) plBlocked = 'cross';
+    if (!plBlocked && !isFlatPaper(baseState.faces) && foldCollides(evaluate)) plBlocked = 'collide';
+    return { evaluate, endState, physicsNote: eligible.physicsNote || '', blocked: plBlocked };
   }
 
   // 5. VALLEY, MOUNTAIN, or PRECREASE (supports both front/valley and back/mountain directions)
@@ -1510,6 +1623,7 @@ function compilePlanarStepRaw(baseState, step) {
   // flagged so the studio can refuse to add them as new folds.
   let blocked = '';
   if (hingeInfo && hingeInfo.crossTilted.length) blocked = 'cross';
+  else if (!isPrecrease && moveFaces.length && foldTears(evaluate)) blocked = 'cross';
   else if (!isPrecrease && moveFaces.length && !(layerScope !== 'all' && ((layerScope === 'top' && foldType === 'mountain') || (layerScope === 'bottom' && foldType !== 'mountain')))
     && !isFlatPaper(baseState.faces) && foldCollides(evaluate)) blocked = 'collide';
 

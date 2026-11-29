@@ -581,11 +581,12 @@ export function initOrigamiStudio() {
   }
 
   // ---- Free Fold Actions ----
-  function addFreeStep(step, startOffsetT = 0, alreadyFolded = false) {
+  function addFreeStep(step, startOffsetT = 0, alreadyFolded = false, keepRedo = false) {
     if (!alreadyFolded) finishSettleNow();
     const prevRedo = state.freeRedo;
     state.freeSteps.push(step);
-    state.freeRedo = [];
+    // A brand-new fold invalidates the redo history; redoing keeps the rest of it
+    state.freeRedo = keepRedo ? prevRedo : [];
     clearInteractiveDraft();
     rebuildCompiledTimeline();
     const lastCompiled = state.compiledPlanar?.compiledSteps?.[state.compiledPlanar.compiledSteps.length - 1];
@@ -665,7 +666,8 @@ export function initOrigamiStudio() {
   function redoFreeStep() {
     finishSettleNow();
     if (state.freeRedo.length === 0) return;
-    addFreeStep(state.freeRedo.pop());
+    const step = state.freeRedo.pop();
+    if (addFreeStep(step, 0, false, true) === false) state.freeRedo.push(step);
   }
 
   const PAPER_SIZE_PRESETS = {
@@ -2460,6 +2462,7 @@ export function initOrigamiStudio() {
     const canUnfold = (state.compiledPlanar?.activeFoldCount || 0) > 0;
     $('mob-unfold').disabled = !canUnfold;
     $('mob-undo').disabled = state.freeSteps.length === 0;
+    $('mob-redo').disabled = state.freeRedo.length === 0;
   }
 
   function syncQuickRail() {
@@ -2493,6 +2496,7 @@ export function initOrigamiStudio() {
     const canUnfold = (state.compiledPlanar?.activeFoldCount || 0) > 0;
     if ($('qbtn-unfold')) $('qbtn-unfold').disabled = !canUnfold;
     if ($('qbtn-undo')) $('qbtn-undo').disabled = state.freeSteps.length === 0;
+    if ($('qbtn-redo')) $('qbtn-redo').disabled = state.freeRedo.length === 0;
   }
 
   function syncUI() {
@@ -2949,6 +2953,7 @@ export function initOrigamiStudio() {
   $('mob-prev').addEventListener('click', () => jumpToStep(Math.max(0, Math.ceil(state.playPos) - 1)));
   $('mob-next').addEventListener('click', () => jumpToStep(Math.min(getActiveModel().steps.length, Math.floor(state.playPos) + 1)));
   $('mob-undo').addEventListener('click', undoFreeStep);
+  $('mob-redo').addEventListener('click', redoFreeStep);
   $('mob-unfold').addEventListener('click', unfoldLastFreeStep);
   $('mob-interact-toggle').addEventListener('click', () => {
     const order = ['drag', 'cut', 'line', 'orbit'];
@@ -3130,6 +3135,7 @@ export function initOrigamiStudio() {
   if ($('qbtn-rot')) $('qbtn-rot').addEventListener('click', () => applyQuickMacro('rot45'));
   if ($('qbtn-unfold')) $('qbtn-unfold').addEventListener('click', unfoldLastFreeStep);
   if ($('qbtn-undo')) $('qbtn-undo').addEventListener('click', undoFreeStep);
+  if ($('qbtn-redo')) $('qbtn-redo').addEventListener('click', redoFreeStep);
 
   // Keyboard Shortcuts Modal controls
   if ($('btn-shortcuts')) $('btn-shortcuts').addEventListener('click', openShortcutsModal);
