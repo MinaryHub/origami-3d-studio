@@ -10,6 +10,20 @@ import {
   easeInOutCubic,
 } from './math3d.js';
 
+// Each face may carry `up`: the unit direction in which higher layer indices stack for
+// that face. It is +z for paper lying in the table plane and is rotated together with
+// flaps that are folded to a partial angle (e.g. a 90° fin), so the renderer can separate
+// and order stacked layers inside ANY plane, not just the table plane.
+const Z_UP = { x: 0, y: 0, z: 1 };
+const ORIGIN = { x: 0, y: 0, z: 0 };
+function upOf(f) { return f.up || Z_UP; }
+function rotUp(f, axis, ang) {
+  const r = rotateAroundAxis(upOf(f), ORIGIN, axis, ang);
+  const l = Math.hypot(r.x, r.y, r.z) || 1;
+  return { x: r.x / l, y: r.y / l, z: r.z / l };
+}
+function negUp(u) { return { x: -u.x, y: -u.y, z: -u.z }; }
+
 /**
  * Create an initial flat sheet of origami paper.
  * Default: 2x2 square centered at origin on z = 0.
@@ -54,6 +68,7 @@ export function clonePaperState(state) {
       pts: f.pts.map(p => ({ x: p.x, y: p.y, z: p.z })),
       uvs: f.uvs.map(u => ({ u: u.u, v: u.v })),
       layer: f.layer,
+      ...(f.up ? { up: { ...f.up } } : {}),
     })),
     creases: state.creases.map(c => ({ ...c })),
     cuts: (state.cuts || []).map(c => ({ ...c })),
@@ -638,7 +653,7 @@ function prepareBendFrames(moveFaces, defaultOrigin, defaultAxis, radialDir) {
  * region continues straight at the full rotation angle `ang` beyond the bend.
  * Returns the replacement face list (bend strips + straight remainder).
  */
-function bendFaceAroundHinge(face, frame, ang, r, segs, layer) {
+function bendFaceAroundHinge(face, frame, ang, r, segs, layer, up = null) {
   const absAng = Math.abs(ang);
   const sgn = ang >= 0 ? 1 : -1;
   const { origin: H, axis, u } = frame;
@@ -701,6 +716,7 @@ function bendFaceAroundHinge(face, frame, ang, r, segs, layer) {
       pts: pc.pts.map(mapPoint),
       uvs: pc.uvs,
       layer,
+      ...(up ? { up } : {}),
       smoothEdges,
       bendStrip: pc.strip,
       bent: true,
@@ -774,11 +790,17 @@ function compilePlanarStepRaw(baseState, step) {
     const evaluate = (t) => {
       const e = easeInOutCubic(t);
       const ang = Math.PI * e;
-      const faces = baseState.faces.map(f => ({
-        pts: f.pts.map(p => rotateAroundAxis(p, origin, axis, ang)),
-        uvs: f.uvs,
-        layer: e > 0.5 ? -f.layer : f.layer,
-      }));
+      const faces = baseState.faces.map(f => {
+        const ru = rotUp(f, axis, ang);
+        return {
+          pts: f.pts.map(p => rotateAroundAxis(p, origin, axis, ang)),
+          uvs: f.uvs,
+          // Layer order is mirrored at the half-way point; negate `up` with it so the
+          // physical stacking offset (layer * up) stays continuous.
+          layer: e > 0.5 ? -f.layer : f.layer,
+          up: e > 0.5 ? negUp(ru) : ru,
+        };
+      });
       return {
         faces,
         creases: baseState.creases,
@@ -794,6 +816,7 @@ function compilePlanarStepRaw(baseState, step) {
       }),
       uvs: f.uvs,
       layer: -f.layer,
+      up: negUp(rotUp(f, axis, Math.PI)),
     }));
     compactLayers(endState.faces);
     return { evaluate, endState };
@@ -810,6 +833,7 @@ function compilePlanarStepRaw(baseState, step) {
         pts: f.pts.map(p => rotateAroundAxis(p, origin, axis, ang)),
         uvs: f.uvs,
         layer: f.layer,
+        up: rotUp(f, axis, ang),
       }));
       return { faces, creases: baseState.creases, guides: [] };
     };
@@ -818,6 +842,7 @@ function compilePlanarStepRaw(baseState, step) {
       pts: f.pts.map(p => rotateAroundAxis(p, origin, axis, totalRad)),
       uvs: f.uvs,
       layer: f.layer,
+      up: rotUp(f, axis, totalRad),
     }));
     return { evaluate, endState };
   }
@@ -830,6 +855,7 @@ function compilePlanarStepRaw(baseState, step) {
       pts: f.pts.map(p => ({ ...p })),
       uvs: f.uvs.map(u => ({ ...u })),
       layer: f.layer,
+      up: upOf(f),
       foldIdx: -1,
       origIdx: i,
     }));
@@ -881,11 +907,11 @@ function compilePlanarStepRaw(baseState, step) {
         const movingPoly = side > 0 ? pos : neg;
         const stayPoly = side > 0 ? neg : pos;
         if (stayPoly) {
-          nextWork.push({ ...stayPoly, layer: f.layer, foldIdx: -1, origIdx: f.origIdx });
+          nextWork.push({ ...stayPoly, layer: f.layer, up: f.up, foldIdx: -1, origIdx: f.origIdx });
         }
         if (movingPoly) {
           const hinge = computeFaceHinge(pos, neg, movingPoly, p1, planeNormal, axis);
-          nextWork.push({ ...movingPoly, layer: f.layer, foldIdx: fi, origIdx: f.origIdx, hingeOrigin: hinge.origin, hingeAxis: hinge.axis });
+          nextWork.push({ ...movingPoly, layer: f.layer, up: f.up, foldIdx: fi, origIdx: f.origIdx, hingeOrigin: hinge.origin, hingeAxis: hinge.axis });
         }
       }
       workFaces = nextWork;
@@ -912,31 +938,36 @@ function compilePlanarStepRaw(baseState, step) {
       const faces = [];
       for (const f of workFaces) {
         if (f.foldIdx === -1) {
-          faces.push({ pts: f.pts, uvs: f.uvs, layer: f.layer });
+          faces.push({ pts: f.pts, uvs: f.uvs, layer: f.layer, up: f.up });
           continue;
         }
         const info = foldInfos[f.foldIdx];
         const ang = info.targetAngle * e;
         let layer = f.layer;
-        if (e > 0.51 && info.angleDeg >= 165) {
+        const restacked = e > 0.51 && info.angleDeg >= 165;
+        if (restacked) {
           layer = info.fType === 'valley'
             ? maxAll + 1 + (maxAll - f.layer)
             : minAll - 1 - (f.layer - minAll);
         }
+        const hOrigin = f.hingeOrigin || info.origin;
+        const hAxis = f.hingeAxis || info.axis;
+        // Flaps pressed flat (180°) re-stack on top/bottom of the same stack, keeping its direction;
+        // partial folds carry their stacking direction along with the rotation
+        const up = restacked ? upOf(f) : rotUp(f, hAxis, ang);
         const frame = bend ? mfBendFrames.get(f) : null;
         if (frame) {
           const r = Math.min(bend.r, (frame.maxS * 0.42) / Math.max(0.05, Math.abs(ang)));
           if (r * Math.abs(ang) >= 0.006) {
-            for (const bf of bendFaceAroundHinge(f, frame, ang, r, bend.segs, layer)) faces.push(bf);
+            for (const bf of bendFaceAroundHinge(f, frame, ang, r, bend.segs, layer, up)) faces.push(bf);
             continue;
           }
         }
-        const hOrigin = f.hingeOrigin || info.origin;
-        const hAxis = f.hingeAxis || info.axis;
         faces.push({
           pts: f.pts.map(p => rotateAroundAxis(p, hOrigin, hAxis, ang)),
           uvs: f.uvs,
           layer,
+          up,
         });
       }
       return {
@@ -956,6 +987,7 @@ function compilePlanarStepRaw(baseState, step) {
         })),
         uvs: f.uvs.map(u => ({ ...u })),
         layer: f.layer,
+        ...(f.up ? { up: f.up } : {}),
       })),
       creases: [...baseState.creases, ...addedCreases],
       width: baseState.width,
@@ -996,7 +1028,7 @@ function compilePlanarStepRaw(baseState, step) {
     for (let i = 0; i < baseState.faces.length; i++) {
       const f = baseState.faces[i];
       if (!eligible.has(i)) {
-        pieces.push({ pts: f.pts, uvs: f.uvs, layer: f.layer, group: 0 });
+        pieces.push({ pts: f.pts, uvs: f.uvs, layer: f.layer, up: f.up, group: 0 });
         continue;
       }
       const s1 = splitPolygonByPlane(f.pts, f.uvs, p1, planeNormal);
@@ -1005,7 +1037,7 @@ function compilePlanarStepRaw(baseState, step) {
 
       const stay1 = side > 0 ? s1.neg : s1.pos;
       const move1 = side > 0 ? s1.pos : s1.neg;
-      if (stay1) pieces.push({ ...stay1, layer: f.layer, group: 0 });
+      if (stay1) pieces.push({ ...stay1, layer: f.layer, up: f.up, group: 0 });
       if (move1) {
         const s2 = splitPolygonByPlane(move1.pts, move1.uvs, q1, planeNormal);
         const seg2 = extractCreaseSegmentUV(s2.pos, s2.neg, q1, planeNormal);
@@ -1013,8 +1045,8 @@ function compilePlanarStepRaw(baseState, step) {
 
         const midStrip = side > 0 ? s2.neg : s2.pos;
         const farRegion = side > 0 ? s2.pos : s2.neg;
-        if (midStrip) pieces.push({ ...midStrip, layer: f.layer, group: 1 });
-        if (farRegion) pieces.push({ ...farRegion, layer: f.layer, group: 2 });
+        if (midStrip) pieces.push({ ...midStrip, layer: f.layer, up: f.up, group: 1 });
+        if (farRegion) pieces.push({ ...farRegion, layer: f.layer, up: f.up, group: 2 });
       }
     }
 
@@ -1033,7 +1065,7 @@ function compilePlanarStepRaw(baseState, step) {
 
       const faces = pieces.map(pc => {
         if (pc.group === 0) {
-          return { pts: pc.pts, uvs: pc.uvs, layer: pc.layer };
+          return { pts: pc.pts, uvs: pc.uvs, layer: pc.layer, up: pc.up };
         }
         if (pc.group === 1) {
           const layer = (e > 0.51 && angleDeg >= 165)
@@ -1043,6 +1075,7 @@ function compilePlanarStepRaw(baseState, step) {
             pts: pc.pts.map(p => rotateAroundAxis(p, p1, axis, a1)),
             uvs: pc.uvs,
             layer,
+            up: (e > 0.51 && angleDeg >= 165) ? upOf(pc) : rotUp(pc, axis, a1),
           };
         }
         // Group 2: first rotate around p1 by a1, then around q1Moved by a2 (stays parallel!)
@@ -1056,6 +1089,7 @@ function compilePlanarStepRaw(baseState, step) {
           }),
           uvs: pc.uvs,
           layer,
+          up: (e > 0.51 && angleDeg >= 165) ? upOf(pc) : rotUp(pc, axis, a1 + a2),
         };
       });
       return {
@@ -1071,6 +1105,7 @@ function compilePlanarStepRaw(baseState, step) {
         pts: f.pts.map(p => ({ x: p.x, y: p.y, z: Math.abs(p.z) < 1e-4 ? 0 : p.z })),
         uvs: f.uvs.map(u => ({ ...u })),
         layer: f.layer,
+        ...(f.up ? { up: f.up } : {}),
       })),
       creases: [...baseState.creases, ...addedCreases],
       width: baseState.width,
@@ -1106,7 +1141,7 @@ function compilePlanarStepRaw(baseState, step) {
   for (let i = 0; i < baseState.faces.length; i++) {
     const f = baseState.faces[i];
     if (!eligible.has(i)) {
-      stayFaces.push({ pts: f.pts, uvs: f.uvs, layer: f.layer });
+      stayFaces.push({ pts: f.pts, uvs: f.uvs, layer: f.layer, up: f.up });
       continue;
     }
     const { pos, neg } = splitPolygonByPlane(f.pts, f.uvs, p1, planeNormal);
@@ -1115,10 +1150,10 @@ function compilePlanarStepRaw(baseState, step) {
 
     const movingPoly = side > 0 ? pos : neg;
     const stayPoly = side > 0 ? neg : pos;
-    if (stayPoly) stayFaces.push({ ...stayPoly, layer: f.layer });
+    if (stayPoly) stayFaces.push({ ...stayPoly, layer: f.layer, up: f.up });
     if (movingPoly) {
       const hinge = computeFaceHinge(pos, neg, movingPoly, p1, planeNormal, axis);
-      moveFaces.push({ ...movingPoly, layer: f.layer, hingeOrigin: hinge.origin, hingeAxis: hinge.axis });
+      moveFaces.push({ ...movingPoly, layer: f.layer, up: f.up, hingeOrigin: hinge.origin, hingeAxis: hinge.axis });
     }
   }
 
@@ -1162,6 +1197,7 @@ function compilePlanarStepRaw(baseState, step) {
       pts: f.pts,
       uvs: f.uvs,
       layer: f.layer,
+      up: f.up,
     }));
 
     const isInwardSingle = (layerScope === 'top' && foldType === 'mountain')
@@ -1170,7 +1206,8 @@ function compilePlanarStepRaw(baseState, step) {
     for (let mi = 0; mi < moveFaces.length; mi++) {
       const f = moveFaces[mi];
       let layer = f.layer;
-      if (!isPrecrease && foldProgress > 0.51 && angleDeg >= 165) {
+      const restacked = !isPrecrease && foldProgress > 0.51 && angleDeg >= 165;
+      if (restacked) {
         if (foldType === 'valley') {
           if (isInwardSingle && Number.isFinite(aboveMin)) {
             const span = Math.max(1, moveMax - moveMin + 1);
@@ -1189,21 +1226,25 @@ function compilePlanarStepRaw(baseState, step) {
           }
         }
       }
+      const hOrigin = f.hingeOrigin || p1;
+      const hAxis = f.hingeAxis || axis;
+      // Flaps pressed flat (180°) re-stack on top/bottom of the same stack, keeping its
+      // direction; partial folds (e.g. 90°) carry their stacking direction with the rotation.
+      const up = restacked ? upOf(f) : rotUp(f, hAxis, ang);
       const frame = bend ? bendPrep.frames[mi] : null;
       if (frame) {
         const r = Math.min(bend.r, (frame.maxS * 0.42) / Math.max(0.05, Math.abs(ang)));
         if (r * Math.abs(ang) >= 0.006) {
-          const bentFaces = bendFaceAroundHinge(f, frame, ang, r, bend.segs, layer);
+          const bentFaces = bendFaceAroundHinge(f, frame, ang, r, bend.segs, layer, up);
           for (const bf of bentFaces) outFaces.push(bf);
           continue;
         }
       }
-      const hOrigin = f.hingeOrigin || p1;
-      const hAxis = f.hingeAxis || axis;
       outFaces.push({
         pts: f.pts.map(p => rotateAroundAxis(p, hOrigin, hAxis, ang)),
         uvs: f.uvs,
         layer,
+        up,
       });
     }
 
@@ -1222,6 +1263,7 @@ function compilePlanarStepRaw(baseState, step) {
         pts: f.pts.map(p => ({ ...p })),
         uvs: f.uvs.map(u => ({ ...u })),
         layer: f.layer,
+        ...(f.up ? { up: f.up } : {}),
       })),
       creases: [...baseState.creases, ...addedCreases],
       width: baseState.width,
@@ -1239,6 +1281,7 @@ function compilePlanarStepRaw(baseState, step) {
         })),
         uvs: f.uvs.map(u => ({ ...u })),
         layer: f.layer,
+        ...(f.up ? { up: f.up } : {}),
       })),
       creases: [...baseState.creases, ...addedCreases],
       width: baseState.width,
@@ -1364,9 +1407,9 @@ function compileCutStep(baseState, step) {
     if (seg) newCuts.push(seg);
     const drop = discard > 0 ? pos : neg;
     const keep = discard > 0 ? neg : pos;
-    if (keep) keepFaces.push({ pts: keep.pts, uvs: keep.uvs, layer: f.layer });
+    if (keep) keepFaces.push({ pts: keep.pts, uvs: keep.uvs, layer: f.layer, up: f.up });
     if (drop) {
-      dropFaces.push({ pts: drop.pts, uvs: drop.uvs, layer: f.layer });
+      dropFaces.push({ pts: drop.pts, uvs: drop.uvs, layer: f.layer, up: f.up });
       newMasks.push(makeCutMask(drop.uvs));
     }
   }
@@ -1391,7 +1434,7 @@ function compileCutStep(baseState, step) {
     };
   };
   const endState = {
-    faces: keepFaces.map(f => ({ pts: f.pts.map(p => ({ ...p })), uvs: f.uvs.map(u => ({ ...u })), layer: f.layer })),
+    faces: keepFaces.map(f => ({ pts: f.pts.map(p => ({ ...p })), uvs: f.uvs.map(u => ({ ...u })), layer: f.layer, ...(f.up ? { up: f.up } : {}) })),
     creases: baseState.creases.map(c => ({ ...c })),
     cuts,
     cutMasks,
@@ -1469,12 +1512,17 @@ function applyRigidOpsToFrame(frame, ops) {
     if (op.type === 'flip') flipSign *= -1;
   }
   return {
-    faces: frame.faces.map(f => ({
-      ...f,
-      pts: f.pts.map(p => applyRigidOpsToPoint(p, ops)),
-      uvs: f.uvs,
-      layer: f.layer * flipSign,
-    })),
+    faces: frame.faces.map(f => {
+      const u = applyRigidOpsToPoint(upOf(f), ops);
+      return {
+        ...f,
+        pts: f.pts.map(p => applyRigidOpsToPoint(p, ops)),
+        uvs: f.uvs,
+        layer: f.layer * flipSign,
+        // Rotated stacking direction; flips also negate the layer index, so negate it back
+        up: flipSign < 0 ? negUp(u) : u,
+      };
+    }),
     creases: frame.creases,
     guides: (frame.guides || []).map(g => ({
       ...g,
@@ -1494,6 +1542,7 @@ function buildEndStateFromFaces(faces, baseState) {
       })),
       uvs: f.uvs.map(u => ({ ...u })),
       layer: f.layer,
+      ...(f.up ? { up: f.up } : {}),
     })),
     creases: baseState.creases.map(c => ({ ...c })),
     cuts: baseState.cuts || [],

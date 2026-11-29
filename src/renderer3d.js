@@ -21,6 +21,8 @@ export function hexToRgb(hex) {
   };
 }
 
+const Z_AXIS = { x: 0, y: 0, z: 1 };
+
 function clamp255(v) {
   return Math.max(0, Math.min(255, Math.round(v)));
 }
@@ -375,7 +377,37 @@ function polysOverlap2D(ptsA, ptsB) {
  * Topological plane-aware painter's sort (back-to-front).
  * Uses exact 2D SAT overlap filtering + parallel-layer priority + camera-space plane tests.
  */
-function sortFacesBackToFront(items) {
+/** Convex polygon clip (Sutherland–Hodgman) in screen space; returns the overlap polygon. */
+function clipConvex2D(subject, clip) {
+  let out = subject;
+  // orientation of the clip polygon
+  let area2 = 0;
+  for (let k = 0; k < clip.length; k++) { const a = clip[k], b = clip[(k + 1) % clip.length]; area2 += a.x * b.y - b.x * a.y; }
+  const sgn = area2 >= 0 ? 1 : -1;
+  for (let k = 0; k < clip.length && out.length; k++) {
+    const a = clip[k], b = clip[(k + 1) % clip.length];
+    const inside = (p) => sgn * ((b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x)) >= 0;
+    const next = [];
+    for (let i = 0; i < out.length; i++) {
+      const P = out[i], Q = out[(i + 1) % out.length];
+      const pin = inside(P), qin = inside(Q);
+      if (pin) next.push(P);
+      if (pin !== qin) {
+        const dx = Q.x - P.x, dy = Q.y - P.y;
+        const ex = b.x - a.x, ey = b.y - a.y;
+        const den = dx * ey - dy * ex;
+        if (Math.abs(den) > 1e-12) {
+          const t = ((a.x - P.x) * ey - (a.y - P.y) * ex) / den;
+          next.push({ x: P.x + dx * t, y: P.y + dy * t });
+        }
+      }
+    }
+    out = next;
+  }
+  return out;
+}
+
+function sortFacesBackToFront(items, view = null) {
   const n = items.length;
   if (n <= 1) return items;
 
@@ -489,6 +521,30 @@ function sortFacesBackToFront(items) {
     if (aVsB === 0 || bVsA === 0) {
       if (A.layerKey < B.layerKey) { adj[i].push(j); indeg[j]++; }
       else if (B.layerKey < A.layerKey) { adj[j].push(i); indeg[i]++; }
+      return;
+    }
+
+    // Both straddle each other's plane (they cross, or are skewed): decide by actual depth
+    // along the view ray through the middle of their on-screen overlap.
+    if (view) {
+      const ov = clipConvex2D(A.scrPts, B.scrPts);
+      if (ov.length >= 3) {
+        let cx = 0, cy = 0;
+        for (const q of ov) { cx += q.x; cy += q.y; }
+        cx /= ov.length; cy /= ov.length;
+        const fpx = (Math.min(view.width, view.height) * 0.5) / Math.tan((38 * Math.PI) / 360);
+        const d = { x: (cx - view.width * 0.5) / fpx, y: (view.height * 0.5 - cy) / fpx, z: 1 };
+        const depthOn = (it) => {
+          const den = dot(d, it.camNormal);
+          if (Math.abs(den) < 1e-9) return null;
+          return dot(it.camCenter, it.camNormal) / den; // camera-space z of the plane hit
+        };
+        const za = depthOn(A), zb = depthOn(B);
+        if (za !== null && zb !== null && Math.abs(za - zb) > 1e-5) {
+          if (za > zb) { adj[i].push(j); indeg[j]++; } // A farther -> draw A first
+          else { adj[j].push(i); indeg[i]++; }
+        }
+      }
     }
   };
 
@@ -709,8 +765,11 @@ export function renderOrigami3D(ctx, width, height, frameData, options = {}) {
     const frontFacing = dot(normal, viewDir) >= 0;
 
     // Realistic paper-thin layer offset along Z so stacked layers stay cohesive & crisp
-    const offsetZ = (f.layer || 0) * layerThick;
-    const worldPts = f.pts.map(p => v3(p.x, p.y, p.z + offsetZ));
+    // Physical paper thickness: separate stacked layers along the face's own stacking
+    // direction (+z for paper on the table, rotated with flaps folded to partial angles)
+    const up = f.up || Z_AXIS;
+    const offset = (f.layer || 0) * layerThick;
+    const worldPts = f.pts.map(p => v3(p.x + up.x * offset, p.y + up.y * offset, (p.z || 0) + up.z * offset));
     const camPts = worldPts.map(p => worldToCamera(p, cam));
     const scrPts = camPts.map(p => projectPoint(p, width, height));
 
@@ -735,7 +794,12 @@ export function renderOrigami3D(ctx, width, height, frameData, options = {}) {
       camN = scale(camN, -1);
     }
 
-    const layerKey = (f.layer || 0) * viewSideZ;
+    // Stacking key = how far this layer is actually lifted TOWARD THE CAMERA by its
+    // thickness offset (layer * up, projected on the face normal facing the camera).
+    // It always agrees with the drawn geometry: for paper on the table it is simply
+    // layer * (±1 by viewing side); for tilted stacks it follows that stack's plane.
+    const nCam = frontFacing ? normal : scale(normal, -1);
+    const layerKey = (f.layer || 0) * dot(up, nCam);
     const shaded = shadePaperColor(
       frontFacing ? frontRgb : backRgb,
       normal,
@@ -763,7 +827,7 @@ export function renderOrigami3D(ctx, width, height, frameData, options = {}) {
       minX, maxX, minY, maxY,
       minZ, maxZ,
       avgZ: sumZ / camPts.length,
-      layerKey: (f.layer || 0) * viewSideZ,
+      layerKey,
       shaded,
       frontFacing,
       isSpine: false,
@@ -924,7 +988,7 @@ export function renderOrigami3D(ctx, width, height, frameData, options = {}) {
     for (let i = 0; i < spineItems.length; i++) renderItems.push(spineItems[i]);
   }
 
-  const sorted = sortFacesBackToFront(renderItems);
+  const sorted = sortFacesBackToFront(renderItems, { width, height });
   const paperItems = sorted.filter(it => !it.isSpine);
   let minPaperLayerKey = Infinity;
   for (let i = 0; i < paperItems.length; i++) {

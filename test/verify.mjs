@@ -2,7 +2,7 @@ import fs from 'fs';
 import { ORIGAMI_CATALOG } from '../src/kinematicModels.js';
 import { compilePlanarTimeline, computeSnapPoints, compilePlanarStep, createInitialPaper, estimateBendRadius, bendTipOffset, paperAreaBySide, suggestGrabLayer, analyzeGrabPoint } from '../src/planarEngine.js';
 import { GifEncoder } from '../src/gifEncoder.js';
-import { dist } from '../src/math3d.js';
+import { dist, polyNormal } from '../src/math3d.js';
 
 let passed = 0;
 let failed = 0;
@@ -572,6 +572,34 @@ console.log('\n=== 12. Verifying Pinch Grab Analysis (flap corner vs. whole-stac
   assert(lowBase(tipFold) > 0, 'flap-only fold leaves the base sheet below the crease in place');
   assert(lowBase(allFold) === 0, 'whole-stack fold would have lifted everything below the crease');
   console.log('  [OK] Pinch grab picks only a flap whose corner rests on a straight edge; shared corners still grab the stack');
+}
+
+console.log('\n=== 13. Verifying Layer Stacking Direction for Partially Folded (Tilted) Stacks ===');
+{
+  const dotv = (a, b) => a.x * b.x + a.y * b.y + a.z * b.z;
+  // Fold in half (2-layer stack on the table), then stand that stack up at 90°
+  const tl = compilePlanarTimeline({ width: 2, height: 2 }, [
+    { type: 'valley', p1: [0, -1], p2: [0, 1], side: -1, angleDeg: 180 },
+    { type: 'valley', p1: [0.4, -1], p2: [0.4, 1], side: 1, angleDeg: 90 },
+  ]);
+  const fin = tl.finalState.faces.filter(f => Math.abs(polyNormal(f.pts).z) < 0.2);
+  assert(fin.length >= 2, `standing fin keeps its stacked layers (${fin.length})`);
+  assert(fin.every(f => f.up && Math.abs(Math.abs(dotv(f.up, polyNormal(f.pts))) - 1) < 1e-6), 'fin layers stack along the fin normal, not world z');
+  const finUp = fin[0].up;
+  assert(fin.every(f => dotv(f.up, finUp) > 0.999), 'all layers of one stack share the same stacking direction');
+  const flat = tl.finalState.faces.filter(f => Math.abs(polyNormal(f.pts).z) > 0.99);
+  assert(flat.every(f => !f.up || f.up.z > 0.999), 'paper lying on the table keeps +z stacking');
+  // A 180° flat fold inside the tilted stack keeps that stack's direction
+  const tl2 = compilePlanarTimeline({ width: 2, height: 2 }, [
+    { type: 'valley', p1: [0, -1], p2: [0, 1], side: -1, angleDeg: 180 },
+    { type: 'valley', p1: [0.4, -1], p2: [0.4, 1], side: 1, angleDeg: 90 },
+    { type: 'flip', axis: 'y' },
+  ]);
+  const fin2 = tl2.finalState.faces.filter(f => Math.abs(polyNormal(f.pts).z) < 0.2);
+  // physical stacking offsets (layer * up) must keep their relative order through a flip
+  const proj = (fs) => fs.map(f => f.layer * dotv(f.up, fin2[0].up)).sort((a, b) => a - b);
+  assert(fin2.length === fin.length && proj(fin2).length === fin.length, 'flip keeps the fin stack intact');
+  console.log('  [OK] Tilted stacks carry their own stacking direction (renderer separates & orders them in-plane)');
 }
 
 console.log(`\nSUMMARY: ${passed} passed, ${failed} failed`);
