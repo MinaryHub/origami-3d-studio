@@ -758,5 +758,30 @@ console.log('\n=== 15. Connected paper folds together (no tearing) ===');
   console.log('  [OK] Connected paper always folds together');
 }
 
+console.log('\n=== 16. Line Fold snap targets (points · lines 25/50/75% · face centres) ===');
+{
+  const near = (pts, x, y, kind) => pts.some(p => Math.hypot(p.x - x, p.y - y) < 0.02 && (!kind || p.kind === kind));
+  const flat = compilePlanarTimeline({ width: 2, height: 2 }, []).finalState;
+  const dense = computeSnapPoints(flat, { dense: true });
+  for (const [x, y] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) assert(near(dense, x, y, 'vertex'), `corner (${x},${y}) is a snap`);
+  for (const [x, y] of [[-0.5, -1], [0, -1], [0.5, -1], [1, -0.5], [1, 0.5], [-1, 0], [0, 1]]) assert(near(dense, x, y), `edge 25/50/75% point (${x},${y}) is a snap`);
+  assert(near(dense, 0, 0), 'paper centre is a snap');
+
+  // After a diagonal fold: the triangle's face centre and the 25/50/75 % points of the new crease
+  const diag = compilePlanarTimeline({ width: 2, height: 2 }, [
+    { type: 'valley', p1: [-1, 1], p2: [1, -1], side: 1, angleDeg: 180 },
+  ]).finalState;
+  const d2 = computeSnapPoints(diag, { dense: true });
+  assert(near(d2, -1 / 3, -1 / 3, 'face'), 'triangle face centre is a snap');
+  for (const q of [0.25, 0.5, 0.75]) assert(near(d2, -1 + 2 * q, 1 - 2 * q), `crease ${q * 100}% point is a snap`);
+  // Short edges get 25/75 % points too (dense only); drag folding keeps its sparser set
+  const grid = compilePlanarTimeline({ width: 2, height: 2 }, [
+    { type: 'precrease', p1: [-3, 0.5], p2: [3, 0.5], side: 1, angleDeg: 180 },
+  ]).finalState;
+  assert(near(computeSnapPoints(grid, { dense: true }), -1, 0.875), 'short edge 25% point snaps in Line Fold');
+  assert(!near(computeSnapPoints(grid), -1, 0.875), 'drag folding keeps the sparse snap set');
+  console.log('  [OK] Line Fold snaps to corners, line 25/50/75 % points and face centres');
+}
+
 console.log(`\nSUMMARY: ${passed} passed, ${failed} failed`);
 if (failed > 0) process.exit(1);

@@ -53,7 +53,7 @@ export function initOrigamiStudio() {
     freeRedo: [],
     freeTool: 'valley', // 'valley' | 'mountain' | 'precrease' | 'pleat'
     freeFoldDir: 'valley', // 'valley' (toward Front +Z) | 'mountain' (toward Back -Z)
-    freeInteractMode: 'drag', // 'drag' | 'line' | 'orbit' | 'cut'
+    freeInteractMode: 'line', // 'line' | 'drag' | 'orbit' | 'cut'
     freeAngle: 180,
     freeLayerScope: 'all', // 'all' | 'top'
     freePleatOffset: 0.25,
@@ -67,6 +67,10 @@ export function initOrigamiStudio() {
     hoverWorld: null,
     hoveredSnap: null,
     hoverSide: 0,
+    lineDrawing: false, // finger/mouse is down drawing the crease line
+    lineAngleDeg: null, // live crease angle (to the paper edge) while drawing
+    lineSnapKey: '', // i18n key of the snap the line end sits on
+    lineRefAngle: 0, // paper edge direction the 5° grid is measured from
 
     // Interactive Direct Drag-to-Fold / Unfold live state
     dragFoldActive: false,
@@ -112,6 +116,7 @@ export function initOrigamiStudio() {
     // Compiled timeline cache
     compiledPlanar: null,
     snapPoints: [],
+    lineSnapPoints: [], // denser set for Line Fold: corners, edge 25/50/75 %, face centres
 
     // GIF export state
     gifBusy: false,
@@ -397,10 +402,14 @@ export function initOrigamiStudio() {
     if (typeof model.evaluate === 'function') {
       state.compiledPlanar = null;
       state.snapPoints = [];
+      state.lineSnapPoints = [];
     } else {
       state.compiledPlanar = compilePlanarTimeline(model.paper || { width: 2, height: 2 }, model.steps);
       state.snapPoints = state.mode === 'free'
         ? computeSnapPoints(state.compiledPlanar.finalState)
+        : [];
+      state.lineSnapPoints = state.mode === 'free'
+        ? computeSnapPoints(state.compiledPlanar.finalState, { dense: true })
         : [];
     }
   }
@@ -548,6 +557,9 @@ export function initOrigamiStudio() {
     state.pickP1 = null;
     state.pickP2 = null;
     state.hoverSide = 0;
+    state.lineDrawing = false;
+    state.lineAngleDeg = null;
+    state.lineSnapKey = '';
     state.dragFoldActive = false;
     state.dragStart = null;
     state.dragCurrent = null;
@@ -870,15 +882,15 @@ export function initOrigamiStudio() {
   }
 
   /** All snap points within radiusPx of the screen point, best (lowest score) first. */
-  function findSnapCandidates(sx, sy, w, h, radiusPx = 28, excludePt = null, allowMinor = true, checkOcclusion = false) {
-    if (!lastCam || state.snapPoints.length === 0) return [];
+  function findSnapCandidates(sx, sy, w, h, radiusPx = 28, excludePt = null, allowMinor = true, checkOcclusion = false, pool = state.snapPoints) {
+    if (!lastCam || !pool || pool.length === 0) return [];
     const faces = state.compiledPlanar?.finalState?.faces;
     const layerThick = computeLayerThick(faces);
     const viewSideZ = (lastCam.eye.z - lastCam.target.z) >= 0 ? 1 : -1;
     const paperItems = checkOcclusion ? (lastCam.paperItems || null) : null;
     const out = [];
-    for (const sp of state.snapPoints) {
-      if (!allowMinor && (sp.kind === 'quarter' || sp.kind === 'intersect')) continue;
+    for (const sp of pool) {
+      if (!allowMinor && (sp.kind === 'quarter' || sp.kind === 'intersect' || sp.kind === 'face')) continue;
       if (excludePt && Math.hypot(sp.x - excludePt.x, sp.y - excludePt.y) < 0.08) continue;
       const spLayer = viewSideZ >= 0 ? (sp.maxLayer ?? 0) : (sp.minLayer ?? 0);
       const spWorld = v3(sp.x, sp.y, (sp.z || 0) + spLayer * layerThick);
@@ -887,7 +899,7 @@ export function initOrigamiStudio() {
       if (d >= radiusPx) continue;
       if (paperItems && isScreenPointOccluded(pr.x, pr.y, spLayer * viewSideZ, paperItems)) continue;
       // Slight preference for vertices/intersections/center over quarter points when close
-      const bias = sp.kind === 'vertex' ? 0 : sp.kind === 'center' ? 1.5 : sp.kind === 'intersect' ? 2.0 : sp.kind === 'midpoint' ? 2.5 : 5.5;
+      const bias = sp.kind === 'vertex' ? 0 : sp.kind === 'center' ? 1.5 : sp.kind === 'intersect' ? 2.0 : sp.kind === 'midpoint' ? 2.5 : sp.kind === 'face' ? 3.5 : 5.5;
       const score = d + bias;
       if (score < radiusPx) out.push({ sp, d, score });
     }
@@ -1204,6 +1216,67 @@ export function initOrigamiStudio() {
     const k = Math.round(ang / step);
     if (Math.abs(ang - k * step) > (1.2 * Math.PI) / 180) return 0;
     return (((k % 2) + 2) % 2) === 1 ? 45 : 90;
+  }
+
+  // ---- Line Fold: snapping the crease line's two ends ----
+  const LINE_SNAP_KEYS = { vertex: 'snapVertex', center: 'snapCenter', midpoint: 'snapMid', intersect: 'snapIntersect', quarter: 'snapQuarter', face: 'snapFace' };
+  const LINE_ANGLE_STEP = (5 * Math.PI) / 180;
+
+  /** Crease angle to the paper edge in [0°, 180°), as shown on the line badge. */
+  function lineAngleOf(a, b) {
+    const deg = ((Math.atan2(b.y - a.y, b.x - a.x) - state.lineRefAngle) * 180) / Math.PI;
+    const r = ((Math.round(deg * 10) / 10) % 180 + 180) % 180;
+    return r > 179.95 ? 0 : r;
+  }
+
+  function formatLineAngle(deg) {
+    const r = Math.round(deg * 10) / 10;
+    return `${Number.isInteger(r) ? r : r.toFixed(1)}°`;
+  }
+
+  /**
+   * Where a Line Fold end lands for the pointer at (sx, sy): a magnetic point (corner,
+   * edge/crease 25·50·75 %, face centre, crossing) when the pointer is on one; otherwise,
+   * for the second end, the line turns about the first end in 5° steps (Alt: free).
+   */
+  function resolveLinePoint(sx, sy, w, h, anchor = null, free = false) {
+    const raw = lastCam ? screenToPlane(sx, sy, w, h, lastCam, v3(0, 0, 0), v3(0, 0, 1)) : null;
+    const radius = isMobileViewport() ? 30 : 20;
+    const cands = free ? [] : findSnapCandidates(sx, sy, w, h, radius, anchor, true, false, state.lineSnapPoints);
+    const snap = cands.length ? cands[0].sp : null;
+    if (snap) {
+      const pt = v3(snap.x, snap.y, 0);
+      return { pt, snap, raw, key: LINE_SNAP_KEYS[snap.kind] || 'snapMid', angleDeg: anchor ? lineAngleOf(anchor, pt) : null };
+    }
+    if (!raw) return { pt: null, snap: null, raw: null, key: '', angleDeg: null };
+    const rp = v3(raw.x, raw.y, 0);
+    if (!anchor) return { pt: rp, snap: null, raw, key: '', angleDeg: null };
+    const dx = rp.x - anchor.x, dy = rp.y - anchor.y;
+    const len = Math.hypot(dx, dy);
+    if (free || len < 1e-6) return { pt: rp, snap: null, raw, key: '', angleDeg: lineAngleOf(anchor, rp) };
+    const rel = Math.atan2(dy, dx) - state.lineRefAngle;
+    const a = state.lineRefAngle + Math.round(rel / LINE_ANGLE_STEP) * LINE_ANGLE_STEP;
+    const pt = v3(anchor.x + Math.cos(a) * len, anchor.y + Math.sin(a) * len, 0);
+    return { pt, snap: null, raw, key: 'snapAngle', angleDeg: lineAngleOf(anchor, pt) };
+  }
+
+  /** Apply a resolved line end to the live state (hover marker, badge, snap tick). */
+  function applyLineEnd(res) {
+    state.hoverWorld = res.pt;
+    state.hoveredSnap = res.snap;
+    state.lineAngleDeg = res.angleDeg;
+    state.lineSnapKey = res.key;
+    const sid = res.snap ? `${res.snap.kind}:${res.snap.x.toFixed(2)},${res.snap.y.toFixed(2)}`
+      : (res.key === 'snapAngle' && res.angleDeg !== null ? `ang:${Math.round(res.angleDeg)}` : '');
+    if (sid && sid !== state.lastSnapId && (state.lineDrawing || state.pickP1)) {
+      paperAudio.snapTick();
+      if (state.lineDrawing && (res.snap || Math.round(res.angleDeg) % 45 === 0)) triggerHaptic(4);
+    }
+    state.lastSnapId = sid;
+  }
+
+  function lineRefAngleFor() {
+    return ((state.freePaper?.rotationDeg || 0) * Math.PI) / 180;
   }
 
   function updateDirectDragFold(sx, sy, w, h) {
@@ -1768,14 +1841,13 @@ export function initOrigamiStudio() {
     if (!state.pickP1 || !state.pickP2 || state.hoverSide === 0 || !state.compiledPlanar) return [];
     const dir = norm(sub(state.pickP2, state.pickP1));
     const nrm = norm(cross(v3(0, 0, 1), dir));
+    // Only the paper on the chosen side of the crease is highlighted
     const out = [];
+    const sideN = state.hoverSide > 0 ? nrm : v3(-nrm.x, -nrm.y, 0);
     for (const f of state.compiledPlanar.finalState.faces) {
-      for (const p of f.pts) {
-        if (dot(sub(p, state.pickP1), nrm) * state.hoverSide > 0.02) {
-          out.push(f);
-          break;
-        }
-      }
+      if (!f.pts.some(p => dot(sub(p, state.pickP1), sideN) > 0.02)) continue;
+      const parts = splitPolygonByPlane(f.pts, f.uvs, state.pickP1, sideN);
+      if (parts.pos) out.push({ pts: parts.pos.pts });
     }
     return out;
   }
@@ -1789,6 +1861,7 @@ export function initOrigamiStudio() {
   let dragStartButton = 0;
   let pinchStartDist = 0, pinchStartCamDist = 4.6, pinchMidX = 0, pinchMidY = 0;
   let lastTapTime = 0, lastTapX = 0, lastTapY = 0;
+  let lineDrawHadP1 = false;
 
   canvas.addEventListener('pointerdown', (e) => {
     canvas.setPointerCapture(e.pointerId);
@@ -1841,6 +1914,34 @@ export function initOrigamiStudio() {
         state.cutFlip = !!e.shiftKey;
         state.cutPreviewFaces = null;
         state.cutDiscardSide = 0;
+        updateFreeBanner();
+        return;
+      }
+    }
+
+    // Line Fold: press on the paper and draw the crease line (or tap its two ends)
+    if (state.mode === 'free' && state.freeInteractMode === 'line' && lastCam && state.compiledPlanar && !state.pickP2) {
+      if (state.playPos < state.freeSteps.length) {
+        state.playPos = state.freeSteps.length;
+        state.playing = false;
+        syncPlaybackControls();
+      }
+      state.lineRefAngle = lineRefAngleFor();
+      const hadP1 = !!state.pickP1;
+      const res = resolveLinePoint(x, y, w, h, state.pickP1, !!e.altKey);
+      const onPaper = res.snap || (res.raw && isPointOnPaper(res.raw));
+      if (hadP1 || onPaper) {
+        gestureMode = 'line-draw';
+        state.lineDrawing = true;
+        lineDrawHadP1 = hadP1;
+        if (!hadP1) {
+          state.pickP1 = res.pt;
+          state.lastSnapId = '';
+          if (res.snap) { paperAudio.snapTick(); triggerHaptic(4); }
+          applyLineEnd({ pt: res.pt, snap: res.snap, key: res.key, angleDeg: null });
+        } else {
+          applyLineEnd(res);
+        }
         updateFreeBanner();
         return;
       }
@@ -1961,6 +2062,14 @@ export function initOrigamiStudio() {
       return;
     }
 
+    // 2a. Drawing a Line Fold crease
+    if (gestureMode === 'line-draw' && state.lineDrawing) {
+      if (Math.hypot(x - dragStartX, y - dragStartY) > 6) dragMoved = true;
+      if (dragMoved || lineDrawHadP1) applyLineEnd(resolveLinePoint(x, y, w, h, state.pickP1, !!e.altKey));
+      updateFreeBanner();
+      return;
+    }
+
     // 2b. Scissors line
     if (gestureMode === 'cut' && state.cutActive) {
       state.cutFlip = !!e.shiftKey;
@@ -1988,13 +2097,21 @@ export function initOrigamiStudio() {
     if (activePointers.size === 0 && state.mode === 'free' && !state.playing && lastCam) {
       const worldPt = screenToPlane(x, y, w, h, lastCam, v3(0, 0, 0), v3(0, 0, 1));
       const isLineMode = state.freeInteractMode === 'line' || state.freeInteractMode === 'cut';
-      const snap = findNearestSnap(x, y, w, h, 26, null, isLineMode, !isLineMode);
-      state.hoveredSnap = snap;
-      if (state.freeInteractMode === 'cut') canvas.style.cursor = 'crosshair';
-      if (!isLineMode && state.freeInteractMode === 'drag') {
-        canvas.style.cursor = (snap || isPointOnPaper(worldPt)) ? 'grab' : '';
+      if (state.freeInteractMode === 'line' && !state.pickP2) {
+        state.lineRefAngle = lineRefAngleFor();
+        const res = resolveLinePoint(x, y, w, h, state.pickP1, !!e.altKey);
+        applyLineEnd(res);
+        canvas.style.cursor = (res.snap || (res.raw && isPointOnPaper(res.raw)) || state.pickP1) ? 'crosshair' : '';
+        if (state.pickP1) updateFreeBanner();
+      } else {
+        const snap = findNearestSnap(x, y, w, h, 26, null, isLineMode, !isLineMode);
+        state.hoveredSnap = snap;
+        if (state.freeInteractMode === 'cut') canvas.style.cursor = 'crosshair';
+        if (!isLineMode && state.freeInteractMode === 'drag') {
+          canvas.style.cursor = (snap || isPointOnPaper(worldPt)) ? 'grab' : '';
+        }
+        state.hoverWorld = snap ? v3(snap.x, snap.y, 0) : (worldPt ? v3(worldPt.x, worldPt.y, 0) : null);
       }
-      state.hoverWorld = snap ? v3(snap.x, snap.y, 0) : (worldPt ? v3(worldPt.x, worldPt.y, 0) : null);
 
       if (state.freeInteractMode === 'line' && state.pickP1 && state.pickP2 && state.hoverWorld) {
         const dir = norm(sub(state.pickP2, state.pickP1));
@@ -2014,6 +2131,30 @@ export function initOrigamiStudio() {
     if (gestureMode === 'cut') {
       gestureMode = 'none';
       commitCut();
+      return;
+    }
+
+    // Line Fold: a drag draws the whole crease; a tap places one end at a time
+    if (gestureMode === 'line-draw') {
+      if (activePointers.size === 0) gestureMode = 'none';
+      state.lineDrawing = false;
+      if (dragMoved || lineDrawHadP1) {
+        const res = resolveLinePoint(x, y, w, h, state.pickP1, !!e.altKey);
+        const end = res.pt || state.hoverWorld;
+        if (end && state.pickP1 && Math.hypot(end.x - state.pickP1.x, end.y - state.pickP1.y) >= 0.08) {
+          state.pickP2 = end;
+          state.lineAngleDeg = res.angleDeg;
+          state.lineSnapKey = res.key;
+          state.hoveredSnap = null;
+          state.hoverSide = 0;
+          paperAudio.snapTick();
+          triggerHaptic(8);
+        } else if (!lineDrawHadP1) {
+          // Drew too short a line: start over
+          state.pickP1 = null;
+        }
+      }
+      updateFreeBanner();
       return;
     }
 
@@ -2057,9 +2198,10 @@ export function initOrigamiStudio() {
       state.playing = false;
     }
 
-    const snap = findNearestSnap(x, y, w, h, isMobileViewport() ? 36 : 24, null, true);
-    const raw = screenToPlane(x, y, w, h, lastCam, v3(0, 0, 0), v3(0, 0, 1));
-    const pt = snap ? v3(snap.x, snap.y, 0) : (raw ? v3(raw.x, raw.y, 0) : null);
+    state.lineRefAngle = lineRefAngleFor();
+    const pt = state.pickP2
+      ? (() => { const raw = screenToPlane(x, y, w, h, lastCam, v3(0, 0, 0), v3(0, 0, 1)); return raw ? v3(raw.x, raw.y, 0) : null; })()
+      : resolveLinePoint(x, y, w, h, state.pickP1, !!e.altKey).pt;
     if (!pt) return;
 
     if (!state.pickP1) {
@@ -2637,7 +2779,11 @@ export function initOrigamiStudio() {
     const freeOverlay = showFreeOverlay
       ? {
           interactMode: state.freeInteractMode,
-          snapPoints: state.snapPoints,
+          snapPoints: state.freeInteractMode === 'line' ? state.lineSnapPoints : state.snapPoints,
+          lineBadge: (state.freeInteractMode === 'line' && state.pickP1 && (state.pickP2 || state.hoverWorld) && state.lineAngleDeg !== null)
+            ? `${formatLineAngle(state.lineAngleDeg)}${state.lineSnapKey && state.lineSnapKey !== 'snapAngle' ? ' · ' + t(state.lineSnapKey) : ''}`
+            : '',
+          lineReach: state.freeInteractMode === 'line' && state.compiledPlanar ? computePaperBounds(state.compiledPlanar.finalState.faces) : null,
           hoveredSnap: state.hoveredSnap,
           p1: state.pickP1,
           p2: state.pickP2,
@@ -2956,7 +3102,7 @@ export function initOrigamiStudio() {
   $('mob-redo').addEventListener('click', redoFreeStep);
   $('mob-unfold').addEventListener('click', unfoldLastFreeStep);
   $('mob-interact-toggle').addEventListener('click', () => {
-    const order = ['drag', 'cut', 'line', 'orbit'];
+    const order = ['line', 'drag', 'cut', 'orbit'];
     state.freeInteractMode = order[(order.indexOf(state.freeInteractMode) + 1) % order.length];
     clearInteractiveDraft();
     syncUI();
