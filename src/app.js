@@ -2268,7 +2268,14 @@ export function initOrigamiStudio() {
   }, { passive: false });
 
   window.addEventListener('keydown', (e) => {
-    if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT' || e.target.tagName === 'TEXTAREA') return;
+    if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT' || e.target.tagName === 'TEXTAREA') {
+      // Escape still closes an open dialog while typing in one of its fields.
+      if (e.key === 'Escape') {
+        if ($('shortcuts-modal')?.classList.contains('open')) closeShortcutsModal();
+        else if ($('gif-modal')?.classList.contains('open')) { e.target.blur(); closeGifModal(); }
+      }
+      return;
+    }
 
     if (state.cutActive && e.key === 'Shift' && !state.cutFlip) {
       state.cutFlip = true;
@@ -2674,8 +2681,6 @@ export function initOrigamiStudio() {
       $('free-title-input').value = state.freeTitle;
       $('btn-unfold-last').disabled = !canUnfold;
       $('btn-unfold-all').disabled = !canUnfold;
-      $('btn-undo').disabled = state.freeSteps.length === 0;
-      $('btn-redo').disabled = state.freeRedo.length === 0;
       $('pleat-offset-row').style.display = state.freeTool === 'pleat' ? 'flex' : 'none';
       if ($('btn-mirror-toggle')) {
         $('btn-mirror-toggle').classList.toggle('active', state.freeMirror);
@@ -2685,9 +2690,19 @@ export function initOrigamiStudio() {
       document.querySelectorAll('[data-fold-dir]').forEach(b => {
         b.classList.toggle('active', b.dataset.foldDir === state.freeFoldDir);
       });
+      const isPlainFold = state.freeTool === 'valley' || state.freeTool === 'mountain';
       document.querySelectorAll('[data-tool]').forEach(b => {
-        b.classList.toggle('active', b.dataset.tool === state.freeTool);
+        b.classList.toggle('active', b.dataset.tool === 'fold' ? isPlainFold : b.dataset.tool === state.freeTool);
       });
+      // Collapsed sections say what they hold, so nothing has to be opened just to check it
+      if ($('options-summary')) {
+        $('options-summary').textContent = `${state.freeAngle}°${state.freeMirror ? ' · ' + t('mirrorShort') : ''}`;
+      }
+      if ($('paper-summary')) {
+        const ps = state.freePaper || {};
+        const presetKey = PAPER_SIZE_PRESETS[ps.presetId]?.nameKey;
+        $('paper-summary').textContent = `${presetKey ? t(presetKey) : t('psCustom')} · ${formatRatioLabel(ps)}`;
+      }
       document.querySelectorAll('[data-interact]').forEach(b => {
         b.classList.toggle('active', b.dataset.interact === state.freeInteractMode);
       });
@@ -2710,6 +2725,8 @@ export function initOrigamiStudio() {
     }
 
     $('cp-overlay').style.display = state.showCP ? 'block' : 'none';
+    // Free Fold: the step card stays a slim title line (the guide pill explains what to do)
+    document.querySelector('.work-card')?.classList.toggle('compact', state.mode === 'free');
     renderCatalogList();
     renderTimelineSteps();
     updateFreeBanner();
@@ -2931,6 +2948,8 @@ export function initOrigamiStudio() {
     $('gif-result-wrap').style.display = 'none';
     $('gif-start-btn').disabled = false;
     $('gif-start-btn').textContent = t('gifStartBtn');
+    // The work title is the GIF caption: edit it here, in Free Fold only
+    if ($('gif-title-field')) $('gif-title-field').style.display = state.mode === 'free' ? '' : 'none';
   }
 
   function closeGifModal() {
@@ -3168,6 +3187,9 @@ export function initOrigamiStudio() {
   $('free-title-input').addEventListener('input', (e) => {
     state.freeTitle = e.target.value;
     $('work-title-badge').textContent = state.freeTitle || t('defaultFreeTitle');
+    if ($('gif-modal').classList.contains('open')) {
+      $('gif-work-name').textContent = t('gifWorkSub', state.freeTitle || t('defaultFreeTitle'), getLocalizedActiveModel().displaySteps.length);
+    }
     saveFreeDraft();
   });
   document.querySelectorAll('[data-interact]').forEach(btn => {
@@ -3181,17 +3203,22 @@ export function initOrigamiStudio() {
     btn.addEventListener('click', () => setFoldDir(btn.dataset.foldDir));
   });
   document.querySelectorAll('[data-tool]').forEach(btn => {
-    btn.addEventListener('click', () => setFoldTool(btn.dataset.tool));
+    // "Fold" keeps the chosen direction (Front = valley, Back = mountain)
+    btn.addEventListener('click', () => setFoldTool(btn.dataset.tool === 'fold' ? state.freeFoldDir : btn.dataset.tool));
   });
   if ($('btn-mirror-toggle')) $('btn-mirror-toggle').addEventListener('click', toggleMirrorFold);
   $('btn-unfold-last').addEventListener('click', unfoldLastFreeStep);
   $('btn-unfold-all').addEventListener('click', unfoldAllFreeSteps);
-  $('free-angle-slider').addEventListener('input', (e) => { state.freeAngle = Number(e.target.value); $('free-angle-val').textContent = `${state.freeAngle}°`; });
+  const syncAngleUi = () => {
+    $('free-angle-val').textContent = `${state.freeAngle}°`;
+    if ($('options-summary')) $('options-summary').textContent = `${state.freeAngle}°${state.freeMirror ? ' · ' + t('mirrorShort') : ''}`;
+  };
+  $('free-angle-slider').addEventListener('input', (e) => { state.freeAngle = Number(e.target.value); syncAngleUi(); });
   document.querySelectorAll('[data-angle]').forEach(btn => {
     btn.addEventListener('click', () => {
       state.freeAngle = Number(btn.dataset.angle);
       $('free-angle-slider').value = String(state.freeAngle);
-      $('free-angle-val').textContent = `${state.freeAngle}°`;
+      syncAngleUi();
     });
   });
   $('free-pleat-offset').addEventListener('input', (e) => { state.freePleatOffset = Number(e.target.value); $('free-pleat-val').textContent = `${Math.round(state.freePleatOffset * 100)}%`; });
@@ -3234,8 +3261,8 @@ export function initOrigamiStudio() {
   }
 
   document.querySelectorAll('[data-macro]').forEach(btn => btn.addEventListener('click', () => applyQuickMacro(btn.dataset.macro)));
-  $('btn-undo').addEventListener('click', undoFreeStep);
-  $('btn-redo').addEventListener('click', redoFreeStep);
+  if ($('btn-undo')) $('btn-undo').addEventListener('click', undoFreeStep);
+  if ($('btn-redo')) $('btn-redo').addEventListener('click', redoFreeStep);
   // "New sheet": wipes every fold (no undo), so a non-empty work needs a second tap
   let newSheetArmedUntil = 0;
   let newSheetTimer = null;
@@ -3266,7 +3293,7 @@ export function initOrigamiStudio() {
     if ($('qbtn-new-lbl')) $('qbtn-new-lbl').textContent = t('quickNew');
     $('btn-reset')?.classList.remove('confirming');
   }
-  $('btn-reset').addEventListener('click', requestNewSheet);
+  if ($('btn-reset')) $('btn-reset').addEventListener('click', requestNewSheet);
   if ($('qbtn-new')) $('qbtn-new').addEventListener('click', requestNewSheet);
 
   // Floating Quick-Action Rail controls (in Free Fold Canvas)
@@ -3284,7 +3311,27 @@ export function initOrigamiStudio() {
   if ($('qbtn-redo')) $('qbtn-redo').addEventListener('click', redoFreeStep);
 
   // Keyboard Shortcuts Modal controls
-  if ($('btn-shortcuts')) $('btn-shortcuts').addEventListener('click', openShortcutsModal);
+  if ($('btn-shortcuts')) $('btn-shortcuts').addEventListener('click', () => { closeViewMenu(); openShortcutsModal(); });
+
+  // View menu: guides, crease pattern, wireframe, sound and shortcuts behind one button
+  function setViewMenu(open) {
+    const menu = $('view-menu');
+    const btn = $('btn-view-menu');
+    if (!menu || !btn) return;
+    menu.hidden = !open;
+    btn.setAttribute('aria-expanded', String(open));
+    btn.classList.toggle('active', open);
+  }
+  function closeViewMenu() { setViewMenu(false); }
+  if ($('btn-view-menu')) {
+    $('btn-view-menu').addEventListener('click', (e) => {
+      e.stopPropagation();
+      setViewMenu($('view-menu').hidden);
+    });
+    $('view-menu').addEventListener('click', (e) => e.stopPropagation());
+    document.addEventListener('click', closeViewMenu);
+    document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeViewMenu(); });
+  }
   if ($('shortcuts-close-btn')) $('shortcuts-close-btn').addEventListener('click', closeShortcutsModal);
   if ($('shortcuts-modal')) {
     $('shortcuts-modal').addEventListener('click', (e) => { if (e.target === $('shortcuts-modal')) closeShortcutsModal(); });
