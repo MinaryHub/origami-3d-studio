@@ -2090,3 +2090,273 @@ html, body {
   #mob-bar-free > .mob-pill-unfold,
   #mob-bar-free > .mob-pill-primary { flex: 1 1 auto; }
 }
+
+/* ============================================================================
+   Simplified studio UI: grouped panel, folded-away extras, one View menu
+   ============================================================================ */
+.visually-hidden {
+  position: absolute !important;
+  width: 1px; height: 1px;
+  overflow: hidden; clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+#panel-free.sidebar-scroll { gap: 12px; }
+
+.panel-group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.panel-group .section-label { margin-bottom: 0; }
+
+/* Tool: four icon buttons in one row */
+.interact-seg.tool-seg {
+  grid-template-columns: repeat(4, 1fr);
+  gap: 3px;
+}
+.tool-seg .interact-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  padding: 7px 2px 6px;
+  font-size: 11px;
+}
+.seg-ico {
+  width: 19px;
+  height: 19px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* Fold: direction + technique + layers, compact rows */
+.tech-seg button,
+.layer-seg button {
+  font-size: 11.5px;
+  padding: 6px 4px;
+  white-space: nowrap;
+}
+.inline-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.inline-lbl {
+  font-size: 11.5px;
+  font-weight: 650;
+  color: var(--muted-foreground, #78716c);
+  white-space: nowrap;
+  min-width: 34px;
+}
+.inline-val {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  font-weight: 700;
+}
+.inline-row .layer-seg { flex: 1; }
+.inline-row input[type="range"] { flex: 1; }
+#free-angle-slider { width: 100%; }
+#free-angle-slider, #free-pleat-offset { accent-color: #cf4436; }
+
+.panel-group .unfold-row .unfold-btn {
+  border-width: 1px;
+  padding: 6px 8px;
+  font-size: 11.5px;
+  font-weight: 650;
+}
+
+/* Collapsible sections (native <details>) */
+details.panel-fold {
+  border: 1px solid var(--border, rgba(120, 100, 80, 0.16));
+  border-radius: 10px;
+  background: var(--card, #ffffff);
+}
+details.panel-fold > summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  cursor: pointer;
+  font-size: 12.5px;
+  font-weight: 650;
+  color: var(--foreground, #1f1b18);
+  user-select: none;
+  border-radius: 10px;
+}
+details.panel-fold > summary::-webkit-details-marker { display: none; }
+details.panel-fold > summary::after {
+  content: '';
+  width: 7px;
+  height: 7px;
+  margin-left: 2px;
+  border-right: 1.8px solid var(--muted-foreground, #78716c);
+  border-bottom: 1.8px solid var(--muted-foreground, #78716c);
+  transform: rotate(-45deg);
+  transition: transform 0.16s ease;
+  flex-shrink: 0;
+}
+details.panel-fold[open] > summary::after { transform: rotate(45deg); }
+details.panel-fold > summary:hover { background: var(--background, #faf6f0); }
+.fold-summary {
+  margin-left: auto;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--muted-foreground, #78716c);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 60%;
+}
+.panel-fold-body {
+  padding: 2px 12px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+.panel-fold-body .paper-custom-row { flex-wrap: wrap; }
+
+/* Mirror: a plain on/off switch row */
+.switch-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  border: none;
+  background: transparent;
+  padding: 4px 0 0;
+  text-align: left;
+  cursor: pointer;
+  color: inherit;
+}
+.switch-text { flex: 1; display: flex; flex-direction: column; gap: 1px; }
+.switch-title { font-size: 12.5px; font-weight: 650; }
+.switch-sub { font-size: 11px; color: var(--muted-foreground, #78716c); }
+.switch-track {
+  width: 34px;
+  height: 20px;
+  border-radius: 99px;
+  background: rgba(120, 100, 80, 0.25);
+  position: relative;
+  flex-shrink: 0;
+  transition: background 0.15s ease;
+}
+.switch-knob {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
+  transition: transform 0.15s ease;
+}
+.switch-row.active .switch-track { background: #7e22ce; }
+.switch-row.active .switch-knob { transform: translateX(14px); }
+
+/* Paper colours: a single compact row */
+.paper-bar { padding: 8px 12px; }
+.paper-bar .swatch-row { flex-wrap: nowrap; }
+.paper-bar-lbl {
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--muted-foreground, #78716c);
+  margin-right: 2px;
+}
+
+/* Library filter chips stay on one line */
+.filter-bar { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+.filter-bar::-webkit-scrollbar { display: none; }
+.filter-chip { flex-shrink: 0; }
+
+/* Step card: slim in Free Fold */
+.work-card.compact #hud-step-desc { display: none; }
+
+/* GIF dialog: title field */
+.gif-title-field { margin-bottom: 12px; }
+
+/* View menu */
+.menu-wrap { position: relative; }
+.menu-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.menu-caret { font-size: 9px; opacity: 0.7; }
+.view-menu {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 6px);
+  min-width: 210px;
+  padding: 5px;
+  border-radius: 11px;
+  background: var(--card, #ffffff);
+  border: 1px solid var(--border, rgba(120, 100, 80, 0.18));
+  box-shadow: 0 12px 32px rgba(40, 25, 10, 0.16);
+  z-index: 80;
+  display: flex;
+  flex-direction: column;
+}
+.view-menu[hidden] { display: none; }
+.menu-item {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  border: none;
+  background: transparent;
+  color: var(--foreground, #1f1b18);
+  font-size: 13px;
+  font-weight: 550;
+  padding: 8px 10px;
+  border-radius: 7px;
+  cursor: pointer;
+  text-align: left;
+}
+.menu-item:hover { background: var(--background, #f6f1ea); }
+.mi-check {
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  border: 1.5px solid rgba(120, 100, 80, 0.4);
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  font-size: 11px;
+  font-weight: 800;
+  color: #fff;
+}
+.menu-item.active .mi-check { background: #cf4436; border-color: #cf4436; }
+.menu-item.active .mi-check::before { content: '✓'; }
+.mi-ico { width: 16px; text-align: center; color: var(--muted-foreground, #78716c); }
+.menu-sep { height: 1px; margin: 4px 6px; background: var(--border, rgba(120, 100, 80, 0.16)); }
+
+/* Quick rail: grouped actions; panel settings stay in the panel on desktop */
+.quick-hidden { display: none !important; }
+.quick-sep {
+  display: block;
+  height: 1px;
+  margin: 2px 6px;
+  background: var(--border, rgba(120, 100, 80, 0.2));
+}
+@media (min-width: 769px) {
+  .quick-mobile-only { display: none !important; }
+}
+@media (max-width: 768px) {
+  .quick-sep { width: 1px; height: auto; margin: 4px 1px; }
+  .menu-btn-lbl, .menu-caret { display: none; }
+  .menu-btn { padding: 6px 8px; }
+}
+.quick-rail .quick-btn.quick-new { border-top: none; border-left: none; border-radius: 8px; }
+details.panel-fold > summary > span:first-child { flex: 1; }
+details.panel-fold > summary .fold-summary { margin-left: 0; }
+@media (max-width: 768px) {
+  /* Quick actions sit under the step card instead of over it */
+  .quick-rail { top: 92px; }
+}
