@@ -2112,41 +2112,67 @@ function segIntersect2D(a, b, c, d) {
  * for intuitive Free Fold Studio interaction.
  */
 /**
- * Magnetic targets on the paper. `dense` (Line Fold) adds 25% / 75% points on every edge
- * and crease, and the centre of every face, on top of the corners / midpoints / centre /
- * crease crossings used by drag folding.
+ * Magnetic targets on the paper. `dense` (Line Fold) adds every 10% division (10%..90%)
+ * along every edge and crease, plus the centre of every visible face, on top of corners,
+ * paper centre, and crease crossings.
  */
 export function computeSnapPoints(paperState, { dense = false } = {}) {
   const raw = [];
-  const priority = { vertex: 4, center: 3, intersect: 2, midpoint: 1, face: 0.5, quarter: 0 };
-  const addUnique = (p, kind, layer = 0, edgeLen = 1) => {
+  const dedupEps = dense ? 0.014 : 0.03;
+  const priority = { vertex: 5, center: 4, intersect: 3, midpoint: 2, face: 1.5, tenth: 1, quarter: 0.5 };
+  const addUnique = (p, kind, layer = 0, edgeLen = 1, extra = null) => {
     for (const q of raw) {
-      if (Math.hypot(q.x - p.x, q.y - p.y) < 0.03) {
+      if (Math.hypot(q.x - p.x, q.y - p.y) < dedupEps) {
         if ((priority[kind] || 0) > (priority[q.kind] || 0)) q.kind = kind;
         if (layer < q.minLayer) q.minLayer = layer;
         if (layer > q.maxLayer) q.maxLayer = layer;
         if (edgeLen > q.edgeLen) q.edgeLen = edgeLen;
-        return;
+        if (extra) {
+          if (extra.pct !== undefined && (q.pct === undefined || q.kind === 'midpoint' || q.kind === 'tenth')) {
+            q.pct = extra.pct;
+          }
+          if (extra.edgeA && !q.edgeA) {
+            q.edgeA = extra.edgeA;
+            q.edgeB = extra.edgeB;
+          }
+        }
+        return q;
       }
     }
-    raw.push({ x: p.x, y: p.y, z: p.z || 0, kind, minLayer: layer, maxLayer: layer, edgeLen });
+    const item = {
+      x: p.x,
+      y: p.y,
+      z: p.z || 0,
+      kind,
+      minLayer: layer,
+      maxLayer: layer,
+      edgeLen,
+      ...(extra || {}),
+    };
+    raw.push(item);
+    return item;
   };
 
-  // Deduplicate unique 2D edges for fast intersection & quarter-point detection
+  // Deduplicate unique 2D edges with canonical endpoint ordering (left-to-right / bottom-to-top)
   const uniqueEdges = [];
-  const addEdge = (a, b, layer) => {
-    const len = Math.hypot(b.x - a.x, b.y - a.y);
+  const addEdge = (pA, pB, layer) => {
+    const len = Math.hypot(pB.x - pA.x, pB.y - pA.y);
     if (len < 0.06) return;
+    const swap = pA.x > pB.x + 1e-4 || (Math.abs(pA.x - pB.x) <= 1e-4 && pA.y > pB.y);
+    const a = swap ? pB : pA;
+    const b = swap ? pA : pB;
     for (const e of uniqueEdges) {
       const sameDir = Math.hypot(e.a.x - a.x, e.a.y - a.y) < 0.025 && Math.hypot(e.b.x - b.x, e.b.y - b.y) < 0.025;
       const revDir = Math.hypot(e.a.x - b.x, e.a.y - b.y) < 0.025 && Math.hypot(e.b.x - a.x, e.b.y - a.y) < 0.025;
       if (sameDir || revDir) {
         if (layer < e.minLayer) e.minLayer = layer;
         if (layer > e.maxLayer) e.maxLayer = layer;
-        return;
+        return e;
       }
     }
-    uniqueEdges.push({ a, b, len, minLayer: layer, maxLayer: layer });
+    const edge = { a, b, len, minLayer: layer, maxLayer: layer };
+    uniqueEdges.push(edge);
+    return edge;
   };
 
   let gMinLayer = Infinity, gMaxLayer = -Infinity;
@@ -2160,8 +2186,14 @@ export function computeSnapPoints(paperState, { dense = false } = {}) {
       const b = f.pts[(i + 1) % n];
       const eLen = Math.hypot(b.x - a.x, b.y - a.y);
       addUnique(a, 'vertex', fl, eLen);
-      addUnique({ x: (a.x + b.x) * 0.5, y: (a.y + b.y) * 0.5, z: (a.z + b.z) * 0.5 }, 'midpoint', fl, eLen);
-      addEdge(a, b, fl);
+      const e = addEdge(a, b, fl);
+      addUnique(
+        { x: (a.x + b.x) * 0.5, y: (a.y + b.y) * 0.5, z: ((a.z || 0) + (b.z || 0)) * 0.5 },
+        'midpoint',
+        fl,
+        eLen,
+        e ? { pct: 50, edgeA: e.a, edgeB: e.b } : { pct: 50 }
+      );
     }
   }
   if (!Number.isFinite(gMinLayer)) { gMinLayer = 0; gMaxLayer = 0; }
@@ -2186,38 +2218,140 @@ export function computeSnapPoints(paperState, { dense = false } = {}) {
     for (let j = i + 1; j < edgeLimit; j++) {
       const hit = segIntersect2D(uniqueEdges[i].a, uniqueEdges[i].b, uniqueEdges[j].a, uniqueEdges[j].b);
       if (hit) {
-        addUnique(hit, 'intersect', Math.max(uniqueEdges[i].maxLayer, uniqueEdges[j].maxLayer), 1);
-        const q = raw.find(r => Math.hypot(r.x - hit.x, r.y - hit.y) < 0.03);
+        const q = addUnique(hit, 'intersect', Math.max(uniqueEdges[i].maxLayer, uniqueEdges[j].maxLayer), 1);
         if (q) q.minLayer = Math.min(q.minLayer, uniqueEdges[i].minLayer, uniqueEdges[j].minLayer);
       }
     }
   }
 
-  // Face centres (Line Fold): the middle of every visible flat region of paper
+  // Face centres (Line Fold): the middle of every visible region of paper
   if (dense) {
     for (const f of paperState.faces) {
-      if (Math.abs(polyNormal(f.pts).z) < 0.999) continue;
-      if (polyArea3D(f.pts) < 0.02) continue;
+      if (Math.abs(polyNormal(f.pts).z) < 0.25) continue;
+      if (polyArea3D(f.pts) < 0.015) continue;
       addUnique(polyCentroid(f.pts), 'face', f.layer || 0, 1);
     }
+
+    // 10% divisions (10%, 20%, ..., 90%) along every edge & crease for intuitive ruler snapping
+    const tenthLimit = Math.min(uniqueEdges.length, 240);
+    for (let i = 0; i < tenthLimit; i++) {
+      const { a, b, len, minLayer, maxLayer } = uniqueEdges[i];
+      if (len < 0.14) continue;
+      for (let step = 1; step <= 9; step++) {
+        const frac = step / 10;
+        const pct = step * 10;
+        const pt = {
+          x: a.x + (b.x - a.x) * frac,
+          y: a.y + (b.y - a.y) * frac,
+          z: (a.z || 0) + ((b.z || 0) - (a.z || 0)) * frac,
+        };
+        const q = addUnique(pt, step === 5 ? 'midpoint' : 'tenth', maxLayer, len, { pct, edgeA: a, edgeB: b });
+        if (q && minLayer < q.minLayer) q.minLayer = minLayer;
+      }
+    }
+    return raw;
   }
 
-  // Quarter divisions (1/4 and 3/4) on sufficiently long edges (every edge for Line Fold)
+  // Drag Fold keeps sparser quarter divisions (25% / 75%) on sufficiently long edges
   const paperSpan = Math.max(0.4, Math.hypot(maxX - minX, maxY - minY));
-  const minQuarterLen = dense ? 0.16 : Math.max(0.55, paperSpan * 0.34);
-  const quarterLimit = dense ? Math.min(uniqueEdges.length, 240) : edgeLimit;
-  for (let i = 0; i < quarterLimit; i++) {
+  const minQuarterLen = Math.max(0.55, paperSpan * 0.34);
+  for (let i = 0; i < edgeLimit; i++) {
     const { a, b, len, minLayer, maxLayer } = uniqueEdges[i];
     if (len < minQuarterLen) continue;
-    const p25 = { x: a.x + (b.x - a.x) * 0.25, y: a.y + (b.y - a.y) * 0.25, z: a.z + (b.z - a.z) * 0.25 };
-    const p75 = { x: a.x + (b.x - a.x) * 0.75, y: a.y + (b.y - a.y) * 0.75, z: a.z + (b.z - a.z) * 0.75 };
-    addUnique(p25, 'quarter', maxLayer, len);
-    addUnique(p75, 'quarter', maxLayer, len);
-    const q1 = raw.find(r => Math.hypot(r.x - p25.x, r.y - p25.y) < 0.03);
+    const p25 = { x: a.x + (b.x - a.x) * 0.25, y: a.y + (b.y - a.y) * 0.25, z: (a.z || 0) + ((b.z || 0) - (a.z || 0)) * 0.25 };
+    const p75 = { x: a.x + (b.x - a.x) * 0.75, y: a.y + (b.y - a.y) * 0.75, z: (a.z || 0) + ((b.z || 0) - (a.z || 0)) * 0.75 };
+    const q1 = addUnique(p25, 'quarter', maxLayer, len);
+    const q2 = addUnique(p75, 'quarter', maxLayer, len);
     if (q1) q1.minLayer = Math.min(q1.minLayer, minLayer);
-    const q2 = raw.find(r => Math.hypot(r.x - p75.x, r.y - p75.y) < 0.03);
     if (q2) q2.minLayer = Math.min(q2.minLayer, minLayer);
   }
 
   return raw;
 }
+
+/**
+ * Analyze both sides (+1 and -1) of a drawn crease line (p1 -> p2) across `faces`.
+ * Reports foldable area, distinct stacked layer count, visual centroid, and whether
+ * a single-tap can physically fold 1 top sheet/flap independently of the stack beneath.
+ */
+export function analyzeLineFoldSides(faces, p1, p2, viewSideZ = 1, foldDir = 'valley') {
+  const emptySide = (side) => ({ side, area: 0, layerCount: 0, canSingle: false, center: null, topLayer: 0 });
+  if (!faces || !faces.length || !p1 || !p2) return { pos: emptySide(1), neg: emptySide(-1) };
+  const dx = p2.x - p1.x, dy = p2.y - p1.y;
+  const L = Math.hypot(dx, dy);
+  if (L < 1e-5) return { pos: emptySide(1), neg: emptySide(-1) };
+  const origin = v3(p1.x, p1.y, 0);
+  const nrm = v3(-dy / L, dx / L, 0);
+  const singleScope = viewSideZ >= 0 ? 'top' : 'bottom';
+
+  const buildSide = (side) => {
+    const sideN = v3(nrm.x * side, nrm.y * side, 0);
+    let area = 0, cx = 0, cy = 0, cz = 0;
+    let minLayer = Infinity, maxLayer = -Infinity;
+    let movingFaceCount = 0;
+    const layers = [];
+    for (const f of faces) {
+      if (!f.pts.some(p => dot(sub(p, origin), sideN) > 0.025)) continue;
+      const parts = splitPolygonByPlane(f.pts, f.uvs, origin, sideN);
+      if (!parts.pos) continue;
+      const a = polyArea3D(parts.pos.pts);
+      if (a <= 2e-4) continue;
+      const c = polyCentroid(parts.pos.pts);
+      area += a;
+      cx += c.x * a;
+      cy += c.y * a;
+      cz += (c.z || 0) * a;
+      const fl = f.layer || 0;
+      layers.push(fl);
+      if (fl < minLayer) minLayer = fl;
+      if (fl > maxLayer) maxLayer = fl;
+      movingFaceCount++;
+    }
+    if (area <= 2e-4) return emptySide(side);
+
+    layers.sort((a, b) => a - b);
+    let layerCount = 1;
+    let rep = layers[0];
+    for (let i = 1; i < layers.length; i++) {
+      if (layers[i] - rep > 0.55) {
+        layerCount++;
+        rep = layers[i];
+      }
+    }
+
+    let canSingle = false;
+    if (layerCount >= 2) {
+      const motion = {
+        upward: foldDir !== 'mountain',
+        inward: (singleScope === 'top' && foldDir === 'mountain') || (singleScope === 'bottom' && foldDir !== 'mountain'),
+      };
+      const targetL = viewSideZ >= 0 ? maxLayer : minLayer;
+      const singleSet = filterLayerEligible(faces, side, origin, nrm, singleScope, null, null, motion);
+      canSingle = singleSet.size > 0 && singleSet.size < movingFaceCount;
+      if (!canSingle) {
+        for (const f of faces) {
+          if (Math.abs((f.layer || 0) - targetL) > 0.55) continue;
+          if (!f.pts.some(p => dot(sub(p, origin), sideN) > 0.025)) continue;
+          const c = polyCentroid(f.pts);
+          const seeded = filterLayerEligible(faces, side, origin, nrm, singleScope, targetL, [c.x, c.y], motion);
+          if (seeded.size > 0 && seeded.size < movingFaceCount) {
+            canSingle = true;
+            break;
+          }
+        }
+      }
+    }
+
+    return {
+      side,
+      area,
+      layerCount,
+      canSingle,
+      center: v3(cx / area, cy / area, cz / area),
+      topLayer: viewSideZ >= 0 ? maxLayer : minLayer,
+    };
+  };
+
+  return { pos: buildSide(1), neg: buildSide(-1) };
+}
+

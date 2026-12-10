@@ -1,6 +1,6 @@
 import fs from 'fs';
 import { ORIGAMI_CATALOG } from '../src/kinematicModels.js';
-import { compilePlanarTimeline, computeSnapPoints, compilePlanarStep, createInitialPaper, estimateBendRadius, bendTipOffset, paperAreaBySide, suggestGrabLayer, analyzeGrabPoint } from '../src/planarEngine.js';
+import { compilePlanarTimeline, computeSnapPoints, analyzeLineFoldSides, compilePlanarStep, createInitialPaper, estimateBendRadius, bendTipOffset, paperAreaBySide, suggestGrabLayer, analyzeGrabPoint } from '../src/planarEngine.js';
 import { GifEncoder } from '../src/gifEncoder.js';
 import { dist, polyNormal, dot, sub, cross } from '../src/math3d.js';
 
@@ -758,29 +758,79 @@ console.log('\n=== 15. Connected paper folds together (no tearing) ===');
   console.log('  [OK] Connected paper always folds together');
 }
 
-console.log('\n=== 16. Line Fold snap targets (points · lines 25/50/75% · face centres) ===');
+console.log('\n=== 16. Line Fold snap targets (corners · face centres · every 10% along edges) ===');
 {
   const near = (pts, x, y, kind) => pts.some(p => Math.hypot(p.x - x, p.y - y) < 0.02 && (!kind || p.kind === kind));
   const flat = compilePlanarTimeline({ width: 2, height: 2 }, []).finalState;
   const dense = computeSnapPoints(flat, { dense: true });
   for (const [x, y] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) assert(near(dense, x, y, 'vertex'), `corner (${x},${y}) is a snap`);
-  for (const [x, y] of [[-0.5, -1], [0, -1], [0.5, -1], [1, -0.5], [1, 0.5], [-1, 0], [0, 1]]) assert(near(dense, x, y), `edge 25/50/75% point (${x},${y}) is a snap`);
+  for (let step = 1; step <= 9; step++) {
+    const coord = -1 + (2 * step) / 10;
+    const expectedKind = step === 5 ? 'midpoint' : 'tenth';
+    assert(near(dense, coord, -1, expectedKind), `bottom edge ${step * 10}% (${coord.toFixed(1)},-1) snaps`);
+    assert(near(dense, 1, coord, expectedKind), `right edge ${step * 10}% (1,${coord.toFixed(1)}) snaps`);
+    assert(near(dense, coord, 1, expectedKind), `top edge ${step * 10}% (${coord.toFixed(1)},1) snaps`);
+    assert(near(dense, -1, coord, expectedKind), `left edge ${step * 10}% (-1,${coord.toFixed(1)}) snaps`);
+  }
   assert(near(dense, 0, 0), 'paper centre is a snap');
 
-  // After a diagonal fold: the triangle's face centre and the 25/50/75 % points of the new crease
+  // After a diagonal fold: the triangle's face centre and every 10% point of the diagonal crease
   const diag = compilePlanarTimeline({ width: 2, height: 2 }, [
     { type: 'valley', p1: [-1, 1], p2: [1, -1], side: 1, angleDeg: 180 },
   ]).finalState;
   const d2 = computeSnapPoints(diag, { dense: true });
   assert(near(d2, -1 / 3, -1 / 3, 'face'), 'triangle face centre is a snap');
-  for (const q of [0.25, 0.5, 0.75]) assert(near(d2, -1 + 2 * q, 1 - 2 * q), `crease ${q * 100}% point is a snap`);
-  // Short edges get 25/75 % points too (dense only); drag folding keeps its sparser set
+  for (let step = 1; step <= 9; step++) {
+    const q = step / 10;
+    assert(near(d2, -1 + 2 * q, 1 - 2 * q), `diagonal crease ${step * 10}% point is a snap`);
+  }
+
+  // Short edges get 10% points too (dense only); drag folding keeps its sparser set
   const grid = compilePlanarTimeline({ width: 2, height: 2 }, [
     { type: 'precrease', p1: [-3, 0.5], p2: [3, 0.5], side: 1, angleDeg: 180 },
   ]).finalState;
-  assert(near(computeSnapPoints(grid, { dense: true }), -1, 0.875), 'short edge 25% point snaps in Line Fold');
-  assert(!near(computeSnapPoints(grid), -1, 0.875), 'drag folding keeps the sparse snap set');
-  console.log('  [OK] Line Fold snaps to corners, line 25/50/75 % points and face centres');
+  assert(near(computeSnapPoints(grid, { dense: true }), -1, 0.55, 'tenth'), 'short edge 10% point snaps in Line Fold');
+  assert(near(computeSnapPoints(grid, { dense: true }), -1, 0.8, 'tenth'), 'short edge 60% point snaps in Line Fold');
+  assert(!near(computeSnapPoints(grid), -1, 0.55), 'drag folding keeps the sparse snap set');
+  console.log('  [OK] Line Fold snaps to corners, every 10% edge tick, and face centres');
+}
+
+console.log('\n=== 17. Line Fold multi-layer analysis: Single-Tap (1 sheet) vs Double-Tap (all sheets) ===');
+{
+  // Fold square in half left-to-right along x = 0 -> x in [0, 1] has 2 overlapping sheets
+  // (spine on x = 0, open leaves on x = 1)
+  const half = compilePlanarTimeline({ width: 2, height: 2 }, [
+    { type: 'valley', p1: [0, -1], p2: [0, 1], side: 1, angleDeg: 180 },
+  ]).finalState;
+
+  // Draw vertical crease x = 0.4 from bottom to top:
+  // dir = (0, 1), left normal = (-1, 0):
+  //   side = -1 -> right open side (x > 0.4): 2 layers, top sheet can fold alone (canSingle = true)
+  //   side = +1 -> left spine side (x < 0.4): 2 layers joined by spine at x = 0 (canSingle = false)
+  const analysis = analyzeLineFoldSides(half.faces, { x: 0.4, y: -1 }, { x: 0.4, y: 1 }, 1, 'valley');
+  assert(analysis.neg.layerCount === 2, `open side has 2 stacked layers (got ${analysis.neg.layerCount})`);
+  assert(analysis.neg.canSingle === true, 'open side reports 1-sheet single-tap separability');
+  assert(analysis.pos.layerCount === 2, `spine side has 2 stacked layers (got ${analysis.pos.layerCount})`);
+  assert(analysis.pos.canSingle === false, 'spine-joined side accurately reports joined stack');
+
+  // Single tap on open side (layerScope: 'top') folds ONLY 1 sheet -> 3 faces total (bottom sheet stays whole, top sheet split into 2)
+  const singleTapState = compilePlanarTimeline({ width: 2, height: 2 }, [
+    { type: 'valley', p1: [0, -1], p2: [0, 1], side: 1, angleDeg: 180 },
+    { type: 'valley', p1: [0.4, -1], p2: [0.4, 1], side: -1, angleDeg: 180, layerScope: 'top', seedPoint: [0.7, 0] },
+  ]).finalState;
+  assert(singleTapState.faces.length === 3, `single tap folds 1 sheet only (expected 3 faces, got ${singleTapState.faces.length})`);
+  const singleExtendedLeft = singleTapState.faces.filter(f => f.pts.some(p => Math.abs(p.x - (-0.2)) < 0.02));
+  assert(singleExtendedLeft.length === 1, `only 1 folded flap reaches x=-0.2 on single tap (got ${singleExtendedLeft.length})`);
+
+  // Double tap on open side (layerScope: 'all') folds ALL sheets at once -> 4 faces total, 2 flaps reaching x=-0.2
+  const doubleTapState = compilePlanarTimeline({ width: 2, height: 2 }, [
+    { type: 'valley', p1: [0, -1], p2: [0, 1], side: 1, angleDeg: 180 },
+    { type: 'valley', p1: [0.4, -1], p2: [0.4, 1], side: -1, angleDeg: 180, layerScope: 'all' },
+  ]).finalState;
+  assert(doubleTapState.faces.length === 4, `double tap folds all sheets together (expected 4 faces, got ${doubleTapState.faces.length})`);
+  const doubleExtendedLeft = doubleTapState.faces.filter(f => f.pts.some(p => Math.abs(p.x - (-0.2)) < 0.02));
+  assert(doubleExtendedLeft.length === 2, `both sheets reach x=-0.2 on double tap (got ${doubleExtendedLeft.length})`);
+  console.log('  [OK] Single-tap folds 1 sheet; double-tap folds all overlapping sheets');
 }
 
 console.log(`\nSUMMARY: ${passed} passed, ${failed} failed`);

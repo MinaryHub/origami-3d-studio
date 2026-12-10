@@ -1665,7 +1665,7 @@ function drawFreeStudioOverlay(ctx, width, height, cam, overlay, isDark, layerTh
     dragCancelZone = false, dragCancelLabel = 'Release to cancel', dragBlocked = false,
     dragPointer = null, dragSnapped = false, dragAngleSnap = 0,
     cutStart = null, cutCurrent = null, cutPreviewFaces = null, cutPointer = null, cutLabel = '', cutReach = 1.5,
-    lineBadge = '', lineReach = null,
+    lineBadge = '', lineReach = null, activeLineEdge = null, lineSideHints = null,
   } = overlay;
   ctx.save();
 
@@ -2045,17 +2045,25 @@ function drawFreeStudioOverlay(ctx, width, height, cam, overlay, isDark, layerTh
     return;
   }
 
-  // ---- Mode B: Precision 2-Point Line-Fold overlays ----
+  // ---- Mode B: Intuitive Draw-Line & Tap-to-Fold overlays ----
   if (previewFaces && previewFaces.length > 0 && hoverSide !== 0) {
-    ctx.fillStyle = isMountain ? 'rgba(220, 38, 38, 0.28)' : 'rgba(37, 99, 235, 0.28)';
+    ctx.save();
+    ctx.beginPath();
     for (const f of previewFaces) {
       const scr = f.pts.map(p => projectPoint(worldToCamera(p, cam), width, height));
-      ctx.beginPath();
+      let area2 = 0;
+      for (let k = 0; k < scr.length; k++) {
+        const a = scr[k], b = scr[(k + 1) % scr.length];
+        area2 += a.x * b.y - b.x * a.y;
+      }
+      if (area2 < 0) scr.reverse();
       ctx.moveTo(scr[0].x, scr[0].y);
       for (let k = 1; k < scr.length; k++) ctx.lineTo(scr[k].x, scr[k].y);
       ctx.closePath();
-      ctx.fill();
     }
+    ctx.fillStyle = isMountain ? 'rgba(220, 38, 38, 0.24)' : 'rgba(37, 99, 235, 0.24)';
+    ctx.fill('nonzero');
+    ctx.restore();
   }
 
   const lineEnd = p2 || hoverWorld;
@@ -2079,32 +2087,129 @@ function drawFreeStudioOverlay(ctx, width, height, cam, overlay, isDark, layerTh
     ctx.setLineDash([]);
   }
 
+  // Active edge 10% ruler ticks: illuminate 10%..90% graduations along the hovered/snapped edge
+  if (!p2 && activeLineEdge && activeLineEdge.a && activeLineEdge.b) {
+    const zOff = (activeLineEdge.layer ?? 0) * layerThick;
+    const wA = v3(activeLineEdge.a.x, activeLineEdge.a.y, (activeLineEdge.a.z || 0) + zOff);
+    const wB = v3(activeLineEdge.b.x, activeLineEdge.b.y, (activeLineEdge.b.z || 0) + zOff);
+    const sA = projectPoint(worldToCamera(wA, cam), width, height);
+    const sB = projectPoint(worldToCamera(wB, cam), width, height);
+    const ex = sB.x - sA.x, ey = sB.y - sA.y;
+    const eLen = Math.hypot(ex, ey);
+    if (eLen > 28) {
+      const nx = -ey / eLen, ny = ex / eLen;
+      ctx.save();
+      ctx.beginPath();
+      ctx.strokeStyle = isMountain ? 'rgba(220, 38, 38, 0.34)' : 'rgba(37, 99, 235, 0.34)';
+      ctx.lineWidth = 2.0;
+      ctx.moveTo(sA.x, sA.y);
+      ctx.lineTo(sB.x, sB.y);
+      ctx.stroke();
+
+      for (let step = 1; step <= 9; step++) {
+        const frac = step / 10;
+        const pct = step * 10;
+        const wp = v3(
+          wA.x + (wB.x - wA.x) * frac,
+          wA.y + (wB.y - wA.y) * frac,
+          wA.z + (wB.z - wA.z) * frac
+        );
+        const sp = projectPoint(worldToCamera(wp, cam), width, height);
+        const isHit = activeLineEdge.pct === pct;
+        const isMid = step === 5;
+        const halfTick = isHit ? 6.4 : isMid ? 5.2 : 3.3;
+
+        ctx.beginPath();
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
+        ctx.lineWidth = isHit ? 3.4 : isMid ? 2.6 : 2.0;
+        ctx.moveTo(sp.x - nx * halfTick, sp.y - ny * halfTick);
+        ctx.lineTo(sp.x + nx * halfTick, sp.y + ny * halfTick);
+        ctx.stroke();
+
+        ctx.beginPath();
+        ctx.strokeStyle = isHit ? accent : isMid ? (isDark ? '#f5f5f4' : '#292524') : (isDark ? 'rgba(245,245,244,0.78)' : 'rgba(68,64,60,0.75)');
+        ctx.lineWidth = isHit ? 2.1 : isMid ? 1.6 : 1.15;
+        ctx.moveTo(sp.x - nx * halfTick, sp.y - ny * halfTick);
+        ctx.lineTo(sp.x + nx * halfTick, sp.y + ny * halfTick);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+  }
+
   if (snapPoints && !p2) {
-    // Minimal guides: only the point the pointer is snapping to (and the chosen start)
+    // Calm ambient hints on visible corners & face centers + bright ring on active snap / start point
     for (const sp of snapPoints) {
       const isHov = hoveredSnap && hoveredSnap === sp;
-      const isSelected = p1 && Math.hypot(sp.x - p1.x, sp.y - p1.y) < 0.02;
-      if (!isHov && !isSelected) continue;
+      const isSelected = p1 && Math.hypot(sp.x - p1.x, sp.y - p1.y) < 0.018;
+      const isAmbientAnchor = !isHov && !isSelected && (sp.kind === 'vertex' || sp.kind === 'face' || sp.kind === 'center');
+      if (!isHov && !isSelected && !isAmbientAnchor) continue;
+
+      const spLayer = viewSideZ >= 0 ? (sp.maxLayer ?? 0) : (sp.minLayer ?? 0);
+      const spLayerKey = spLayer * viewSideZ;
       const pr = projectPoint(worldToCamera(snapWorldPos(sp, layerThick, viewSideZ), cam), width, height);
-      const rad = isHov || isSelected ? 7.5 : sp.kind === 'vertex' ? 5.2 : sp.kind === 'quarter' || sp.kind === 'face' ? 3 : 3.6;
+      if (isAmbientAnchor) {
+        if (isScreenPointOccluded(pr.x, pr.y, spLayerKey, paperItems)) continue;
+        if (sp.kind === 'vertex' && !isExposedStructuralCorner(pr.x, pr.y, spLayerKey, paperItems)) continue;
+      }
+
+      if (isAmbientAnchor) {
+        ctx.save();
+        ctx.globalAlpha = sp.kind === 'vertex' ? 0.62 : 0.48;
+        ctx.beginPath();
+        if (sp.kind === 'face' || sp.kind === 'center') {
+          const r = 3.2;
+          ctx.moveTo(pr.x, pr.y - r);
+          ctx.lineTo(pr.x + r, pr.y);
+          ctx.lineTo(pr.x, pr.y + r);
+          ctx.lineTo(pr.x - r, pr.y);
+          ctx.closePath();
+          ctx.fillStyle = 'rgba(255,255,255,0.86)';
+          ctx.fill();
+          ctx.lineWidth = 1.25;
+          ctx.strokeStyle = '#0d9488';
+          ctx.stroke();
+        } else {
+          ctx.arc(pr.x, pr.y, 3.8, 0, Math.PI * 2);
+          ctx.fillStyle = 'rgba(255,255,255,0.9)';
+          ctx.fill();
+          ctx.lineWidth = 1.35;
+          ctx.strokeStyle = accent;
+          ctx.stroke();
+        }
+        ctx.restore();
+        continue;
+      }
+
+      const rad = 7.6;
+      ctx.beginPath();
+      ctx.arc(pr.x, pr.y, rad + 3.4, 0, Math.PI * 2);
+      ctx.fillStyle = isSelected ? 'rgba(207, 68, 54, 0.16)' : (isMountain ? 'rgba(220, 38, 38, 0.16)' : 'rgba(37, 99, 235, 0.16)');
+      ctx.fill();
 
       ctx.beginPath();
-      if (sp.kind === 'face' && !isHov && !isSelected) {
-        // Face centre: a small diamond
-        ctx.moveTo(pr.x, pr.y - rad - 1);
-        ctx.lineTo(pr.x + rad + 1, pr.y);
-        ctx.lineTo(pr.x, pr.y + rad + 1);
-        ctx.lineTo(pr.x - rad - 1, pr.y);
-        ctx.closePath();
-      } else {
-        ctx.arc(pr.x, pr.y, rad, 0, Math.PI * 2);
-      }
-      ctx.fillStyle = isSelected ? '#cf4436' : isHov ? accent : (isDark ? 'rgba(255,255,255,0.88)' : 'rgba(255,255,255,0.94)');
+      ctx.arc(pr.x, pr.y, rad, 0, Math.PI * 2);
+      ctx.fillStyle = isSelected ? '#cf4436' : accent;
       ctx.fill();
-      ctx.lineWidth = isHov || isSelected ? 2.2 : 1.6;
-      ctx.strokeStyle = isSelected || isHov ? '#ffffff'
-        : (sp.kind === 'vertex' ? '#2563eb' : sp.kind === 'face' ? '#0d9488' : '#78716c');
+      ctx.lineWidth = 2.2;
+      ctx.strokeStyle = '#ffffff';
       ctx.stroke();
+    }
+
+    // Snap target badge before P1 is placed (shows Corner / Face Center / Edge 30% on hover)
+    if (!p1 && hoveredSnap && lineBadge) {
+      const pr = projectPoint(worldToCamera(snapWorldPos(hoveredSnap, layerThick, viewSideZ), cam), width, height);
+      ctx.font = '600 11.5px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+      const tw = ctx.measureText(lineBadge).width;
+      const bw = tw + 16, bh = 22;
+      const bx = Math.min(width - bw - 8, Math.max(8, pr.x - bw * 0.5));
+      const by = pr.y - 34 < 8 ? pr.y + 14 : pr.y - 34;
+      ctx.fillStyle = isDark ? 'rgba(250, 250, 249, 0.94)' : 'rgba(24, 22, 20, 0.88)';
+      roundRect(ctx, bx, by, bw, bh, 11);
+      ctx.fill();
+      ctx.fillStyle = isDark ? '#1c1917' : '#ffffff';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(lineBadge, bx + 8, by + 11.5);
     }
   }
 
@@ -2114,8 +2219,8 @@ function drawFreeStudioOverlay(ctx, width, height, cam, overlay, isDark, layerTh
 
     ctx.beginPath();
     ctx.setLineDash([]);
-    ctx.strokeStyle = 'rgba(255,255,255,0.85)';
-    ctx.lineWidth = 4.5;
+    ctx.strokeStyle = 'rgba(255,255,255,0.88)';
+    ctx.lineWidth = 4.6;
     ctx.moveTo(s1.x, s1.y);
     ctx.lineTo(s2.x, s2.y);
     ctx.stroke();
@@ -2123,7 +2228,7 @@ function drawFreeStudioOverlay(ctx, width, height, cam, overlay, isDark, layerTh
     ctx.beginPath();
     ctx.setLineDash(isMountain ? [10, 4, 2, 4] : [8, 5]);
     ctx.strokeStyle = accent;
-    ctx.lineWidth = 2.5;
+    ctx.lineWidth = 2.6;
     ctx.moveTo(s1.x, s1.y);
     ctx.lineTo(s2.x, s2.y);
     ctx.stroke();
@@ -2131,16 +2236,16 @@ function drawFreeStudioOverlay(ctx, width, height, cam, overlay, isDark, layerTh
 
     for (const s of [s1, s2]) {
       ctx.beginPath();
-      ctx.arc(s.x, s.y, 6, 0, Math.PI * 2);
+      ctx.arc(s.x, s.y, 6.5, 0, Math.PI * 2);
       ctx.fillStyle = accent;
       ctx.fill();
       ctx.strokeStyle = '#ffffff';
-      ctx.lineWidth = 2;
+      ctx.lineWidth = 2.2;
       ctx.stroke();
     }
 
-    // Angle / snap badge next to the moving end
-    if (lineBadge) {
+    // Angle / snap badge next to the moving end while drawing
+    if (!p2 && lineBadge) {
       ctx.font = '600 12px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
       const tw = ctx.measureText(lineBadge).width;
       const bw = tw + 16, bh = 22;
@@ -2154,6 +2259,53 @@ function drawFreeStudioOverlay(ctx, width, height, cam, overlay, isDark, layerTh
       ctx.textBaseline = 'middle';
       ctx.fillText(lineBadge, bx + 8, by + 11.5);
     }
+  }
+
+  // On-paper side tap prompts once the fold line (p1 -> p2) is ready
+  if (p1 && p2 && lineSideHints && lineSideHints.length > 0) {
+    ctx.save();
+    ctx.font = '600 11.5px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+    const items = lineSideHints.map(h => {
+      const pr = projectPoint(worldToCamera(h.worldPt, cam), width, height);
+      const tw = ctx.measureText(h.label).width;
+      return { ...h, x: pr.x, y: pr.y, bw: tw + 24, bh: 25 };
+    });
+    // Prevent pill overlap when two narrow regions sit close together on screen
+    if (items.length === 2) {
+      const a = items[0], b = items[1];
+      const overlapX = (a.bw + b.bw) * 0.5 + 8 - Math.abs(b.x - a.x);
+      const overlapY = (a.bh + b.bh) * 0.5 + 6 - Math.abs(b.y - a.y);
+      if (overlapX > 0 && overlapY > 0) {
+        const dy = b.y >= a.y ? 1 : -1;
+        a.y -= dy * (overlapY * 0.5 + 2);
+        b.y += dy * (overlapY * 0.5 + 2);
+      }
+    }
+    for (const it of items) {
+      const active = hoverSide === 0 || it.side === hoverSide;
+      ctx.globalAlpha = active ? 0.94 : 0.42;
+      const bx = Math.min(width - it.bw - 8, Math.max(8, it.x - it.bw * 0.5));
+      const by = Math.min(height - it.bh - 8, Math.max(8, it.y - it.bh * 0.5));
+      ctx.fillStyle = (hoverSide === it.side)
+        ? accent
+        : (isDark ? 'rgba(28, 25, 23, 0.90)' : 'rgba(255, 255, 255, 0.94)');
+      roundRect(ctx, bx, by, it.bw, it.bh, 12.5);
+      ctx.fill();
+      ctx.lineWidth = (hoverSide === it.side) ? 1.8 : 1.4;
+      ctx.strokeStyle = (hoverSide === it.side) ? '#ffffff' : accent;
+      ctx.stroke();
+
+      // Little tap dot indicator on the left of the pill
+      ctx.beginPath();
+      ctx.arc(bx + 10.5, by + it.bh * 0.5, 3.2, 0, Math.PI * 2);
+      ctx.fillStyle = (hoverSide === it.side) ? '#ffffff' : accent;
+      ctx.fill();
+
+      ctx.fillStyle = (hoverSide === it.side) ? '#ffffff' : (isDark ? '#fafaf9' : '#1c1917');
+      ctx.textBaseline = 'middle';
+      ctx.fillText(it.label, bx + 18, by + it.bh * 0.5 + 0.5);
+    }
+    ctx.restore();
   }
 
   ctx.restore();
