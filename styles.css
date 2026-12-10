@@ -2360,3 +2360,163 @@ details.panel-fold > summary .fold-summary { margin-left: 0; }
   /* Quick actions sit under the step card instead of over it */
   .quick-rail { top: 92px; }
 }
+
+/* ---- Advanced Origami Skills Grid, Precision Scale & Floating Context Bar ---- */
+.adv-skill-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 5px;
+}
+
+.adv-skill-btn {
+  border: 1px solid var(--border, rgba(120, 100, 80, 0.22));
+  background: var(--card, #ffffff);
+  color: var(--foreground, #292524);
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 6px 6px;
+  border-radius: 7px;
+  cursor: pointer;
+  transition: all 0.13s ease;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.adv-skill-btn:hover {
+  background: var(--background, #f6f1ea);
+  border-color: rgba(207, 68, 54, 0.45);
+}
+
+.adv-skill-btn.active {
+  background: #cf4436;
+  border-color: #cf4436;
+  color: #ffffff;
+}
+
+.seg-mini.seg-quad {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  flex: 1;
+}
+
+.inline-row .scale-seg {
+  flex: 1;
+}
+
+.angle-quick-seg button,
+.scale-seg button {
+  font-size: 11px;
+  padding: 5px 3px;
+  white-space: nowrap;
+}
+
+.free-context-bar {
+  position: absolute;
+  bottom: 47px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 8px;
+  border-radius: 999px;
+  background: var(--card, rgba(255, 253, 249, 0.94));
+  backdrop-filter: blur(10px);
+  border: 1px solid var(--border, rgba(120, 100, 80, 0.22));
+  box-shadow: 0 4px 16px rgba(24, 20, 16, 0.14);
+  z-index: 18;
+  max-width: calc(100% - 20px);
+  overflow-x: auto;
+  scrollbar-width: none;
+  pointer-events: auto;
+}
+
+.free-context-bar::-webkit-scrollbar {
+  display: none;
+}
+
+.ctx-lbl {
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--muted-foreground, #78716c);
+  padding: 0 3px 0 4px;
+  white-space: nowrap;
+  user-select: none;
+}
+
+.ctx-sep {
+  width: 1px;
+  height: 15px;
+  background: var(--border, rgba(120, 100, 80, 0.24));
+  flex-shrink: 0;
+  margin: 0 2px;
+}
+
+.ctx-chip {
+  border: 1px solid transparent;
+  background: rgba(120, 105, 90, 0.10);
+  color: var(--foreground, #292524);
+  font-size: 11px;
+  font-weight: 650;
+  padding: 4px 8px;
+  border-radius: 999px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: all 0.12s ease;
+  flex-shrink: 0;
+}
+
+.ctx-chip:hover {
+  background: rgba(207, 68, 54, 0.14);
+}
+
+.ctx-chip.active {
+  background: #cf4436;
+  color: #ffffff;
+}
+
+.ctx-chip.skill-active,
+.ctx-chip.active-skill {
+  background: #0d9488;
+  color: #ffffff;
+}
+
+.ctx-chip.ctx-cancel {
+  background: rgba(120, 105, 90, 0.14);
+  padding: 4px 7px;
+  font-weight: 700;
+}
+
+.ctx-slider {
+  width: 72px;
+  height: 16px;
+  accent-color: #cf4436;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+#free-guide-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+@media (max-width: 768px) {
+  .free-context-bar {
+    bottom: 43px;
+    padding: 3px 6px;
+    gap: 3px;
+  }
+  .ctx-lbl {
+    font-size: 10px;
+    padding: 0 2px;
+  }
+  .ctx-chip {
+    padding: 4px 7px;
+    font-size: 10.5px;
+  }
+  .ctx-slider {
+    width: 56px;
+  }
+}

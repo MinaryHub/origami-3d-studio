@@ -108,6 +108,38 @@ function pointDistToPolyXY(px, py, pts) {
   return inside ? 0 : Math.sqrt(minSq);
 }
 
+function pointDistToPolySeed(seedPoint, pts) {
+  if (!seedPoint || pts.length < 3) return Infinity;
+  if (seedPoint.length < 3 || !Number.isFinite(seedPoint[2])) {
+    return pointDistToPolyXY(seedPoint[0], seedPoint[1], pts);
+  }
+  const P = v3(seedPoint[0], seedPoint[1], seedPoint[2]);
+  const N = polyNormal(pts);
+  const planeDist = Math.abs(dot(sub(P, pts[0]), N));
+  const Q = sub(P, scale(N, dot(sub(P, pts[0]), N)));
+  // Check if projected point Q lies inside convex/planar polygon pts
+  let inside = true;
+  for (let i = 0; i < pts.length; i++) {
+    const a = pts[i], b = pts[(i + 1) % pts.length];
+    if (dot(cross(sub(b, a), sub(Q, a)), N) < -1e-5) {
+      inside = false;
+      break;
+    }
+  }
+  if (inside) return planeDist;
+  let minEdgeSq = Infinity;
+  for (let i = 0; i < pts.length; i++) {
+    const a = pts[i], b = pts[(i + 1) % pts.length];
+    const ab = sub(b, a);
+    const lenSq = dot(ab, ab);
+    const t = lenSq > 1e-8 ? Math.max(0, Math.min(1, dot(sub(P, a), ab) / lenSq)) : 0;
+    const cl = add(a, scale(ab, t));
+    const dSq = dot(sub(P, cl), sub(P, cl));
+    if (dSq < minEdgeSq) minEdgeSq = dSq;
+  }
+  return Math.sqrt(minEdgeSq);
+}
+
 /**
  * Shared paper boundary ("seam") between two faces: parts of their UV boundaries that lie on
  * the same line and overlap. Unlike exact edge matching this also finds T-junction seams,
@@ -263,7 +295,7 @@ function selectLayerEligible(faces, movingSide, planeOrigin, planeNormal, layerS
 
     let bestDist = Infinity;
     const scored = pool.map(idx => {
-      const d = pointDistToPolyXY(sx, sy, faces[idx].pts);
+      const d = pointDistToPolySeed(seedPoint, faces[idx].pts);
       if (d < bestDist) bestDist = d;
       return { idx, d };
     });
@@ -851,7 +883,7 @@ function resolveFoldHinge(faces, eligible, p1, planeNormal, axis, side, seedPoin
   if (seedPoint) {
     let best = Infinity;
     for (const i of split) {
-      const d = pointDistToPolyXY(seedPoint[0], seedPoint[1], faces[i].pts);
+      const d = pointDistToPolySeed(seedPoint, faces[i].pts);
       if (d < best - 1e-6) { best = d; refIdx = i; }
     }
     if (best > 0.35) refIdx = -1;
@@ -1289,17 +1321,39 @@ function compilePlanarStepRaw(baseState, step) {
     return { evaluate, endState, physicsNote: mfNote, blocked: mfBlocked };
   }
 
-  // 4. PLEAT FOLD (Two parallel creases: Valley + Mountain simultaneously, front or back side)
+  // 4. PLEAT / CRIMP FOLD (1-line parallel pleat OR 2-line custom width / angled crimp via step.q1, step.q2)
   if (type === 'pleat') {
     const p1 = v3(step.p1[0], step.p1[1], step.p1[2] || 0);
     const p2 = v3(step.p2[0], step.p2[1], step.p2[2] || 0);
     const axis = norm(sub(p2, p1));
-    const planeNormal = norm(cross(v3(0, 0, 1), axis));
-    const side = step.side >= 0 ? 1 : -1;
-    const offset = Math.max(0.08, Math.abs(step.offset ?? 0.25));
-    const shiftVec = scale(planeNormal, side * offset);
-    const q1 = add(p1, shiftVec);
-    const q2 = add(p2, shiftVec);
+    const planeNormal = step.planeNormal
+      ? norm(v3(step.planeNormal[0], step.planeNormal[1], step.planeNormal[2]))
+      : norm(cross(v3(0, 0, 1), axis));
+    const hasCustomQ = Array.isArray(step.q1) && Array.isArray(step.q2);
+    let q1, q2, side;
+    if (hasCustomQ) {
+      q1 = v3(step.q1[0], step.q1[1], step.q1[2] || 0);
+      q2 = v3(step.q2[0], step.q2[1], step.q2[2] || 0);
+      if (dot(sub(q2, q1), axis) < 0) {
+        const tmp = q1; q1 = q2; q2 = tmp;
+      }
+      const qMid = scale(add(q1, q2), 0.5);
+      const dQ = dot(sub(qMid, p1), planeNormal);
+      side = Math.abs(dQ) > 1e-4 ? (dQ > 0 ? 1 : -1) : (step.side >= 0 ? 1 : -1);
+    } else {
+      side = step.side >= 0 ? 1 : -1;
+      const offset = Math.max(0.08, Math.abs(step.offset ?? 0.25));
+      const shiftVec = scale(planeNormal, side * offset);
+      q1 = add(p1, shiftVec);
+      q2 = add(p2, shiftVec);
+    }
+    const qAxisRaw = norm(sub(q2, q1));
+    const refUpN = norm(cross(axis, planeNormal));
+    let planeNormal2 = step.planeNormal2
+      ? norm(v3(step.planeNormal2[0], step.planeNormal2[1], step.planeNormal2[2]))
+      : (hasCustomQ ? norm(cross(Math.hypot(refUpN.x, refUpN.y, refUpN.z) > 0.5 ? refUpN : v3(0, 0, 1), qAxisRaw)) : planeNormal);
+    if (dot(planeNormal2, planeNormal) < 0) planeNormal2 = scale(planeNormal2, -1);
+
     const angleDeg = Math.abs(step.angleDeg ?? 180);
     const isBackPleat = step.foldDir === 'mountain' || step.creaseType === 'mountain';
     const firstType = isBackPleat ? 'mountain' : 'valley';
@@ -1310,16 +1364,30 @@ function compilePlanarStepRaw(baseState, step) {
       inward: (plScope === 'top' && isBackPleat) || (plScope === 'bottom' && !isBackPleat),
     });
 
-    // Both creases lie in the one paper plane the first crease runs through; every moving
-    // piece turns about those two parallel lines (see resolveFoldHinge).
     const plHinge = resolveFoldHinge(baseState.faces, eligible, p1, planeNormal, axis, side, step.seedPoint ?? null);
     const h1o = plHinge ? plHinge.origin : p1;
     const hAx = plHinge ? plHinge.axis : axis;
-    const h2o = plHinge ? add(plHinge.origin, scale(plHinge.rdir, offset)) : q1;
-    const cut2 = plHinge ? h2o : q1; // second cutting plane passes through the second crease line
+    const offsetFallback = Math.max(0.08, Math.abs(step.offset ?? 0.25));
+    let h2o = q1;
+    let hAx2 = qAxisRaw;
+    if (plHinge && !hasCustomQ) {
+      h2o = add(plHinge.origin, scale(plHinge.rdir, offsetFallback));
+      hAx2 = hAx;
+    } else if (plHinge && hasCustomQ) {
+      const pOnPlane = planesLinePoint(planeNormal2, dot(planeNormal2, q1), plHinge.planeN, dot(plHinge.planeN, h1o));
+      let dL2 = cross(planeNormal2, plHinge.planeN);
+      const dL2Len = Math.hypot(dL2.x, dL2.y, dL2.z);
+      if (pOnPlane && dL2Len > 1e-6) {
+        dL2 = scale(dL2, 1 / dL2Len);
+        if (dot(dL2, qAxisRaw) < 0) dL2 = scale(dL2, -1);
+        h2o = pOnPlane;
+        hAx2 = dL2;
+      }
+    }
+    const cut2 = h2o;
     const firstSign = (isBackPleat ? -1 : 1) * (plHinge ? plHinge.sign : side);
     const targetAng1 = firstSign * (angleDeg * Math.PI) / 180;
-    const targetAng2 = -targetAng1; // second crease is opposite
+    const targetAng2 = -targetAng1;
     let plBlocked = plHinge && plHinge.crossTilted.length ? 'cross' : '';
 
     const pieces = []; // group: 0 = stationary, 1 = middle strip, 2 = far region
@@ -1332,10 +1400,9 @@ function compilePlanarStepRaw(baseState, step) {
         continue;
       }
       if (plHinge && !plHinge.isFamily(f)) {
-        // Outside the creased plane: carried along whole by where it sits
-        if (straddlesPlane(f, cut2, planeNormal)) plBlocked = 'cross';
+        if (straddlesPlane(f, cut2, planeNormal2)) plBlocked = 'cross';
         const c = polyCentroid(f.pts);
-        const g = dot(sub(c, p1), planeNormal) * side <= 0 ? 0 : (dot(sub(c, cut2), planeNormal) * side <= 0 ? 1 : 2);
+        const g = dot(sub(c, p1), planeNormal) * side <= 0 ? 0 : (dot(sub(c, cut2), planeNormal2) * side <= 0 ? 1 : 2);
         pieces.push({ pts: f.pts, uvs: f.uvs, layer: f.layer, up: f.up, group: g });
         continue;
       }
@@ -1347,8 +1414,8 @@ function compilePlanarStepRaw(baseState, step) {
       const move1 = side > 0 ? s1.pos : s1.neg;
       if (stay1) pieces.push({ ...stay1, layer: f.layer, up: f.up, group: 0 });
       if (move1) {
-        const s2 = splitPolygonByPlane(move1.pts, move1.uvs, cut2, planeNormal);
-        const seg2 = extractCreaseSegmentUV(s2.pos, s2.neg, cut2, planeNormal);
+        const s2 = splitPolygonByPlane(move1.pts, move1.uvs, cut2, planeNormal2);
+        const seg2 = extractCreaseSegmentUV(s2.pos, s2.neg, cut2, planeNormal2);
         if (seg2) addedCreases.push({ ...seg2, type: secondType });
 
         const midStrip = side > 0 ? s2.neg : s2.pos;
@@ -1370,6 +1437,8 @@ function compilePlanarStepRaw(baseState, step) {
       const a1 = targetAng1 * e;
       const a2 = targetAng2 * e;
       const q1Moved = rotateAroundAxis(h2o, h1o, hAx, a1);
+      const q2Moved = rotateAroundAxis(add(h2o, hAx2), h1o, hAx, a1);
+      const hAx2Moved = norm(sub(q2Moved, q1Moved));
 
       const faces = pieces.map(pc => {
         if (pc.group === 0) {
@@ -1387,18 +1456,20 @@ function compilePlanarStepRaw(baseState, step) {
             moving: true,
           };
         }
-        // Group 2: first rotate around p1 by a1, then around q1Moved by a2 (stays parallel!)
         const layer = (e > 0.51 && angleDeg >= 165)
           ? (isBackPleat ? minAll - 3 - (pc.layer - minAll) : maxAll + 3 + pc.layer)
           : pc.layer;
+        const u1 = rotUp(pc, hAx, a1);
+        const u2 = rotateAroundAxis(u1, ORIGIN, hAx2Moved, a2);
+        const u2Len = Math.hypot(u2.x, u2.y, u2.z) || 1;
         return {
           pts: pc.pts.map(p => {
             const pMid = rotateAroundAxis(p, h1o, hAx, a1);
-            return rotateAroundAxis(pMid, q1Moved, hAx, a2);
+            return rotateAroundAxis(pMid, q1Moved, hAx2Moved, a2);
           }),
           uvs: pc.uvs,
           layer,
-          up: (e > 0.51 && angleDeg >= 165) ? upOf(pc) : rotUp(pc, hAx, a1 + a2),
+          up: (e > 0.51 && angleDeg >= 165 && !hasCustomQ) ? upOf(pc) : { x: u2.x / u2Len, y: u2.y / u2Len, z: u2.z / u2Len },
           moving: true,
         };
       });
@@ -1428,13 +1499,325 @@ function compilePlanarStepRaw(baseState, step) {
     return { evaluate, endState, physicsNote: eligible.physicsNote || '', blocked: plBlocked };
   }
 
+  // 4b. RABBIT-EAR FOLD (Exact closed-form Kawasaki 4-crease incenter fold on a corner / triangular flap)
+  if (type === 'rabbitEar') {
+    const p1 = v3(step.p1[0], step.p1[1], step.p1[2] || 0);
+    const p2 = v3(step.p2[0], step.p2[1], step.p2[2] || 0);
+    const axis = norm(sub(p2, p1));
+    const planeNormal = step.planeNormal
+      ? norm(v3(step.planeNormal[0], step.planeNormal[1], step.planeNormal[2]))
+      : norm(cross(v3(0, 0, 1), axis));
+    const side = step.side >= 0 ? 1 : -1;
+    const isBack = step.foldDir === 'mountain';
+    const reScope = step.layerScope || 'top';
+    const eligible = selectLayerEligible(baseState.faces, side, p1, planeNormal, reScope, step.targetLayer ?? null, step.seedPoint ?? null);
+
+    const stayFaces = [];
+    const earUnits = [];
+    const addedCreases = [];
+
+    for (let i = 0; i < baseState.faces.length; i++) {
+      const f = baseState.faces[i];
+      if (!eligible.has(i)) {
+        stayFaces.push({ pts: f.pts, uvs: f.uvs, layer: f.layer, up: f.up });
+        continue;
+      }
+      const { pos, neg } = splitPolygonByPlane(f.pts, f.uvs, p1, planeNormal);
+      const movingPoly = side > 0 ? pos : neg;
+      const stayPoly = side > 0 ? neg : pos;
+      if (stayPoly) stayFaces.push({ ...stayPoly, layer: f.layer, up: f.up });
+      if (!movingPoly) continue;
+      if (movingPoly.pts.length !== 3 || polyArea3D(movingPoly.pts) < 1e-3) {
+        // Not a triangular corner/flap
+        return {
+          evaluate: () => ({ faces: baseState.faces, creases: baseState.creases, guides: [] }),
+          endState: clonePaperState(baseState),
+          physicsNote: '',
+          blocked: 'notTriangle',
+        };
+      }
+      const P = movingPoly.pts;
+      const U = movingPoly.uvs;
+      let cIdx = 0, bestD = -1;
+      for (let k = 0; k < 3; k++) {
+        const d = Math.abs(dot(sub(P[k], p1), planeNormal));
+        if (d > bestD) { bestD = d; cIdx = k; }
+      }
+      let A = P[(cIdx + 1) % 3], uvA = U[(cIdx + 1) % 3];
+      let B = P[(cIdx + 2) % 3], uvB = U[(cIdx + 2) % 3];
+      const C = P[cIdx], uvC = U[cIdx];
+
+      const Nf = polyNormal([A, B, C]);
+      const baseUp = f.up || Z_UP;
+      const alignedN = dot(Nf, baseUp) >= 0 ? Nf : scale(Nf, -1);
+      const upVec = isBack ? scale(alignedN, -1) : alignedN;
+      if (dot(cross(sub(B, A), sub(C, A)), upVec) < 0) {
+        const tP = A; A = B; B = tP;
+        const tU = uvA; uvA = uvB; uvB = tU;
+      }
+
+      const a = dist(B, C), b = dist(C, A), c = dist(A, B);
+      const perim = a + b + c;
+      if (a < 1e-4 || b < 1e-4 || c < 1e-4) continue;
+      const I = v3(
+        (a * A.x + b * B.x + c * C.x) / perim,
+        (a * A.y + b * B.y + c * C.y) / perim,
+        (a * (A.z || 0) + b * (B.z || 0) + c * (C.z || 0)) / perim
+      );
+      const uvI = {
+        u: (a * uvA.u + b * uvB.u + c * uvC.u) / perim,
+        v: (a * uvA.v + b * uvB.v + c * uvC.v) / perim,
+      };
+      const tD = Math.max(0.02, Math.min(0.98, dot(sub(I, B), sub(C, B)) / (a * a)));
+      const D = add(B, scale(sub(C, B), tD));
+      const uvD = { u: uvB.u + tD * (uvC.u - uvB.u), v: uvB.v + tD * (uvC.v - uvB.v) };
+
+      const valleyType = isBack ? 'mountain' : 'valley';
+      const mtnType = isBack ? 'valley' : 'mountain';
+      addedCreases.push(
+        { u1: uvA.u, v1: uvA.v, u2: uvI.u, v2: uvI.v, type: valleyType },
+        { u1: uvB.u, v1: uvB.v, u2: uvI.u, v2: uvI.v, type: valleyType },
+        { u1: uvC.u, v1: uvC.v, u2: uvI.u, v2: uvI.v, type: valleyType },
+        { u1: uvD.u, v1: uvD.v, u2: uvI.u, v2: uvI.v, type: mtnType }
+      );
+      earUnits.push({ A, B, C, D, I, uvA, uvB, uvC, uvD, uvI, layer: f.layer, up: f.up, upVec });
+    }
+
+    if (earUnits.length === 0) {
+      return {
+        evaluate: () => ({ faces: baseState.faces, creases: baseState.creases, guides: [] }),
+        endState: clonePaperState(baseState),
+        physicsNote: '',
+        blocked: 'notTriangle',
+      };
+    }
+
+    const allL = baseState.faces.map(f => f.layer);
+    const maxAll = allL.length ? Math.max(...allL) : 0;
+    const minAll = allL.length ? Math.min(...allL) : 0;
+    const maxPhi = (Math.min(180, Math.max(15, Math.abs(step.angleDeg ?? 180))) * Math.PI) / 180;
+    const guides = earUnits.flatMap(u => [
+      { p1: u.A, p2: u.I, type: isBack ? 'mountain' : 'valley' },
+      { p1: u.B, p2: u.I, type: isBack ? 'mountain' : 'valley' },
+      { p1: u.C, p2: u.I, type: isBack ? 'mountain' : 'valley' },
+      { p1: u.D, p2: u.I, type: isBack ? 'valley' : 'mountain' },
+    ]);
+
+    const evaluate = (t, opts) => {
+      const e = progressOf(t, opts);
+      const phiA = maxPhi * e;
+      const restacked = e > 0.5 && maxPhi > 2.8;
+      const outFaces = stayFaces.map(sf => ({ pts: sf.pts, uvs: sf.uvs, layer: sf.layer, up: sf.up }));
+
+      earUnits.forEach((u, idx) => {
+        const rA = norm(sub(u.A, u.I));
+        const rB = norm(sub(u.B, u.I));
+        const rC = norm(sub(u.C, u.I));
+        const rD = norm(sub(u.D, u.I));
+        const lenC = dist(u.C, u.I);
+        const lenD = dist(u.D, u.I);
+        const cosDIC = dot(rD, rC);
+
+        const rCp = rotateAroundAxis(rC, ORIGIN, rA, -phiA);
+        const P0 = scale(rB, dot(rB, rD));
+        const P1 = sub(rD, P0);
+        const P2 = cross(rB, rD);
+        const K = cosDIC - dot(rCp, P0);
+        const U0 = dot(rCp, P1);
+        const V0 = dot(rCp, P2);
+        const R = Math.hypot(U0, V0);
+        let phiB = phiA;
+        if (R > 1e-9) {
+          const alpha = Math.atan2(V0, U0);
+          const delta = Math.acos(Math.max(-1, Math.min(1, K / R)));
+          const cand1 = ((alpha - delta) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2);
+          const cand2 = ((alpha + delta) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2);
+          const d1 = cand1 <= Math.PI + 1e-3 ? Math.abs(cand1 - phiA) : 1e9;
+          const d2 = cand2 <= Math.PI + 1e-3 ? Math.abs(cand2 - phiA) : 1e9;
+          phiB = d1 <= d2 ? Math.min(Math.PI, cand1) : Math.min(Math.PI, cand2);
+        }
+        const rDp = rotateAroundAxis(rD, ORIGIN, rB, phiB);
+        const Cp = add(u.I, scale(rCp, lenC));
+        const Dp = add(u.I, scale(rDp, lenD));
+
+        const baseOff = idx * 4;
+        const l1 = restacked ? (isBack ? minAll - 1 - baseOff : maxAll + 1 + baseOff) : u.layer;
+        const l2 = restacked ? (isBack ? minAll - 2 - baseOff : maxAll + 2 + baseOff) : u.layer;
+        const l3 = restacked ? (isBack ? minAll - 3 - baseOff : maxAll + 3 + baseOff) : u.layer;
+
+        outFaces.push(
+          { pts: [u.A, u.B, u.I], uvs: [u.uvA, u.uvB, u.uvI], layer: u.layer, up: u.up },
+          { pts: [u.A, u.I, Cp], uvs: [u.uvA, u.uvI, u.uvC], layer: l1, up: u.up, moving: true },
+          { pts: [u.B, Dp, u.I], uvs: [u.uvB, u.uvD, u.uvI], layer: l3, up: u.up, moving: true },
+          { pts: [u.I, Dp, Cp], uvs: [u.uvI, u.uvD, u.uvC], layer: l2, up: u.up, moving: true }
+        );
+      });
+
+      return { faces: outFaces, creases: [...baseState.creases, ...addedCreases], guides };
+    };
+
+    const endEval = evaluate(1.0, { progress: 1, bend: false });
+    const endState = {
+      faces: endEval.faces.map(f => ({
+        pts: f.pts.map(p => ({ x: p.x, y: p.y, z: Math.abs(p.z) < 1e-4 ? 0 : p.z })),
+        uvs: f.uvs.map(u => ({ ...u })),
+        layer: f.layer,
+        ...(f.up ? { up: f.up } : {}),
+      })),
+      creases: [...baseState.creases, ...addedCreases],
+      width: baseState.width,
+      height: baseState.height,
+      rotationDeg: baseState.rotationDeg,
+    };
+    compactLayers(endState.faces);
+    return { evaluate, endState, physicsNote: '', blocked: '' };
+  }
+
+  // 4c. INSIDE REVERSE FOLD, OUTSIDE REVERSE FOLD & SINK FOLD (Multi-layer pocket tuck & wrap-over)
+  if (type === 'insideReverse' || type === 'outsideReverse' || type === 'sink') {
+    const p1 = v3(step.p1[0], step.p1[1], step.p1[2] || 0);
+    const p2 = v3(step.p2[0], step.p2[1], step.p2[2] || 0);
+    const axis = norm(sub(p2, p1));
+    const planeNormal = step.planeNormal
+      ? norm(v3(step.planeNormal[0], step.planeNormal[1], step.planeNormal[2]))
+      : norm(cross(v3(0, 0, 1), axis));
+    const side = step.side >= 0 ? 1 : -1;
+    const angleDeg = Math.abs(step.angleDeg ?? 180);
+    const allIdx = new Set(baseState.faces.map((_, i) => i));
+    const hingeInfo = resolveFoldHinge(baseState.faces, allIdx, p1, planeNormal, axis, side, step.seedPoint ?? null);
+
+    const stayFaces = [];
+    const moveFaces = [];
+    const rawSegs = [];
+
+    for (let i = 0; i < baseState.faces.length; i++) {
+      const f = baseState.faces[i];
+      if (hingeInfo && !hingeInfo.isFamily(f)) {
+        const c = polyCentroid(f.pts);
+        if (dot(sub(c, p1), planeNormal) * side > 0) {
+          const h = hingeInfo.hingeFor(f);
+          moveFaces.push({ pts: f.pts, uvs: f.uvs, layer: f.layer, up: f.up, hingeOrigin: h.origin, hingeAxis: h.axis });
+        } else {
+          stayFaces.push({ pts: f.pts, uvs: f.uvs, layer: f.layer, up: f.up });
+        }
+        continue;
+      }
+      const { pos, neg } = splitPolygonByPlane(f.pts, f.uvs, p1, planeNormal);
+      const seg = extractCreaseSegmentUV(pos, neg, p1, planeNormal);
+      if (seg) rawSegs.push({ seg, layer: f.layer });
+      const movingPoly = side > 0 ? pos : neg;
+      const stayPoly = side > 0 ? neg : pos;
+      if (stayPoly) stayFaces.push({ ...stayPoly, layer: f.layer, up: f.up });
+      if (movingPoly) {
+        const hinge = hingeInfo ? hingeInfo.hingeFor(f) : computeFaceHinge(pos, neg, movingPoly, p1, planeNormal, axis);
+        moveFaces.push({ ...movingPoly, layer: f.layer, up: f.up, hingeOrigin: hinge.origin, hingeAxis: hinge.axis });
+      }
+    }
+
+    // Count distinct layers in moveFaces; if >= 2 layers overlap, perform true pocket reverse / sink!
+    const sortedMoveL = moveFaces.map(f => f.layer).sort((a, b) => a - b);
+    let distinctCount = sortedMoveL.length ? 1 : 0;
+    for (let i = 1, rep = sortedMoveL[0]; i < sortedMoveL.length; i++) {
+      if (sortedMoveL[i] - rep > 0.55) { distinctCount++; rep = sortedMoveL[i]; }
+    }
+
+    if (distinctCount >= 2) {
+      const moveMin = sortedMoveL[0];
+      const moveMax = sortedMoveL[sortedMoveL.length - 1];
+      const midLayer = (moveMin + moveMax) * 0.5;
+      const isOutside = type === 'outsideReverse';
+      const addedCreases = rawSegs.map(({ seg, layer }) => ({
+        ...seg,
+        type: (layer > midLayer)
+          ? (isOutside ? 'valley' : 'mountain')
+          : (isOutside ? 'mountain' : 'valley'),
+      }));
+
+      let stayLowerMax = -Infinity;
+      let stayUpperMin = Infinity;
+      let allMin = moveMin, allMax = moveMax;
+      for (const sf of stayFaces) {
+        if (sf.layer < allMin) allMin = sf.layer;
+        if (sf.layer > allMax) allMax = sf.layer;
+        if (sf.layer <= midLayer + 1e-4 && sf.layer > stayLowerMax) stayLowerMax = sf.layer;
+        if (sf.layer > midLayer + 1e-4 && sf.layer < stayUpperMin) stayUpperMin = sf.layer;
+      }
+      if (!Number.isFinite(stayLowerMax)) stayLowerMax = moveMin - 0.6;
+      if (!Number.isFinite(stayUpperMin)) stayUpperMin = moveMax + 0.6;
+      if (stayUpperMin <= stayLowerMax + 1e-3) stayUpperMin = stayLowerMax + 1.0;
+
+      const baseSign = ((step.foldDir === 'mountain') ? -1 : 1) * (hingeInfo ? hingeInfo.sign : side);
+      const targetAngle = baseSign * (angleDeg * Math.PI) / 180;
+      const guides = [{ p1, p2, type: isOutside ? 'valley' : 'mountain' }];
+
+      const evaluate = (t, opts) => {
+        const e = progressOf(t, opts);
+        const restacked = e > 0.5;
+        const allowFlare = !opts || opts.bend !== false;
+        const outFaces = stayFaces.map(sf => ({ pts: sf.pts, uvs: sf.uvs, layer: sf.layer, up: sf.up }));
+
+        for (const f of moveFaces) {
+          const isUpper = f.layer > midLayer;
+          const hOrigin = f.hingeOrigin || p1;
+          const hAxis = f.hingeAxis || axis;
+          const flare = (isOutside && allowFlare)
+            ? (isUpper ? 1 : -1) * 0.25 * Math.sin(Math.PI * e) * baseSign
+            : 0;
+          const ang = targetAngle * e + flare;
+          let layer = f.layer;
+          if (restacked) {
+            if (isOutside) {
+              layer = isUpper
+                ? allMax + 1 + (f.layer - midLayer)
+                : allMin - 1 - (midLayer - f.layer);
+            } else {
+              const uFrac = moveMax > moveMin ? (f.layer - moveMin) / (moveMax - moveMin) : 0.5;
+              layer = stayLowerMax + (stayUpperMin - stayLowerMax) * (0.18 + 0.64 * uFrac);
+            }
+          }
+          const up = (restacked && angleDeg >= 168) ? upOf(f) : rotUp(f, hAxis, ang);
+          outFaces.push({
+            pts: f.pts.map(p => rotateAroundAxis(p, hOrigin, hAxis, ang)),
+            uvs: f.uvs,
+            layer,
+            up,
+            moving: true,
+          });
+        }
+        return { faces: outFaces, creases: [...baseState.creases, ...addedCreases], guides };
+      };
+
+      const endEval = evaluate(1.0, { progress: 1, bend: false });
+      const endState = {
+        faces: endEval.faces.map(f => ({
+          pts: f.pts.map(p => ({ x: p.x, y: p.y, z: Math.abs(p.z) < 1e-4 ? 0 : p.z })),
+          uvs: f.uvs.map(u => ({ ...u })),
+          layer: f.layer,
+          ...(f.up ? { up: f.up } : {}),
+        })),
+        creases: [...baseState.creases, ...addedCreases],
+        width: baseState.width,
+        height: baseState.height,
+        rotationDeg: baseState.rotationDeg,
+      };
+      compactLayers(endState.faces);
+      let revBlocked = '';
+      if (hingeInfo && hingeInfo.crossTilted.length) revBlocked = 'cross';
+      else if (moveFaces.length && foldTears(evaluate)) revBlocked = 'cross';
+      return { evaluate, endState, physicsNote: '', blocked: revBlocked };
+    }
+    // If only 1 layer exists on `side`, fall through gracefully to standard Valley/Mountain fold
+  }
+
   // 5. VALLEY, MOUNTAIN, or PRECREASE (supports both front/valley and back/mountain directions)
   const isPrecrease = type === 'precrease';
   const foldType = (type === 'mountain' || step.foldDir === 'mountain' || step.creaseType === 'mountain') ? 'mountain' : 'valley';
   const p1 = v3(step.p1[0], step.p1[1], step.p1[2] || 0);
   const p2 = v3(step.p2[0], step.p2[1], step.p2[2] || 0);
   const axis = norm(sub(p2, p1));
-  const planeNormal = norm(cross(v3(0, 0, 1), axis)); // (-dy, dx, 0)
+  const planeNormal = step.planeNormal
+    ? norm(v3(step.planeNormal[0], step.planeNormal[1], step.planeNormal[2]))
+    : norm(cross(v3(0, 0, 1), axis)); // (-dy, dx, 0) on flat paper, or true 3D surface cut normal
   const side = step.side >= 0 ? 1 : -1;
   const angleDeg = Math.abs(step.angleDeg ?? (isPrecrease ? 155 : 180));
   const layerScope = step.layerScope || 'all';
@@ -2111,18 +2494,51 @@ function segIntersect2D(a, b, c, d) {
  * midpoints, crease/edge intersections, quarter divisions, and paper center)
  * for intuitive Free Fold Studio interaction.
  */
+const SCALE_TICKS = {
+  tenth: [10, 20, 30, 40, 50, 60, 70, 80, 90].map(pct => ({
+    frac: pct / 100,
+    pct,
+    tickLabel: `${pct}%`,
+    major: pct === 50,
+  })),
+  third: [
+    { frac: 1 / 6, pct: 17, tickLabel: '1/6', major: false },
+    { frac: 1 / 3, pct: 33, tickLabel: '1/3', major: true },
+    { frac: 1 / 2, pct: 50, tickLabel: '1/2', major: true },
+    { frac: 2 / 3, pct: 67, tickLabel: '2/3', major: true },
+    { frac: 5 / 6, pct: 83, tickLabel: '5/6', major: false },
+  ],
+  eighth: [
+    { frac: 1 / 8, pct: 12.5, tickLabel: '1/8', major: false },
+    { frac: 1 / 4, pct: 25, tickLabel: '1/4', major: true },
+    { frac: 3 / 8, pct: 37.5, tickLabel: '3/8', major: false },
+    { frac: 1 / 2, pct: 50, tickLabel: '1/2', major: true },
+    { frac: 5 / 8, pct: 62.5, tickLabel: '5/8', major: false },
+    { frac: 3 / 4, pct: 75, tickLabel: '3/4', major: true },
+    { frac: 7 / 8, pct: 87.5, tickLabel: '7/8', major: false },
+  ],
+};
+
+export function getScaleTicks(scaleMode = 'tenth') {
+  return SCALE_TICKS[scaleMode] || SCALE_TICKS.tenth;
+}
+
 /**
- * Magnetic targets on the paper. `dense` (Line Fold) adds every 10% division (10%..90%)
- * along every edge and crease, plus the centre of every visible face, on top of corners,
- * paper centre, and crease crossings.
+ * Magnetic targets on the paper. `dense` (Line Fold) adds divisions along every edge & crease
+ * according to `scaleMode` ('tenth' = 10%..90%, 'third' = 1/6..5/6, 'eighth' = 1/8..7/8),
+ * plus the 3D centre of every visible face and the incenter of every triangle, on top of
+ * corners, paper centre, and crease crossings.
  */
-export function computeSnapPoints(paperState, { dense = false } = {}) {
+export function computeSnapPoints(paperState, { dense = false, scaleMode = 'tenth' } = {}) {
   const raw = [];
   const dedupEps = dense ? 0.014 : 0.03;
-  const priority = { vertex: 5, center: 4, intersect: 3, midpoint: 2, face: 1.5, tenth: 1, quarter: 0.5 };
+  const priority = { vertex: 5, center: 4, intersect: 3, midpoint: 2, incenter: 1.7, face: 1.5, tenth: 1, quarter: 0.5 };
+  const dist3 = (a, b) => Math.hypot(a.x - b.x, a.y - b.y, (a.z || 0) - (b.z || 0));
+  const ticks = getScaleTicks(scaleMode);
+
   const addUnique = (p, kind, layer = 0, edgeLen = 1, extra = null) => {
     for (const q of raw) {
-      if (Math.hypot(q.x - p.x, q.y - p.y) < dedupEps) {
+      if (dist3(q, p) < dedupEps) {
         if ((priority[kind] || 0) > (priority[q.kind] || 0)) q.kind = kind;
         if (layer < q.minLayer) q.minLayer = layer;
         if (layer > q.maxLayer) q.maxLayer = layer;
@@ -2131,9 +2547,13 @@ export function computeSnapPoints(paperState, { dense = false } = {}) {
           if (extra.pct !== undefined && (q.pct === undefined || q.kind === 'midpoint' || q.kind === 'tenth')) {
             q.pct = extra.pct;
           }
+          if (extra.tickLabel && (!q.tickLabel || q.kind === 'midpoint' || q.kind === 'tenth')) {
+            q.tickLabel = extra.tickLabel;
+          }
           if (extra.edgeA && !q.edgeA) {
             q.edgeA = extra.edgeA;
             q.edgeB = extra.edgeB;
+            q.ticks = extra.ticks;
           }
         }
         return q;
@@ -2153,17 +2573,19 @@ export function computeSnapPoints(paperState, { dense = false } = {}) {
     return item;
   };
 
-  // Deduplicate unique 2D edges with canonical endpoint ordering (left-to-right / bottom-to-top)
+  // Deduplicate unique 3D edges with canonical endpoint ordering
   const uniqueEdges = [];
   const addEdge = (pA, pB, layer) => {
-    const len = Math.hypot(pB.x - pA.x, pB.y - pA.y);
-    if (len < 0.06) return;
-    const swap = pA.x > pB.x + 1e-4 || (Math.abs(pA.x - pB.x) <= 1e-4 && pA.y > pB.y);
+    const len = dist3(pA, pB);
+    if (len < 0.06) return null;
+    const swap = pA.x > pB.x + 1e-4
+      || (Math.abs(pA.x - pB.x) <= 1e-4 && pA.y > pB.y + 1e-4)
+      || (Math.abs(pA.x - pB.x) <= 1e-4 && Math.abs(pA.y - pB.y) <= 1e-4 && (pA.z || 0) > (pB.z || 0));
     const a = swap ? pB : pA;
     const b = swap ? pA : pB;
     for (const e of uniqueEdges) {
-      const sameDir = Math.hypot(e.a.x - a.x, e.a.y - a.y) < 0.025 && Math.hypot(e.b.x - b.x, e.b.y - b.y) < 0.025;
-      const revDir = Math.hypot(e.a.x - b.x, e.a.y - b.y) < 0.025 && Math.hypot(e.b.x - a.x, e.b.y - a.y) < 0.025;
+      const sameDir = dist3(e.a, a) < 0.025 && dist3(e.b, b) < 0.025;
+      const revDir = dist3(e.a, b) < 0.025 && dist3(e.b, a) < 0.025;
       if (sameDir || revDir) {
         if (layer < e.minLayer) e.minLayer = layer;
         if (layer > e.maxLayer) e.maxLayer = layer;
@@ -2176,6 +2598,7 @@ export function computeSnapPoints(paperState, { dense = false } = {}) {
   };
 
   let gMinLayer = Infinity, gMaxLayer = -Infinity;
+  const midLabel = scaleMode === 'tenth' ? '50%' : '1/2';
   for (const f of paperState.faces) {
     const fl = f.layer || 0;
     if (fl < gMinLayer) gMinLayer = fl;
@@ -2184,7 +2607,7 @@ export function computeSnapPoints(paperState, { dense = false } = {}) {
     for (let i = 0; i < n; i++) {
       const a = f.pts[i];
       const b = f.pts[(i + 1) % n];
-      const eLen = Math.hypot(b.x - a.x, b.y - a.y);
+      const eLen = dist3(a, b);
       addUnique(a, 'vertex', fl, eLen);
       const e = addEdge(a, b, fl);
       addUnique(
@@ -2192,22 +2615,24 @@ export function computeSnapPoints(paperState, { dense = false } = {}) {
         'midpoint',
         fl,
         eLen,
-        e ? { pct: 50, edgeA: e.a, edgeB: e.b } : { pct: 50 }
+        e ? { pct: 50, tickLabel: midLabel, edgeA: e.a, edgeB: e.b, ticks } : { pct: 50, tickLabel: midLabel }
       );
     }
   }
   if (!Number.isFinite(gMinLayer)) { gMinLayer = 0; gMaxLayer = 0; }
 
   // Add centroid of bounding box
-  let minX = 1e9, maxX = -1e9, minY = 1e9, maxY = -1e9;
+  let minX = 1e9, maxX = -1e9, minY = 1e9, maxY = -1e9, minZ = 1e9, maxZ = -1e9;
   for (const p of raw) {
     if (p.x < minX) minX = p.x;
     if (p.x > maxX) maxX = p.x;
     if (p.y < minY) minY = p.y;
     if (p.y > maxY) maxY = p.y;
+    if ((p.z || 0) < minZ) minZ = p.z || 0;
+    if ((p.z || 0) > maxZ) maxZ = p.z || 0;
   }
-  if (raw.length > 0) {
-    addUnique({ x: (minX + maxX) * 0.5, y: (minY + maxY) * 0.5, z: 0 }, 'center', gMaxLayer, 1);
+  if (raw.length > 0 && Math.abs(maxZ - minZ) < 0.05) {
+    addUnique({ x: (minX + maxX) * 0.5, y: (minY + maxY) * 0.5, z: (minZ + maxZ) * 0.5 }, 'center', gMaxLayer, 1);
     const cPt = raw.find(q => q.kind === 'center');
     if (cPt) { cPt.minLayer = gMinLayer; cPt.maxLayer = gMaxLayer; }
   }
@@ -2224,28 +2649,46 @@ export function computeSnapPoints(paperState, { dense = false } = {}) {
     }
   }
 
-  // Face centres (Line Fold): the middle of every visible region of paper
+  // Face centres (including tilted / 90° standing 3D faces!) + Triangle Incenters + Scale Ticks
   if (dense) {
     for (const f of paperState.faces) {
-      if (Math.abs(polyNormal(f.pts).z) < 0.25) continue;
-      if (polyArea3D(f.pts) < 0.015) continue;
-      addUnique(polyCentroid(f.pts), 'face', f.layer || 0, 1);
+      const area = polyArea3D(f.pts);
+      if (area < 0.015) continue;
+      const fl = f.layer || 0;
+      addUnique(polyCentroid(f.pts), 'face', fl, 1);
+      if (f.pts.length === 3 && area >= 0.025) {
+        const [A, B, C] = f.pts;
+        const a = dist3(B, C), b = dist3(C, A), c = dist3(A, B);
+        const perim = a + b + c;
+        if (perim > 1e-4) {
+          const inc = {
+            x: (a * A.x + b * B.x + c * C.x) / perim,
+            y: (a * A.y + b * B.y + c * C.y) / perim,
+            z: (a * (A.z || 0) + b * (B.z || 0) + c * (C.z || 0)) / perim,
+          };
+          addUnique(inc, 'incenter', fl, 1);
+        }
+      }
     }
 
-    // 10% divisions (10%, 20%, ..., 90%) along every edge & crease for intuitive ruler snapping
-    const tenthLimit = Math.min(uniqueEdges.length, 240);
-    for (let i = 0; i < tenthLimit; i++) {
+    const divLimit = Math.min(uniqueEdges.length, 240);
+    for (let i = 0; i < divLimit; i++) {
       const { a, b, len, minLayer, maxLayer } = uniqueEdges[i];
       if (len < 0.14) continue;
-      for (let step = 1; step <= 9; step++) {
-        const frac = step / 10;
-        const pct = step * 10;
+      for (const tk of ticks) {
         const pt = {
-          x: a.x + (b.x - a.x) * frac,
-          y: a.y + (b.y - a.y) * frac,
-          z: (a.z || 0) + ((b.z || 0) - (a.z || 0)) * frac,
+          x: a.x + (b.x - a.x) * tk.frac,
+          y: a.y + (b.y - a.y) * tk.frac,
+          z: (a.z || 0) + ((b.z || 0) - (a.z || 0)) * tk.frac,
         };
-        const q = addUnique(pt, step === 5 ? 'midpoint' : 'tenth', maxLayer, len, { pct, edgeA: a, edgeB: b });
+        const kind = Math.abs(tk.frac - 0.5) < 1e-4 ? 'midpoint' : 'tenth';
+        const q = addUnique(pt, kind, maxLayer, len, {
+          pct: tk.pct,
+          tickLabel: tk.tickLabel,
+          edgeA: a,
+          edgeB: b,
+          ticks,
+        });
         if (q && minLayer < q.minLayer) q.minLayer = minLayer;
       }
     }
@@ -2270,22 +2713,117 @@ export function computeSnapPoints(paperState, { dense = false } = {}) {
 }
 
 /**
- * Analyze both sides (+1 and -1) of a drawn crease line (p1 -> p2) across `faces`.
- * Reports foldable area, distinct stacked layer count, visual centroid, and whether
- * a single-tap can physically fold 1 top sheet/flap independently of the stack beneath.
+ * Given a Line-Fold start point `anchorPt` near a vertex of one or more faces,
+ * compute exact angle-bisector landing points on the opposite edges of those faces
+ * (e.g. 45° corner bisectors, 22.5° kite/petal/crane bisectors, 30° bisectors).
  */
-export function analyzeLineFoldSides(faces, p1, p2, viewSideZ = 1, foldDir = 'valley') {
+export function computeAngleBisectorTargets(paperState, anchorPt) {
+  if (!paperState || !paperState.faces || !anchorPt) return [];
+  const targets = [];
+  const dist3 = (a, b) => Math.hypot(a.x - b.x, a.y - b.y, (a.z || 0) - (b.z || 0));
+
+  for (const f of paperState.faces) {
+    const pts = f.pts;
+    const n = pts.length;
+    if (n < 3) continue;
+    let vIdx = -1, bestV = 0.035;
+    for (let k = 0; k < n; k++) {
+      const d = dist3(pts[k], anchorPt);
+      if (d < bestV) { bestV = d; vIdx = k; }
+    }
+    if (vIdx < 0) continue;
+
+    const V = pts[vIdx];
+    const prev = pts[(vIdx + n - 1) % n];
+    const next = pts[(vIdx + 1) % n];
+    const l1 = dist3(prev, V), l2 = dist3(next, V);
+    if (l1 < 0.08 || l2 < 0.08) continue;
+    const u1 = scale(sub(prev, V), 1 / l1);
+    const u2 = scale(sub(next, V), 1 / l2);
+    const cosA = Math.max(-1, Math.min(1, dot(u1, u2)));
+    const theta = Math.acos(cosA);
+    if (theta < 0.14 || theta > Math.PI - 0.08) continue;
+
+    const bSum = add(u1, u2);
+    const bLen = Math.hypot(bSum.x, bSum.y, bSum.z);
+    if (bLen < 1e-5) continue;
+    const bDir = scale(bSum, 1 / bLen);
+    const Nf = polyNormal(pts);
+    const perpDir = norm(cross(Nf, bDir));
+    if (Math.hypot(perpDir.x, perpDir.y, perpDir.z) < 0.5) continue;
+
+    let bestT = Infinity;
+    let bestHit = null;
+    for (let i = 0; i < n; i++) {
+      if (i === vIdx || (i + 1) % n === vIdx) continue;
+      const A = pts[i], B = pts[(i + 1) % n];
+      const yA = dot(sub(A, V), perpDir);
+      const yB = dot(sub(B, V), perpDir);
+      if (!((yA <= 1e-5 && yB >= -1e-5) || (yA >= -1e-5 && yB <= 1e-5))) continue;
+      const denom = yA - yB;
+      const s = Math.abs(denom) > 1e-8 ? Math.max(0, Math.min(1, yA / denom)) : 0.5;
+      const hit = add(A, scale(sub(B, A), s));
+      const tRay = dot(sub(hit, V), bDir);
+      if (tRay > 0.08 && tRay < bestT) {
+        bestT = tRay;
+        bestHit = hit;
+      }
+    }
+    if (!bestHit) continue;
+    const halfAngleDeg = Math.round(((theta * 90) / Math.PI) * 10) / 10;
+    const fl = f.layer || 0;
+    let existing = null;
+    for (const q of targets) {
+      if (dist3(q, bestHit) < 0.02) { existing = q; break; }
+    }
+    if (existing) {
+      if (fl < existing.minLayer) existing.minLayer = fl;
+      if (fl > existing.maxLayer) existing.maxLayer = fl;
+    } else {
+      targets.push({
+        x: bestHit.x,
+        y: bestHit.y,
+        z: bestHit.z || 0,
+        kind: 'bisector',
+        halfAngleDeg,
+        bisectorOrigin: { x: V.x, y: V.y, z: V.z || 0 },
+        bisectorDir: bDir,
+        minLayer: fl,
+        maxLayer: fl,
+      });
+    }
+  }
+  return targets;
+}
+
+/**
+ * Analyze both sides (+1 and -1) of a drawn crease line (p1 -> p2) across `faces`.
+ * Supports both flat XY paper and 3D tilted / 90° vertical faces via `customPlaneNormal`.
+ */
+export function analyzeLineFoldSides(faces, p1, p2, viewSideZ = 1, foldDir = 'valley', customPlaneNormal = null) {
   const emptySide = (side) => ({ side, area: 0, layerCount: 0, canSingle: false, center: null, topLayer: 0 });
   if (!faces || !faces.length || !p1 || !p2) return { pos: emptySide(1), neg: emptySide(-1) };
-  const dx = p2.x - p1.x, dy = p2.y - p1.y;
-  const L = Math.hypot(dx, dy);
+  const origin = v3(p1.x, p1.y, p1.z || 0);
+  const end = v3(p2.x, p2.y, p2.z || 0);
+  const axisVec = sub(end, origin);
+  const L = Math.hypot(axisVec.x, axisVec.y, axisVec.z);
   if (L < 1e-5) return { pos: emptySide(1), neg: emptySide(-1) };
-  const origin = v3(p1.x, p1.y, 0);
-  const nrm = v3(-dy / L, dx / L, 0);
+  const axis = scale(axisVec, 1 / L);
+  let nrm = customPlaneNormal
+    ? norm(v3(customPlaneNormal.x ?? customPlaneNormal[0], customPlaneNormal.y ?? customPlaneNormal[1], customPlaneNormal.z ?? customPlaneNormal[2]))
+    : norm(cross(v3(0, 0, 1), axis));
+  if (Math.hypot(nrm.x, nrm.y, nrm.z) < 0.5) {
+    // Vertical crease on a vertical 90° wall: derive cutting plane normal from crossed face normal
+    for (const f of faces) {
+      const fn = polyNormal(f.pts);
+      const cand = norm(cross(fn, axis));
+      if (Math.hypot(cand.x, cand.y, cand.z) > 0.5) { nrm = cand; break; }
+    }
+  }
   const singleScope = viewSideZ >= 0 ? 'top' : 'bottom';
 
   const buildSide = (side) => {
-    const sideN = v3(nrm.x * side, nrm.y * side, 0);
+    const sideN = scale(nrm, side);
     let area = 0, cx = 0, cy = 0, cz = 0;
     let minLayer = Infinity, maxLayer = -Infinity;
     let movingFaceCount = 0;
@@ -2333,7 +2871,7 @@ export function analyzeLineFoldSides(faces, p1, p2, viewSideZ = 1, foldDir = 'va
           if (Math.abs((f.layer || 0) - targetL) > 0.55) continue;
           if (!f.pts.some(p => dot(sub(p, origin), sideN) > 0.025)) continue;
           const c = polyCentroid(f.pts);
-          const seeded = filterLayerEligible(faces, side, origin, nrm, singleScope, targetL, [c.x, c.y], motion);
+          const seeded = filterLayerEligible(faces, side, origin, nrm, singleScope, targetL, [c.x, c.y, c.z || 0], motion);
           if (seeded.size > 0 && seeded.size < movingFaceCount) {
             canSingle = true;
             break;
@@ -2349,9 +2887,11 @@ export function analyzeLineFoldSides(faces, p1, p2, viewSideZ = 1, foldDir = 'va
       canSingle,
       center: v3(cx / area, cy / area, cz / area),
       topLayer: viewSideZ >= 0 ? maxLayer : minLayer,
+      planeNormal: nrm,
     };
   };
 
-  return { pos: buildSide(1), neg: buildSide(-1) };
+  return { pos: buildSide(1), neg: buildSide(-1), planeNormal: nrm };
 }
+
 

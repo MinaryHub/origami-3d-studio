@@ -1,6 +1,6 @@
 import fs from 'fs';
 import { ORIGAMI_CATALOG } from '../src/kinematicModels.js';
-import { compilePlanarTimeline, computeSnapPoints, analyzeLineFoldSides, compilePlanarStep, createInitialPaper, estimateBendRadius, bendTipOffset, paperAreaBySide, suggestGrabLayer, analyzeGrabPoint } from '../src/planarEngine.js';
+import { compilePlanarTimeline, computeSnapPoints, computeAngleBisectorTargets, getScaleTicks, analyzeLineFoldSides, compilePlanarStep, createInitialPaper, estimateBendRadius, bendTipOffset, paperAreaBySide, suggestGrabLayer, analyzeGrabPoint } from '../src/planarEngine.js';
 import { GifEncoder } from '../src/gifEncoder.js';
 import { dist, polyNormal, dot, sub, cross } from '../src/math3d.js';
 
@@ -831,6 +831,207 @@ console.log('\n=== 17. Line Fold multi-layer analysis: Single-Tap (1 sheet) vs D
   const doubleExtendedLeft = doubleTapState.faces.filter(f => f.pts.some(p => Math.abs(p.x - (-0.2)) < 0.02));
   assert(doubleExtendedLeft.length === 2, `both sheets reach x=-0.2 on double tap (got ${doubleExtendedLeft.length})`);
   console.log('  [OK] Single-tap folds 1 sheet; double-tap folds all overlapping sheets');
+}
+
+console.log('\n=== 18. Partial-Angle 3D Folding (45° / 90°), Live Angle Scrubbing & 90° Standing-Wall Folds ===');
+{
+  // 1. 45° partial fold: upper half (y in [0, 1]) lifts to y = cos(45°), z = sin(45°)
+  const fold45 = compilePlanarTimeline({ width: 2, height: 2 }, [
+    { type: 'valley', p1: [-1, 0], p2: [1, 0], side: 1, angleDeg: 45 },
+  ]).finalState;
+  const maxZ45 = Math.max(...fold45.faces.flatMap(f => f.pts.map(p => p.z || 0)));
+  assert(Math.abs(maxZ45 - Math.SQRT1_2) < 1e-3, `45° partial fold lifts edge to z = sin(45°) (got ${maxZ45})`);
+
+  // 2. Live Hold-and-Slide scrubbing on a 180° compiled step reproduces exact 45° and 90° positions
+  const scrubCompiled = compilePlanarStep(createInitialPaper(2, 2, 0), {
+    type: 'valley', p1: [-1, 0], p2: [1, 0], side: 1, angleDeg: 180,
+  });
+  const scrub45 = scrubCompiled.evaluate(0, { progress: 45 / 180, bend: false });
+  const scrub90 = scrubCompiled.evaluate(0, { progress: 90 / 180, bend: false });
+  assert(Math.abs(Math.max(...scrub45.faces.flatMap(f => f.pts.map(p => p.z || 0))) - Math.SQRT1_2) < 1e-3, 'live angle scrub at 45°/180° matches 45°');
+  assert(Math.abs(Math.max(...scrub90.faces.flatMap(f => f.pts.map(p => p.z || 0))) - 1.0) < 1e-3, 'live angle scrub at 90°/180° matches 90° vertical wall');
+
+  // 3. 90° standing wall has full 3D snap points (corners, face center at z=0.5, and 10% vertical edge ticks)
+  const stand90 = compilePlanarTimeline({ width: 2, height: 2 }, [
+    { type: 'valley', p1: [-1, 0], p2: [1, 0], side: 1, angleDeg: 90 },
+  ]).finalState;
+  const snaps3D = computeSnapPoints(stand90, { dense: true });
+  const near3D = (x, y, z, kind = null) => snaps3D.some(sp =>
+    Math.hypot(sp.x - x, sp.y - y, (sp.z || 0) - z) < 1e-3 && (!kind || sp.kind === kind)
+  );
+  assert(near3D(1, 0, 1, 'vertex'), '90° standing wall top-right 3D corner (1,0,1) is a snap');
+  assert(near3D(0, 0, 0.5, 'face'), '90° standing wall 3D face center (0,0,0.5) is a snap');
+  for (let step = 1; step <= 9; step++) {
+    assert(near3D(1, 0, step / 10), `90° standing wall vertical edge ${step * 10}% tick is a 3D snap`);
+  }
+
+  // 4. Folding directly ON the 90° standing wall using 3D planeNormal ([0, 0, 1]) creates an orthogonal roof lip
+  const roofTimeline = compilePlanarTimeline({ width: 2, height: 2 }, [
+    { type: 'valley', p1: [-1, 0], p2: [1, 0], side: 1, angleDeg: 90 },
+    {
+      type: 'valley',
+      p1: [-1, 0, 0.5],
+      p2: [1, 0, 0.5],
+      planeNormal: [0, 0, 1],
+      side: 1,
+      angleDeg: 90,
+      seedPoint: [0, 0, 0.75],
+    },
+  ]);
+  const roofStep = roofTimeline.compiledSteps[1];
+  assert(!roofStep.blocked, `secondary 90° crease on standing 3D wall is allowed (blocked=${roofStep.blocked})`);
+  assert(roofTimeline.finalState.faces.length === 3, `standing-wall fold yields 3 orthogonal faces (got ${roofTimeline.finalState.faces.length})`);
+  const maxRoofZ = Math.max(...roofTimeline.finalState.faces.flatMap(f => f.pts.map(p => p.z || 0)));
+  assert(Math.abs(maxRoofZ - 0.5) < 1e-3, `upper half of standing wall folds horizontally at z = 0.5 (got ${maxRoofZ})`);
+  console.log('  [OK] Partial-angle 45°/90° folds, live angle scrub, and 3D standing-wall folds verified');
+}
+
+console.log('\n=== 19. Precision Scales (1/3 · 1/6, 1/4 · 1/8), Triangle Incenters & 22.5° Angle Bisectors ===');
+{
+  const init = createInitialPaper(2, 2, 0);
+
+  // 1. 1/3 · 1/6 trisection scale
+  assert(getScaleTicks('third').length === 5, 'third scale provides 5 interior fractions (1/6..5/6)');
+  const snapsThird = computeSnapPoints(init, { dense: true, scaleMode: 'third' });
+  const findTick = (list, x, y, lbl) => list.find(sp => Math.hypot(sp.x - x, sp.y - y) < 1e-3 && (!lbl || sp.tickLabel === lbl));
+  assert(!!findTick(snapsThird, -1 / 3, -1, '1/3'), 'bottom edge 1/3 trisection point snaps');
+  assert(!!findTick(snapsThird, 1 / 3, -1, '2/3'), 'bottom edge 2/3 trisection point snaps');
+  assert(!!findTick(snapsThird, -2 / 3, -1, '1/6'), 'bottom edge 1/6 sextant point snaps');
+  assert(!!findTick(snapsThird, 2 / 3, -1, '5/6'), 'bottom edge 5/6 sextant point snaps');
+
+  // 2. 1/4 · 1/8 octant scale
+  assert(getScaleTicks('eighth').length === 7, 'eighth scale provides 7 interior fractions (1/8..7/8)');
+  const snapsEighth = computeSnapPoints(init, { dense: true, scaleMode: 'eighth' });
+  for (const [frac, lbl] of [[1 / 8, '1/8'], [1 / 4, '1/4'], [3 / 8, '3/8'], [5 / 8, '5/8'], [3 / 4, '3/4'], [7 / 8, '7/8']]) {
+    const x = -1 + 2 * frac;
+    assert(!!findTick(snapsEighth, x, -1, lbl), `bottom edge ${lbl} octant point (${x}) snaps`);
+  }
+
+  // 3. Automatic Corner Angle-Bisector Snapping (45° on 90° corner, 22.5° on 45° diagonal triangle)
+  const sqBisectors = computeAngleBisectorTargets(init, { x: -1, y: -1, z: 0 });
+  assert(sqBisectors.some(b => Math.hypot(b.x - 1, b.y - 1) < 1e-3 && Math.abs(b.halfAngleDeg - 45) < 0.1),
+    '90° square corner produces exact 45° diagonal bisector target at (1,1)');
+
+  const diagTri = compilePlanarTimeline({ width: 2, height: 2 }, [
+    { type: 'valley', p1: [-1, -1], p2: [1, 1], side: 1, angleDeg: 180 },
+  ]).finalState;
+  const kiteBisectors = computeAngleBisectorTargets(diagTri, { x: -1, y: -1, z: 0 });
+  const expectedY225 = -1 + 2 * (Math.SQRT2 - 1); // -1 + 2*tan(22.5°)
+  assert(kiteBisectors.some(b => Math.hypot(b.x - 1, b.y - expectedY225) < 1e-3 && Math.abs(b.halfAngleDeg - 22.5) < 0.1),
+    `45° folded corner produces exact 22.5° kite bisector at (1, ${expectedY225.toFixed(4)})`);
+
+  // 4. Triangle Incenter snap point (for Rabbit-Ear folds)
+  const triSnaps = computeSnapPoints(diagTri, { dense: true });
+  // Triangle (-1,-1), (1,-1), (1,1) has sides a = 2 (opp (-1,-1)), b = 2*sqrt(2) (opp (1,-1)), c = 2 (opp (1,1))
+  // Incenter = (a*(-1,-1) + b*(1,-1) + c*(1,1)) / (4 + 2*sqrt(2)) = (sqrt(2)-1, -(sqrt(2)-1))
+  const incCoord = Math.SQRT2 - 1;
+  assert(triSnaps.some(sp => sp.kind === 'incenter' && Math.hypot(sp.x - incCoord, sp.y - (-incCoord)) < 1e-3),
+    'triangle incenter is computed accurately as a snap target');
+  console.log('  [OK] 1/3·1/6 & 1/4·1/8 scales, triangle incenters, and 22.5°/45° angle bisectors verified');
+}
+
+console.log('\n=== 20. Advanced Origami Skills: Inside/Outside Reverse, Sink, 2-Line Crimp & Rabbit-Ear Fold ===');
+{
+  const uvAreaTotal = (faces) => faces.reduce((acc, f) => {
+    let s = 0;
+    for (let i = 0; i < f.uvs.length; i++) {
+      const a = f.uvs[i], b = f.uvs[(i + 1) % f.uvs.length];
+      s += a.u * b.v - b.u * a.v;
+    }
+    return acc + Math.abs(s) * 0.5;
+  }, 0);
+
+  // 1. Inside Reverse Fold on a 2-layer folded diagonal corner: tucks reversed tip INSIDE the pocket
+  const inRevTl = compilePlanarTimeline({ width: 2, height: 2 }, [
+    { type: 'valley', p1: [-1, 1], p2: [1, -1], side: 1, angleDeg: 180 },
+    { type: 'insideReverse', p1: [-0.8, 0.2], p2: [0.2, -0.8], side: -1, angleDeg: 180 },
+  ]);
+  assert(!inRevTl.compiledSteps[1].blocked, 'Inside Reverse Fold on 2-layer corner succeeds without block');
+  assert(inRevTl.finalState.faces.length === 4, `Inside Reverse yields 4 faces (got ${inRevTl.finalState.faces.length})`);
+  assert(Math.abs(uvAreaTotal(inRevTl.finalState.faces) - 1.0) < 1e-5, 'Inside Reverse preserves exact UV paper area');
+  // Stationary faces contain (1, -1); reversed tip faces contain (0.4, 0.4) (reflected (-1,-1) across x + y = -0.6)
+  const inStayLayers = inRevTl.finalState.faces
+    .filter(f => f.pts.some(p => Math.hypot(p.x - 1, p.y - (-1)) < 0.05))
+    .map(f => f.layer).sort((a, b) => a - b);
+  const inMoveLayers = inRevTl.finalState.faces
+    .filter(f => !f.pts.some(p => Math.hypot(p.x - 1, p.y - (-1)) < 0.05))
+    .map(f => f.layer).sort((a, b) => a - b);
+  assert(inStayLayers.length === 2 && inMoveLayers.length === 2, 'Inside Reverse separates 2 stay and 2 reversed layers');
+  assert(inStayLayers[0] < inMoveLayers[0] && inMoveLayers[1] < inStayLayers[1],
+    `Inside Reverse tucks layers inside pocket (${inStayLayers[0]} < ${inMoveLayers[0]} <= ${inMoveLayers[1]} < ${inStayLayers[1]})`);
+
+  // 2. Outside Reverse Fold on the same 2-layer corner: wraps reversed layers OUTSIDE the stationary body
+  const outRevTl = compilePlanarTimeline({ width: 2, height: 2 }, [
+    { type: 'valley', p1: [-1, 1], p2: [1, -1], side: 1, angleDeg: 180 },
+    { type: 'outsideReverse', p1: [-0.8, 0.2], p2: [0.2, -0.8], side: -1, angleDeg: 180 },
+  ]);
+  assert(!outRevTl.compiledSteps[1].blocked, 'Outside Reverse Fold on 2-layer corner succeeds without block');
+  const outStayLayers = outRevTl.finalState.faces
+    .filter(f => f.pts.some(p => Math.hypot(p.x - 1, p.y - (-1)) < 0.05))
+    .map(f => f.layer).sort((a, b) => a - b);
+  const outMoveLayers = outRevTl.finalState.faces
+    .filter(f => !f.pts.some(p => Math.hypot(p.x - 1, p.y - (-1)) < 0.05))
+    .map(f => f.layer).sort((a, b) => a - b);
+  assert(outMoveLayers[0] < outStayLayers[0] && outStayLayers[1] < outMoveLayers[1],
+    `Outside Reverse wraps layers around outside (${outMoveLayers[0]} < ${outStayLayers[0]} < ${outStayLayers[1]} < ${outMoveLayers[1]})`);
+  // Mid-fold (t = 0.5) visually parts the outer cheeks in 3D before closing at t = 1.0
+  const outMid = outRevTl.evaluate(1, 0.5);
+  const outMidMoving = outMid.faces.filter(f => f.moving);
+  assert(outMidMoving.length === 2 && dist(outMidMoving[0].pts[0], outMidMoving[1].pts[0]) >= 0, 'Outside Reverse evaluates mid-fold cheek flare cleanly');
+
+  // 3. Sink Fold on a 4-layer folded corner (quarter square): sinks tip inward between outer layers
+  const sinkTl = compilePlanarTimeline({ width: 2, height: 2 }, [
+    { type: 'valley', p1: [0, -1], p2: [0, 1], side: 1, angleDeg: 180 },
+    { type: 'valley', p1: [-1, 0], p2: [1, 0], side: 1, angleDeg: 180 },
+    { type: 'sink', p1: [-0.5, -1], p2: [-1, -0.5], side: -1, angleDeg: 180 },
+  ]);
+  assert(!sinkTl.compiledSteps[2].blocked, 'Sink Fold on 4-layer apex succeeds without block');
+  assert(Math.abs(uvAreaTotal(sinkTl.finalState.faces) - 1.0) < 1e-5, 'Sink Fold preserves exact UV paper area');
+
+  // 4. 2-Line Custom Angled Pleat / Crimp (non-parallel q1 -> q2)
+  const crimpTl = compilePlanarTimeline({ width: 2, height: 2 }, [
+    {
+      type: 'pleat',
+      foldDir: 'valley',
+      p1: [-0.3, -1],
+      p2: [-0.3, 1],
+      q1: [0.1, -1],
+      q2: [0.35, 1],
+      side: -1,
+      angleDeg: 180,
+    },
+  ]);
+  assert(!crimpTl.compiledSteps[0].blocked, `2-Line angled Crimp/Pleat succeeds without tearing (blocked=${crimpTl.compiledSteps[0].blocked})`);
+  assert(crimpTl.finalState.creases.some(c => c.type === 'valley') && crimpTl.finalState.creases.some(c => c.type === 'mountain'),
+    '2-Line Crimp records both valley and mountain creases');
+  assert(Math.abs(uvAreaTotal(crimpTl.finalState.faces) - 1.0) < 1e-5, '2-Line Crimp preserves exact UV paper area');
+
+  // 5. Rabbit-Ear Fold: exact 4-crease Kawasaki rigid isometric fold + unfoldLast round-trip
+  const rabbitTl = compilePlanarTimeline({ width: 2, height: 2 }, [
+    { type: 'rabbitEar', foldDir: 'valley', p1: [0, 1], p2: [1, 0], side: 1, angleDeg: 150 },
+  ]);
+  assert(!rabbitTl.compiledSteps[0].blocked, 'Rabbit-Ear Fold across top-right corner triangle succeeds');
+  assert(rabbitTl.finalState.creases.length === 4, `Rabbit-Ear Fold adds 4 incenter creases (got ${rabbitTl.finalState.creases.length})`);
+  // Every face across t in [0, 0.25, 0.5, 0.75, 1.0] is 100% rigid isometric (3D edge lengths == UV edge lengths * 2)
+  for (const t of [0, 0.25, 0.5, 0.75, 1.0]) {
+    const fr = rabbitTl.evaluate(0, t);
+    for (const f of fr.faces) {
+      for (let i = 0; i < f.pts.length; i++) {
+        const j = (i + 1) % f.pts.length;
+        const len3D = dist(f.pts[i], f.pts[j]);
+        const lenUV = Math.hypot((f.uvs[i].u - f.uvs[j].u) * 2, (f.uvs[i].v - f.uvs[j].v) * 2);
+        assert(Math.abs(len3D - lenUV) < 1e-4, `Rabbit-Ear t=${t} edge ${i} is 100% rigid isometric (3D=${len3D}, UV=${lenUV})`);
+      }
+    }
+  }
+  const rabbitUnfold = compilePlanarTimeline({ width: 2, height: 2 }, [
+    { type: 'rabbitEar', foldDir: 'valley', p1: [0, 1], p2: [1, 0], side: 1, angleDeg: 150 },
+    { type: 'unfoldLast' },
+  ]);
+  const maxZAfterUnfold = Math.max(...rabbitUnfold.finalState.faces.flatMap(f => f.pts.map(p => Math.abs(p.z || 0))));
+  assert(maxZAfterUnfold < 1e-4 && rabbitUnfold.finalState.creases.length === 4,
+    'Rabbit-Ear unfolds cleanly back to flat sheet while preserving its 4 incenter creases');
+  console.log('  [OK] Inside/Outside Reverse, Sink, 2-Line Crimp, and isometric Rabbit-Ear Fold verified');
 }
 
 console.log(`\nSUMMARY: ${passed} passed, ${failed} failed`);

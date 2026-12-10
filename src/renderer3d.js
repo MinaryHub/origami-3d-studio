@@ -1666,6 +1666,7 @@ function drawFreeStudioOverlay(ctx, width, height, cam, overlay, isDark, layerTh
     dragPointer = null, dragSnapped = false, dragAngleSnap = 0,
     cutStart = null, cutCurrent = null, cutPreviewFaces = null, cutPointer = null, cutLabel = '', cutReach = 1.5,
     lineBadge = '', lineReach = null, activeLineEdge = null, lineSideHints = null,
+    activeBisector = null, pleatLine1 = null, angleScrub = null,
   } = overlay;
   ctx.save();
 
@@ -2067,16 +2068,50 @@ function drawFreeStudioOverlay(ctx, width, height, cam, overlay, isDark, layerTh
   }
 
   const lineEnd = p2 || hoverWorld;
+  const dist3 = (a, b) => Math.hypot(a.x - b.x, a.y - b.y, (a.z || 0) - (b.z || 0));
 
-  // The whole crease, extended across the paper: the fold happens along this line
-  if (p1 && lineEnd && lineReach && Math.hypot(lineEnd.x - p1.x, lineEnd.y - p1.y) > 1e-3) {
-    const L = Math.hypot(lineEnd.x - p1.x, lineEnd.y - p1.y);
-    const ux = (lineEnd.x - p1.x) / L, uy = (lineEnd.y - p1.y) / L;
+  // If drawing the 2nd line of a 2-Line Pleat / Crimp, keep the 1st line visible on the paper!
+  if (pleatLine1 && pleatLine1.p1 && pleatLine1.p2) {
+    const q1 = projectPoint(worldToCamera(pleatLine1.p1, cam), width, height);
+    const q2 = projectPoint(worldToCamera(pleatLine1.p2, cam), width, height);
+    ctx.save();
+    ctx.beginPath();
+    ctx.strokeStyle = 'rgba(255,255,255,0.82)';
+    ctx.lineWidth = 4.2;
+    ctx.moveTo(q1.x, q1.y);
+    ctx.lineTo(q2.x, q2.y);
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.setLineDash(isMountain ? [10, 4, 2, 4] : [8, 5]);
+    ctx.strokeStyle = accent;
+    ctx.lineWidth = 2.4;
+    ctx.moveTo(q1.x, q1.y);
+    ctx.lineTo(q2.x, q2.y);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    for (const s of [q1, q2]) {
+      ctx.beginPath();
+      ctx.arc(s.x, s.y, 5.2, 0, Math.PI * 2);
+      ctx.fillStyle = accent;
+      ctx.fill();
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 1.8;
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  // The whole crease, extended across the paper in 3D: the fold happens along this line
+  if (p1 && lineEnd && lineReach && dist3(lineEnd, p1) > 1e-3) {
+    const L = dist3(lineEnd, p1);
+    const ux = (lineEnd.x - p1.x) / L, uy = (lineEnd.y - p1.y) / L, uz = ((lineEnd.z || 0) - (p1.z || 0)) / L;
     const c = lineReach.center;
-    const tc = (c.x - p1.x) * ux + (c.y - p1.y) * uy;
+    const p1z = p1.z || 0;
+    const tc = (c.x - p1.x) * ux + (c.y - p1.y) * uy + ((c.z || 0) - p1z) * uz;
     const R = lineReach.radius * 1.08;
-    const e1 = projectPoint(worldToCamera(v3(p1.x + ux * (tc - R), p1.y + uy * (tc - R), 0), cam), width, height);
-    const e2 = projectPoint(worldToCamera(v3(p1.x + ux * (tc + R), p1.y + uy * (tc + R), 0), cam), width, height);
+    const e1 = projectPoint(worldToCamera(v3(p1.x + ux * (tc - R), p1.y + uy * (tc - R), p1z + uz * (tc - R)), cam), width, height);
+    const e2 = projectPoint(worldToCamera(v3(p1.x + ux * (tc + R), p1.y + uy * (tc + R), p1z + uz * (tc + R)), cam), width, height);
     ctx.beginPath();
     ctx.setLineDash([3, 6]);
     ctx.strokeStyle = isDark ? 'rgba(255,255,255,0.55)' : 'rgba(41,37,36,0.45)';
@@ -2087,7 +2122,30 @@ function drawFreeStudioOverlay(ctx, width, height, cam, overlay, isDark, layerTh
     ctx.setLineDash([]);
   }
 
-  // Active edge 10% ruler ticks: illuminate 10%..90% graduations along the hovered/snapped edge
+  // Active angle-bisector guide ray when drawing from a corner along an angle bisector
+  if (!p2 && activeBisector && activeBisector.origin && activeBisector.target) {
+    const bA = projectPoint(worldToCamera(activeBisector.origin, cam), width, height);
+    const bB = projectPoint(worldToCamera(activeBisector.target, cam), width, height);
+    ctx.save();
+    ctx.beginPath();
+    ctx.setLineDash([4, 4]);
+    ctx.strokeStyle = '#0d9488';
+    ctx.lineWidth = 2.0;
+    ctx.moveTo(bA.x, bA.y);
+    ctx.lineTo(bB.x, bB.y);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.beginPath();
+    ctx.arc(bB.x, bB.y, 8.2, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(13, 148, 136, 0.20)';
+    ctx.fill();
+    ctx.lineWidth = 2.0;
+    ctx.strokeStyle = '#0d9488';
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // Active edge scale ruler ticks: illuminate graduations (10% / 1/3 / 1/8) along the hovered edge
   if (!p2 && activeLineEdge && activeLineEdge.a && activeLineEdge.b) {
     const zOff = (activeLineEdge.layer ?? 0) * layerThick;
     const wA = v3(activeLineEdge.a.x, activeLineEdge.a.y, (activeLineEdge.a.z || 0) + zOff);
@@ -2098,6 +2156,11 @@ function drawFreeStudioOverlay(ctx, width, height, cam, overlay, isDark, layerTh
     const eLen = Math.hypot(ex, ey);
     if (eLen > 28) {
       const nx = -ey / eLen, ny = ex / eLen;
+      const ticks = activeLineEdge.ticks || [10, 20, 30, 40, 50, 60, 70, 80, 90].map(p => ({
+        frac: p / 100,
+        pct: p,
+        major: p === 50,
+      }));
       ctx.save();
       ctx.beginPath();
       ctx.strokeStyle = isMountain ? 'rgba(220, 38, 38, 0.34)' : 'rgba(37, 99, 235, 0.34)';
@@ -2106,18 +2169,16 @@ function drawFreeStudioOverlay(ctx, width, height, cam, overlay, isDark, layerTh
       ctx.lineTo(sB.x, sB.y);
       ctx.stroke();
 
-      for (let step = 1; step <= 9; step++) {
-        const frac = step / 10;
-        const pct = step * 10;
+      for (const tk of ticks) {
         const wp = v3(
-          wA.x + (wB.x - wA.x) * frac,
-          wA.y + (wB.y - wA.y) * frac,
-          wA.z + (wB.z - wA.z) * frac
+          wA.x + (wB.x - wA.x) * tk.frac,
+          wA.y + (wB.y - wA.y) * tk.frac,
+          wA.z + (wB.z - wA.z) * tk.frac
         );
         const sp = projectPoint(worldToCamera(wp, cam), width, height);
-        const isHit = activeLineEdge.pct === pct;
-        const isMid = step === 5;
-        const halfTick = isHit ? 6.4 : isMid ? 5.2 : 3.3;
+        const isHit = activeLineEdge.pct !== null && activeLineEdge.pct !== undefined && Math.abs(activeLineEdge.pct - tk.pct) < 0.05;
+        const isMid = !!tk.major;
+        const halfTick = isHit ? 6.6 : isMid ? 5.3 : 3.4;
 
         ctx.beginPath();
         ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
@@ -2138,11 +2199,11 @@ function drawFreeStudioOverlay(ctx, width, height, cam, overlay, isDark, layerTh
   }
 
   if (snapPoints && !p2) {
-    // Calm ambient hints on visible corners & face centers + bright ring on active snap / start point
+    // Calm ambient hints on visible corners, face centers & triangle incenters + bright ring on active snap
     for (const sp of snapPoints) {
       const isHov = hoveredSnap && hoveredSnap === sp;
-      const isSelected = p1 && Math.hypot(sp.x - p1.x, sp.y - p1.y) < 0.018;
-      const isAmbientAnchor = !isHov && !isSelected && (sp.kind === 'vertex' || sp.kind === 'face' || sp.kind === 'center');
+      const isSelected = p1 && dist3(sp, p1) < 0.018;
+      const isAmbientAnchor = !isHov && !isSelected && (sp.kind === 'vertex' || sp.kind === 'face' || sp.kind === 'center' || sp.kind === 'incenter');
       if (!isHov && !isSelected && !isAmbientAnchor) continue;
 
       const spLayer = viewSideZ >= 0 ? (sp.maxLayer ?? 0) : (sp.minLayer ?? 0);
@@ -2155,10 +2216,10 @@ function drawFreeStudioOverlay(ctx, width, height, cam, overlay, isDark, layerTh
 
       if (isAmbientAnchor) {
         ctx.save();
-        ctx.globalAlpha = sp.kind === 'vertex' ? 0.62 : 0.48;
+        ctx.globalAlpha = sp.kind === 'vertex' ? 0.62 : (sp.kind === 'incenter' ? 0.55 : 0.48);
         ctx.beginPath();
-        if (sp.kind === 'face' || sp.kind === 'center') {
-          const r = 3.2;
+        if (sp.kind === 'face' || sp.kind === 'center' || sp.kind === 'incenter') {
+          const r = sp.kind === 'incenter' ? 3.5 : 3.2;
           ctx.moveTo(pr.x, pr.y - r);
           ctx.lineTo(pr.x + r, pr.y);
           ctx.lineTo(pr.x, pr.y + r);
@@ -2167,7 +2228,7 @@ function drawFreeStudioOverlay(ctx, width, height, cam, overlay, isDark, layerTh
           ctx.fillStyle = 'rgba(255,255,255,0.86)';
           ctx.fill();
           ctx.lineWidth = 1.25;
-          ctx.strokeStyle = '#0d9488';
+          ctx.strokeStyle = sp.kind === 'incenter' ? '#d97706' : '#0d9488';
           ctx.stroke();
         } else {
           ctx.arc(pr.x, pr.y, 3.8, 0, Math.PI * 2);
@@ -2216,6 +2277,10 @@ function drawFreeStudioOverlay(ctx, width, height, cam, overlay, isDark, layerTh
   if (p1 && lineEnd) {
     const s1 = projectPoint(worldToCamera(p1, cam), width, height);
     const s2 = projectPoint(worldToCamera(lineEnd, cam), width, height);
+    // When drawing the 2nd line of a Pleat/Crimp, show it in the opposite fold color!
+    const drawAsOpposite = !!pleatLine1;
+    const lineDash = (isMountain !== drawAsOpposite) ? [10, 4, 2, 4] : [8, 5];
+    const lineColor = drawAsOpposite ? (isMountain ? '#2563eb' : '#dc2626') : accent;
 
     ctx.beginPath();
     ctx.setLineDash([]);
@@ -2226,8 +2291,8 @@ function drawFreeStudioOverlay(ctx, width, height, cam, overlay, isDark, layerTh
     ctx.stroke();
 
     ctx.beginPath();
-    ctx.setLineDash(isMountain ? [10, 4, 2, 4] : [8, 5]);
-    ctx.strokeStyle = accent;
+    ctx.setLineDash(lineDash);
+    ctx.strokeStyle = lineColor;
     ctx.lineWidth = 2.6;
     ctx.moveTo(s1.x, s1.y);
     ctx.lineTo(s2.x, s2.y);
@@ -2237,7 +2302,7 @@ function drawFreeStudioOverlay(ctx, width, height, cam, overlay, isDark, layerTh
     for (const s of [s1, s2]) {
       ctx.beginPath();
       ctx.arc(s.x, s.y, 6.5, 0, Math.PI * 2);
-      ctx.fillStyle = accent;
+      ctx.fillStyle = lineColor;
       ctx.fill();
       ctx.strokeStyle = '#ffffff';
       ctx.lineWidth = 2.2;
@@ -2259,6 +2324,30 @@ function drawFreeStudioOverlay(ctx, width, height, cam, overlay, isDark, layerTh
       ctx.textBaseline = 'middle';
       ctx.fillText(lineBadge, bx + 8, by + 11.5);
     }
+  }
+
+  // Live Hold-and-Slide 3D Partial Angle scrub pill (45°, 90°, 135°...)
+  if (angleScrub && Number.isFinite(angleScrub.angleDeg)) {
+    const ptr = angleScrub.pointer || { x: width * 0.5, y: height * 0.5 };
+    const lbl = `${Math.round(angleScrub.angleDeg)}°`;
+    ctx.save();
+    ctx.font = '700 13.5px ui-monospace, SFMono-Regular, Menlo, monospace';
+    const tw = ctx.measureText(lbl).width;
+    const bw = tw + 24, bh = 28;
+    const bx = Math.min(width - bw - 10, Math.max(10, ptr.x - bw * 0.5));
+    const by = Math.max(12, ptr.y - 52);
+    ctx.fillStyle = accent;
+    roundRect(ctx, bx, by, bw, bh, 14);
+    ctx.fill();
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = '#ffffff';
+    ctx.stroke();
+    ctx.fillStyle = '#ffffff';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(lbl, bx + 12, by + bh * 0.5 + 0.5);
+    ctx.restore();
+    ctx.restore();
+    return;
   }
 
   // On-paper side tap prompts once the fold line (p1 -> p2) is ready
