@@ -2532,3 +2532,176 @@ details.panel-fold > summary .fold-summary { margin-left: 0; }
     width: 56px;
   }
 }
+
+/* ============================================================================
+   Concise & Intuitive Studio Polish:
+   Cohesive Fold Card, Uniform SVG Icons, Calm Free-Fold HUD & Slim History
+   ============================================================================ */
+.fold-card {
+  background: var(--card, #ffffff);
+  border: 1px solid var(--border, rgba(120, 100, 80, 0.16));
+  border-radius: 11px;
+  padding: 11px;
+  gap: 9px;
+  box-shadow: 0 1px 3px rgba(60, 40, 20, 0.03);
+}
+
+.switch-row.switch-compact {
+  justify-content: space-between;
+  padding: 7px 2px 1px;
+  margin-top: 1px;
+  border-top: 1px solid var(--border, rgba(120, 100, 80, 0.12));
+}
+
+.switch-label-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.switch-compact .switch-title {
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.inline-ico {
+  width: 15px;
+  height: 15px;
+  fill: none;
+  stroke: var(--muted-foreground, #78716c);
+  stroke-width: 1.85;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  flex-shrink: 0;
+}
+
+.switch-row.active .inline-ico {
+  stroke: #7e22ce;
+}
+
+.sub-label {
+  font-size: 10.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--muted-foreground, #78716c);
+  margin-top: 2px;
+}
+
+.fold-summary.has-active {
+  color: #cf4436;
+  background: rgba(207, 68, 54, 0.10);
+  padding: 1px 8px;
+  border-radius: 99px;
+  font-weight: 700;
+}
+
+/* Uniform crisp SVG icons in Floating Quick Rail */
+.q-svg {
+  width: 17px;
+  height: 17px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.85;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  flex-shrink: 0;
+}
+
+.quick-rail {
+  padding: 4px;
+  gap: 3px;
+}
+
+.quick-btn {
+  width: 46px;
+  height: 42px;
+  gap: 2px;
+}
+
+/* Calm, compact top-left Work Card in Free Fold */
+.work-card.compact {
+  padding: 7px 12px;
+  border-radius: 10px;
+}
+
+.work-card.compact #work-subtitle {
+  display: none;
+}
+
+/* Keep top-right camera preset bar uncluttered on medium screens */
+@media (max-width: 1200px) {
+  .cam-wide-only {
+    display: none;
+  }
+}
+
+/* 1-click close button on 2D Crease Pattern overlay */
+.cp-close-btn {
+  border: none;
+  background: transparent;
+  color: var(--muted-foreground, #78716c);
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  margin-left: 2px;
+  border-radius: 4px;
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.cp-close-btn:hover {
+  background: rgba(120, 100, 80, 0.14);
+  color: var(--foreground, #1f1b18);
+}
+
+/* Color-coded 1-tap Front/Back direction chip in contextual fold bar */
+.ctx-chip.ctx-dir-front {
+  background: rgba(37, 99, 235, 0.12);
+  border-color: rgba(37, 99, 235, 0.38);
+  color: #1d4ed8;
+  font-weight: 700;
+}
+
+.ctx-chip.ctx-dir-front:hover {
+  background: rgba(37, 99, 235, 0.20);
+}
+
+.ctx-chip.ctx-dir-back {
+  background: rgba(220, 38, 38, 0.12);
+  border-color: rgba(220, 38, 38, 0.38);
+  color: #b91c1c;
+  font-weight: 700;
+}
+
+.ctx-chip.ctx-dir-back:hover {
+  background: rgba(220, 38, 38, 0.20);
+}
+
+@media (max-width: 768px) {
+  .q-svg {
+    width: 14px;
+    height: 14px;
+  }
+  .quick-rail {
+    top: 50px;
+    right: 10px;
+  }
+  /* When step row appears in Free Fold on mobile, drop quick-rail slightly below work-card */
+  .viewport-hud-top:has(#hud-step-row[style*="flex"]) + .quick-rail {
+    top: 74px;
+  }
+  /* In Free Fold on mobile, keep timeline dock as a steady single-row step-pill strip */
+  .timeline-dock.free-mode .timeline-controls {
+    display: none;
+  }
+  .timeline-dock.free-mode {
+    padding-top: 3px;
+  }
+}
+

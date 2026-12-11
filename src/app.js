@@ -59,6 +59,8 @@ export function initOrigamiStudio() {
     freePleatOffset: 0.25,
     freeMirror: false,
     lineScaleMode: 'tenth', // 'tenth' (10%) | 'third' (1/3·1/6) | 'eighth' (1/4·1/8)
+    dismissedPostFoldStepIdx: -1,
+    activeCamPreset: '3d',
     restoredStepCount: 0,
     restoredToastShown: false,
 
@@ -465,6 +467,9 @@ export function initOrigamiStudio() {
         ? computeSnapPoints(state.compiledPlanar.finalState, { dense: true, scaleMode: state.lineScaleMode })
         : [];
     }
+    if (state.dismissedPostFoldStepIdx >= state.freeSteps.length) {
+      state.dismissedPostFoldStepIdx = -1;
+    }
   }
 
   function evaluateAtPos(pos) {
@@ -525,6 +530,7 @@ export function initOrigamiStudio() {
   function selectLibraryModel(id, autoPlay = true) {
     state.mode = 'library';
     state.selectedId = id;
+    state.activeCamPreset = '3d';
     state.userZoomScale = 1.0;
     clearInteractiveDraft();
     rebuildCompiledTimeline();
@@ -550,6 +556,7 @@ export function initOrigamiStudio() {
     if (newMode === 'free') {
       state.playing = false;
       state.playPos = state.freeSteps.length;
+      state.activeCamPreset = 'front';
       const bounds = getCurrentPaperBounds();
       state.targetCamera = {
         yaw: 0.0,
@@ -562,6 +569,7 @@ export function initOrigamiStudio() {
         showToast(t('toastRestored', state.restoredStepCount), 2600);
       }
     } else {
+      state.activeCamPreset = '3d';
       const m = getActiveModel();
       const bounds = getCurrentPaperBounds();
       if (m.defaultCamera) state.targetCamera = { ...m.defaultCamera, target: bounds.center };
@@ -2893,7 +2901,11 @@ export function initOrigamiStudio() {
       if (dragMoved) {
         state.camera.yaw -= dx * 0.0085;
         state.camera.pitch = Math.max(-1.42, Math.min(1.42, state.camera.pitch + dy * 0.0085));
-        state.autoOrbit = false;
+        if (state.autoOrbit || state.activeCamPreset) {
+          state.autoOrbit = false;
+          state.activeCamPreset = '';
+          syncCamButtons();
+        }
       }
       dragLastX = x;
       dragLastY = y;
@@ -3521,13 +3533,13 @@ export function initOrigamiStudio() {
 
     const isLine = state.freeInteractMode === 'line';
     const lineReady = isLine && !!(state.pickP1 && state.pickP2);
-    const lastEdit = (!state.pickP1 && !state.pleatFirstLine) ? getLastEditableFoldStep() : null;
+    const rawLastEdit = (!state.pickP1 && !state.pleatFirstLine) ? getLastEditableFoldStep() : null;
+    const lastEdit = (rawLastEdit && rawLastEdit.index !== state.dismissedPostFoldStepIdx) ? rawLastEdit : null;
     if (!isLine && !lastEdit) {
       bar.style.display = 'none';
       return;
     }
 
-    bar.style.display = 'flex';
     const isPlainTool = state.freeTool === 'valley' || state.freeTool === 'mountain';
     const activeToolNameMap = {
       precrease: t('toolPrecreaseName'),
@@ -3538,8 +3550,11 @@ export function initOrigamiStudio() {
       rabbitEar: t('ctxSkillRabbit'),
     };
     const armedSkillLbl = !isPlainTool ? (activeToolNameMap[state.freeTool] || '') : '';
+    const isMtn = state.freeFoldDir === 'mountain';
 
+    // 1. Line drawn on paper: surface 1-tap Direction (Front/Back) + Angle + Technique right below the sheet!
     if (lineReady) {
+      bar.style.display = 'flex';
       const sides = getCurrentLineSides();
       const hasMulti = (sides?.pos?.layerCount || 0) >= 2 || (sides?.neg?.layerCount || 0) >= 2;
       const showStackSkills = hasMulti || ['insideReverse', 'outsideReverse', 'sink'].includes(state.freeTool);
@@ -3547,13 +3562,13 @@ export function initOrigamiStudio() {
       if (sig !== lastCtxBarSig) {
         lastCtxBarSig = sig;
         bar.innerHTML = `
-          <span class="ctx-lbl">${t('ctxAngle')}</span>
+          <button class="ctx-chip ctx-dir" data-ctx-dir="1"></button>
+          <span class="ctx-sep"></span>
           <button class="ctx-chip" data-ctx-angle="45">45°</button>
           <button class="ctx-chip" data-ctx-angle="90">90°</button>
           <button class="ctx-chip" data-ctx-angle="135">135°</button>
           <button class="ctx-chip" data-ctx-angle="180">180°</button>
           <span class="ctx-sep"></span>
-          <span class="ctx-lbl">${t('ctxSkill')}</span>
           <button class="ctx-chip" data-ctx-skill="fold">${t('ctxSkillFold')}</button>
           ${showStackSkills ? `
             <button class="ctx-chip" data-ctx-skill="insideReverse">${t('ctxSkillInRev')}</button>
@@ -3562,8 +3577,14 @@ export function initOrigamiStudio() {
           ` : ''}
           <button class="ctx-chip" data-ctx-skill="rabbitEar">${t('ctxSkillRabbit')}</button>
           <button class="ctx-chip" data-ctx-skill="pleat">${t('ctxSkillPleat')}</button>
-          <button class="ctx-chip" data-ctx-clear="1" aria-label="Cancel">✕</button>
+          <button class="ctx-chip ctx-cancel" data-ctx-clear="1" aria-label="Cancel">✕</button>
         `;
+      }
+      const dirChip = bar.querySelector('[data-ctx-dir]');
+      if (dirChip) {
+        dirChip.textContent = isMtn ? t('mobMountain') : t('mobValley');
+        dirChip.classList.toggle('ctx-dir-back', isMtn);
+        dirChip.classList.toggle('ctx-dir-front', !isMtn);
       }
       bar.querySelectorAll('[data-ctx-angle]').forEach(b => {
         b.classList.toggle('active', Number(b.dataset.ctxAngle) === state.freeAngle);
@@ -3575,8 +3596,11 @@ export function initOrigamiStudio() {
       return;
     }
 
+    // 2. Just completed a fold: slim 1-row angle adjustment pill (dismissible, zero duplicate scale controls)
     if (lastEdit) {
-      const sig = `post:${state.lang}:${lastEdit.index}:${isLine ? 1 : 0}:${armedSkillLbl}`;
+      bar.style.display = 'flex';
+      const isPresetDeg = [45, 90, 135, 180].includes(lastEdit.deg);
+      const sig = `post:${state.lang}:${lastEdit.index}:${isPresetDeg ? 'p' : lastEdit.deg}:${armedSkillLbl}`;
       if (sig !== lastCtxBarSig) {
         lastCtxBarSig = sig;
         bar.innerHTML = `
@@ -3585,47 +3609,44 @@ export function initOrigamiStudio() {
           <button class="ctx-chip" data-ctx-last-angle="90">90°</button>
           <button class="ctx-chip" data-ctx-last-angle="135">135°</button>
           <button class="ctx-chip" data-ctx-last-angle="180">180°</button>
-          <input type="range" class="ctx-slider" data-ctx-last-slider="1" min="15" max="180" step="5" value="${lastEdit.deg}" aria-label="${t('ctxLastAngle')}" />
-          <span class="ctx-lbl" data-ctx-last-readout="1">${lastEdit.deg}°</span>
-          ${isLine ? `
-            <span class="ctx-sep"></span>
-            <span class="ctx-lbl">${t('ctxScale')}</span>
-            <button class="ctx-chip" data-ctx-scale="tenth">${t('scaleTenth')}</button>
-            <button class="ctx-chip" data-ctx-scale="third">1/3</button>
-            <button class="ctx-chip" data-ctx-scale="eighth">1/8</button>
-          ` : ''}
-          ${armedSkillLbl ? `<button class="ctx-chip active-skill" data-ctx-reset-tool="1">${armedSkillLbl} ✕</button>` : ''}
+          ${!isPresetDeg ? `<span class="ctx-chip active">${lastEdit.deg}°</span>` : ''}
+          ${armedSkillLbl ? `<span class="ctx-sep"></span><button class="ctx-chip active-skill" data-ctx-reset-tool="1">${armedSkillLbl} ✕</button>` : ''}
+          <button class="ctx-chip ctx-cancel" data-ctx-dismiss-post="1" aria-label="Dismiss">✕</button>
         `;
-        const slider = bar.querySelector('[data-ctx-last-slider]');
-        if (slider) {
-          slider.addEventListener('input', (ev) => setLastStepAngle(Number(ev.target.value), { commit: false }));
-          slider.addEventListener('change', (ev) => setLastStepAngle(Number(ev.target.value), { commit: true }));
-        }
       }
       bar.querySelectorAll('[data-ctx-last-angle]').forEach(b => {
         b.classList.toggle('active', Number(b.dataset.ctxLastAngle) === lastEdit.deg);
       });
-      const slider = bar.querySelector('[data-ctx-last-slider]');
-      if (slider && Number(slider.value) !== lastEdit.deg) slider.value = String(lastEdit.deg);
-      const readout = bar.querySelector('[data-ctx-last-readout]');
-      if (readout) readout.textContent = `${lastEdit.deg}°`;
-      bar.querySelectorAll('[data-ctx-scale]').forEach(b => {
-        b.classList.toggle('active', b.dataset.ctxScale === state.lineScaleMode);
-      });
       return;
     }
 
+    // 3. Idle on Desktop: sidebar already displays Snap & Angle right next to canvas -> zero duplication!
     const mob = isMobileViewport();
-    const sig = `idle:${state.lang}:${mob ? 'm' : 'd'}:${armedSkillLbl}`;
+    if (!mob) {
+      if (!armedSkillLbl) {
+        bar.style.display = 'none';
+        return;
+      }
+      bar.style.display = 'flex';
+      const sig = `desk-armed:${state.lang}:${armedSkillLbl}`;
+      if (sig !== lastCtxBarSig) {
+        lastCtxBarSig = sig;
+        bar.innerHTML = `<button class="ctx-chip active-skill" data-ctx-reset-tool="1">${armedSkillLbl} ✕</button>`;
+      }
+      return;
+    }
+
+    // 4. Idle on Mobile (drawer closed): compact 1-row Snap + Angle strip that fits without scrolling
+    bar.style.display = 'flex';
+    const sig = `mob-idle:${state.lang}:${armedSkillLbl}`;
     if (sig !== lastCtxBarSig) {
       lastCtxBarSig = sig;
       bar.innerHTML = `
         <span class="ctx-lbl">${t('ctxScale')}</span>
-        <button class="ctx-chip" data-ctx-scale="tenth">${t('scaleTenth')}</button>
-        <button class="ctx-chip" data-ctx-scale="third">${mob ? '1/3' : t('scaleThird')}</button>
-        <button class="ctx-chip" data-ctx-scale="eighth">${mob ? '1/8' : t('scaleEighth')}</button>
+        <button class="ctx-chip" data-ctx-scale="tenth">10%</button>
+        <button class="ctx-chip" data-ctx-scale="third">1/3</button>
+        <button class="ctx-chip" data-ctx-scale="eighth">1/8</button>
         <span class="ctx-sep"></span>
-        <span class="ctx-lbl">${t('ctxAngle')}</span>
         <button class="ctx-chip" data-ctx-angle="45">45°</button>
         <button class="ctx-chip" data-ctx-angle="90">90°</button>
         <button class="ctx-chip" data-ctx-angle="135">135°</button>
@@ -3710,6 +3731,22 @@ export function initOrigamiStudio() {
     updateFreeContextBar();
   }
 
+  function syncCpOverlayVisibility() {
+    const el = $('cp-overlay');
+    if (!el) return;
+    const hideBlankFree = state.mode === 'free' && state.freeSteps.length === 0;
+    el.style.display = (state.showCP && !hideBlankFree) ? 'block' : 'none';
+  }
+
+  function syncCamButtons() {
+    const map = { '3d': 'cam-3d', front: 'cam-front', back: 'cam-back', side: 'cam-side', top: 'cam-top' };
+    for (const [k, id] of Object.entries(map)) {
+      const btn = $(id);
+      if (btn) btn.classList.toggle('active', !state.autoOrbit && state.activeCamPreset === k);
+    }
+    if ($('cam-spin')) $('cam-spin').classList.toggle('active', state.autoOrbit);
+  }
+
   function syncPlaybackControls() {
     const model = getLocalizedActiveModel();
     const total = model.displaySteps.length;
@@ -3717,6 +3754,15 @@ export function initOrigamiStudio() {
     slider.max = String(Math.max(1, total));
     slider.value = String(Math.min(total, state.playPos));
     slider.disabled = total === 0;
+
+    // Hide timeline dock completely in Free Fold until at least 1 step exists
+    const dock = $('timeline-dock');
+    if (dock) {
+      const hideDock = state.mode === 'free' && total === 0;
+      dock.style.display = hideDock ? 'none' : 'flex';
+      dock.classList.toggle('free-mode', state.mode === 'free');
+      dock.classList.toggle('is-playing', state.playing);
+    }
 
     $('btn-play').innerHTML = state.playing
       ? `<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/></svg> ${t('btnPause')}`
@@ -3734,6 +3780,9 @@ export function initOrigamiStudio() {
     $('hud-step-desc').textContent = stepObj?.displayDesc || (state.mode === 'free'
       ? t('emptyStepDesc')
       : model.displaySummary);
+    if ($('hud-step-row')) {
+      $('hud-step-row').style.display = (state.mode === 'free' && total === 0) ? 'none' : 'flex';
+    }
 
     const pills = $('step-pills').children;
     for (let i = 0; i < pills.length; i++) {
@@ -3839,6 +3888,7 @@ export function initOrigamiStudio() {
       $('free-title-input').value = state.freeTitle;
       $('btn-unfold-last').disabled = !canUnfold;
       $('btn-unfold-all').disabled = !canUnfold;
+      if ($('unfold-row')) $('unfold-row').style.display = canUnfold ? 'grid' : 'none';
       $('pleat-offset-row').style.display = state.freeTool === 'pleat' ? 'flex' : 'none';
       if ($('scale-mode-row')) {
         $('scale-mode-row').style.display = state.freeInteractMode === 'line' ? 'flex' : 'none';
@@ -3863,9 +3913,22 @@ export function initOrigamiStudio() {
       });
       if ($('free-angle-slider')) $('free-angle-slider').value = String(state.freeAngle);
       if ($('free-angle-val')) $('free-angle-val').textContent = `${state.freeAngle}°`;
-      // Collapsed sections say what they hold, so nothing has to be opened just to check it
+
+      // Summary badge on Advanced & Fine Angle accordion shows active specialist state at a glance
       if ($('options-summary')) {
-        $('options-summary').textContent = `${state.freeAngle}°${state.freeMirror ? ' · ' + t('mirrorShort') : ''}`;
+        const advToolNames = {
+          insideReverse: t('toolInRevName'),
+          outsideReverse: t('toolOutRevName'),
+          sink: t('toolSinkName'),
+          rabbitEar: t('toolRabbitName'),
+        };
+        const parts = [];
+        if (advToolNames[state.freeTool]) parts.push(advToolNames[state.freeTool]);
+        if (![45, 90, 135, 180].includes(state.freeAngle)) parts.push(`${state.freeAngle}°`);
+        if (state.freeLayerScope === 'top') parts.push(t('layerTop'));
+        else if (state.freeLayerScope === 'bottom') parts.push(t('layerBottom'));
+        $('options-summary').textContent = parts.length ? parts.join(' · ') : t('optDefault');
+        $('options-summary').classList.toggle('has-active', parts.length > 0);
       }
       if ($('paper-summary')) {
         const ps = state.freePaper || {};
@@ -3893,7 +3956,8 @@ export function initOrigamiStudio() {
       if ($('layer-bottom')) $('layer-bottom').classList.toggle('active', state.freeLayerScope === 'bottom');
     }
 
-    $('cp-overlay').style.display = state.showCP ? 'block' : 'none';
+    syncCpOverlayVisibility();
+    syncCamButtons();
     // Free Fold: the step card stays a slim title line (the guide pill explains what to do)
     document.querySelector('.work-card')?.classList.toggle('compact', state.mode === 'free');
     renderCatalogList();
@@ -4329,8 +4393,8 @@ export function initOrigamiStudio() {
   $('mob-redo').addEventListener('click', redoFreeStep);
   $('mob-unfold').addEventListener('click', unfoldLastFreeStep);
   $('mob-interact-toggle').addEventListener('click', () => {
-    const order = ['line', 'drag', 'cut', 'orbit'];
-    state.freeInteractMode = order[(order.indexOf(state.freeInteractMode) + 1) % order.length];
+    // Safe 1-tap toggle between primary folding modes (Line <-> Drag); returns straight to Line from Cut/Orbit
+    state.freeInteractMode = state.freeInteractMode === 'line' ? 'drag' : 'line';
     clearInteractiveDraft();
     syncUI();
   });
@@ -4343,7 +4407,18 @@ export function initOrigamiStudio() {
   $('color-back').addEventListener('input', (e) => { state.backColor = e.target.value; renderPaperSwatches(); saveFreeDraft(); });
   if ($('btn-swap-colors')) $('btn-swap-colors').addEventListener('click', swapPaperColors);
   $('toggle-guides').addEventListener('click', (e) => { state.showGuides = !state.showGuides; e.currentTarget.classList.toggle('active', state.showGuides); });
-  $('toggle-cp').addEventListener('click', (e) => { state.showCP = !state.showCP; e.currentTarget.classList.toggle('active', state.showCP); $('cp-overlay').style.display = state.showCP ? 'block' : 'none'; });
+  $('toggle-cp').addEventListener('click', (e) => {
+    state.showCP = !state.showCP;
+    e.currentTarget.classList.toggle('active', state.showCP);
+    syncCpOverlayVisibility();
+  });
+  if ($('btn-cp-close')) {
+    $('btn-cp-close').addEventListener('click', () => {
+      state.showCP = false;
+      $('toggle-cp')?.classList.remove('active');
+      syncCpOverlayVisibility();
+    });
+  }
   $('toggle-wire').addEventListener('click', (e) => { state.showWireframe = !state.showWireframe; e.currentTarget.classList.toggle('active', state.showWireframe); });
   const SOUND_KEY = 'origami3d_sound_v1';
   try { state.soundOn = localStorage.getItem(SOUND_KEY) !== 'off'; } catch { state.soundOn = true; }
@@ -4358,29 +4433,31 @@ export function initOrigamiStudio() {
   }
 
   // Camera presets (always re-center & auto-frame the current paper!)
-  function applyCameraPreset(yaw, pitch, fallbackDist) {
+  function applyCameraPreset(yaw, pitch, fallbackDist, presetKey = '') {
     state.autoOrbit = false;
+    state.activeCamPreset = presetKey;
     state.userZoomScale = 1.0;
     const bounds = getCurrentPaperBounds();
     const dist = state.mode === 'free' ? idealDistanceForRadius(bounds.radius) : fallbackDist;
     state.targetCamera = { yaw, pitch, distance: dist, target: bounds.center };
+    syncCamButtons();
   }
   function resetCameraView(notify = false) {
     if (state.mode === 'free') {
-      applyCameraPreset(0.0, 0.14, 4.4);
+      applyCameraPreset(0.0, 0.14, 4.4, 'front');
     } else {
       const m = getActiveModel();
       const c = m.defaultCamera || { yaw: 0.52, pitch: 0.38, distance: 4.7 };
-      applyCameraPreset(c.yaw, c.pitch, c.distance);
+      applyCameraPreset(c.yaw, c.pitch, c.distance, '3d');
     }
     if (notify) showToast(t('toastCamReset'), 1400);
   }
-  $('cam-3d').addEventListener('click', () => applyCameraPreset(0.52, 0.38, 4.7));
-  $('cam-front').addEventListener('click', () => applyCameraPreset(0.0, 0.02, 4.4));
-  if ($('cam-back')) $('cam-back').addEventListener('click', () => applyCameraPreset(Math.PI, 0.04, 4.4));
-  $('cam-side').addEventListener('click', () => applyCameraPreset(1.48, 0.22, 4.7));
-  $('cam-top').addEventListener('click', () => applyCameraPreset(0.0, 1.32, 4.8));
-  $('cam-spin').addEventListener('click', (e) => { state.autoOrbit = !state.autoOrbit; e.currentTarget.classList.toggle('active', state.autoOrbit); });
+  $('cam-3d').addEventListener('click', () => applyCameraPreset(0.52, 0.38, 4.7, '3d'));
+  $('cam-front').addEventListener('click', () => applyCameraPreset(0.0, 0.02, 4.4, 'front'));
+  if ($('cam-back')) $('cam-back').addEventListener('click', () => applyCameraPreset(Math.PI, 0.04, 4.4, 'back'));
+  $('cam-side').addEventListener('click', () => applyCameraPreset(1.48, 0.22, 4.7, 'side'));
+  $('cam-top').addEventListener('click', () => applyCameraPreset(0.0, 1.32, 4.8, 'top'));
+  $('cam-spin').addEventListener('click', () => { state.autoOrbit = !state.autoOrbit; syncCamButtons(); });
 
   // Playback controls
   $('btn-play').addEventListener('click', togglePlay);
@@ -4428,7 +4505,9 @@ export function initOrigamiStudio() {
     $('free-context-bar').addEventListener('click', (e) => {
       const chip = e.target.closest('button');
       if (!chip) return;
-      if (chip.dataset.ctxAngle) {
+      if (chip.dataset.ctxDir) {
+        setFoldDir(state.freeFoldDir === 'mountain' ? 'valley' : 'mountain');
+      } else if (chip.dataset.ctxAngle) {
         setFreeAngle(Number(chip.dataset.ctxAngle));
       } else if (chip.dataset.ctxLastAngle) {
         setLastStepAngle(Number(chip.dataset.ctxLastAngle), { commit: true });
@@ -4442,6 +4521,10 @@ export function initOrigamiStudio() {
         updateFreeBanner();
       } else if (chip.dataset.ctxResetTool) {
         setFoldTool(state.freeFoldDir);
+      } else if (chip.dataset.ctxDismissPost) {
+        const le = getLastEditableFoldStep();
+        if (le) state.dismissedPostFoldStepIdx = le.index;
+        updateFreeContextBar();
       }
     });
   }

@@ -142,7 +142,7 @@
               </button>
               <button class="interact-btn" data-interact="cut" data-i18n-title="interactCutTitle" title="Cut the paper along a straight line">
                 <svg class="seg-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="6" r="2.8"/><circle cx="6" cy="18" r="2.8"/><path d="M20 4 8.2 15.8M14.6 14.6 20 20M8.2 8.2 12 12"/></svg>
-                <span data-i18n="interactCut">Scissors</span>
+                <span data-i18n="interactCut">Cut</span>
               </button>
               <button class="interact-btn" data-interact="orbit" data-i18n-title="interactOrbitTitle" title="Rotate the view only">
                 <svg class="seg-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 12a8.5 8.5 0 1 1-2.8-6.3"/><path d="M20.5 3.5v5h-5"/></svg>
@@ -151,23 +151,17 @@
             </div>
           </section>
 
-          <!-- 2. Fold: what the next fold does -->
-          <section class="panel-group">
+          <!-- 2. Essential Fold Controls (Direction · Mode · Angle · Snap · Mirror) -->
+          <section class="panel-group fold-card">
             <div class="section-label"><span data-i18n="secFold">Fold</span></div>
             <div class="fold-side-seg">
-              <button id="fold-dir-front" class="fold-side-btn front active" data-fold-dir="valley" data-i18n="foldSideFront" data-i18n-title="foldSideFrontTitle" title="Valley fold: the flap comes toward you">▲ Front</button>
-              <button id="fold-dir-back" class="fold-side-btn back" data-fold-dir="mountain" data-i18n="foldSideBack" data-i18n-title="foldSideBackTitle" title="Mountain fold: the flap goes behind">▼ Back</button>
+              <button id="fold-dir-front" class="fold-side-btn front active" data-fold-dir="valley" data-i18n="foldSideFront" data-i18n-title="foldSideFrontTitle" title="Valley fold: flap folds toward you">▲ Front</button>
+              <button id="fold-dir-back" class="fold-side-btn back" data-fold-dir="mountain" data-i18n="foldSideBack" data-i18n-title="foldSideBackTitle" title="Mountain fold: flap folds behind">▼ Back</button>
             </div>
             <div class="seg-mini seg-tri tech-seg">
               <button data-tool="fold" data-i18n="toolFoldName" data-i18n-title="toolFoldTitle" title="Fold and keep it folded">Fold</button>
-              <button data-tool="precrease" data-i18n="toolPrecreaseName" data-i18n-title="toolPrecreaseTitle" title="Fold and unfold, leaving a crease">Pre-crease</button>
+              <button data-tool="precrease" data-i18n="toolPrecreaseName" data-i18n-title="toolPrecreaseTitle" title="Fold and unfold, leaving a crease">Crease</button>
               <button data-tool="pleat" data-i18n="toolPleatName" data-i18n-title="toolPleatTitle" title="Draw 1 line + tap (parallel) or draw 2 lines (custom pleat / crimp)">Pleat</button>
-            </div>
-            <div class="adv-skill-grid" role="group" aria-label="Advanced Origami Skills">
-              <button class="adv-skill-btn" data-tool="insideReverse" data-i18n="toolInRevName" data-i18n-title="toolInRevTitle" title="Inside Reverse Fold: tuck a folded corner inward between layers">In-Reverse</button>
-              <button class="adv-skill-btn" data-tool="outsideReverse" data-i18n="toolOutRevName" data-i18n-title="toolOutRevTitle" title="Outside Reverse Fold: wrap a folded corner around the outside">Out-Reverse</button>
-              <button class="adv-skill-btn" data-tool="sink" data-i18n="toolSinkName" data-i18n-title="toolSinkTitle" title="Sink Fold: push a multi-layer tip inward">Sink</button>
-              <button class="adv-skill-btn" data-tool="rabbitEar" data-i18n="toolRabbitName" data-i18n-title="toolRabbitTitle" title="Rabbit-Ear Fold: bisect all 3 angles of a corner triangle to stand up a flap">Rabbit Ear</button>
             </div>
             <div id="pleat-offset-row" class="control-row inline-row" style="display:none;">
               <span class="inline-lbl" data-i18n="ctrlPleatWidth">Pleat Width</span>
@@ -184,69 +178,66 @@
               </div>
             </div>
             <div id="scale-mode-row" class="control-row inline-row">
-              <span class="inline-lbl" data-i18n="secScale">Scale</span>
+              <span class="inline-lbl" data-i18n="secScale">Snap</span>
               <div class="seg-mini seg-tri scale-seg">
                 <button data-scale="tenth" class="active" data-i18n="scaleTenth" data-i18n-title="scaleTenthTitle" title="Snap every 10% along edges">10%</button>
-                <button data-scale="third" data-i18n="scaleThird" data-i18n-title="scaleThirdTitle" title="Snap to 1/3 and 1/6 trisection points">1/3 · 1/6</button>
-                <button data-scale="eighth" data-i18n="scaleEighth" data-i18n-title="scaleEighthTitle" title="Snap to 1/4 and 1/8 divisions">1/4 · 1/8</button>
+                <button data-scale="third" data-i18n="scaleThird" data-i18n-title="scaleThirdTitle" title="Snap to 1/3 and 1/6 trisection points">1/3</button>
+                <button data-scale="eighth" data-i18n="scaleEighth" data-i18n-title="scaleEighthTitle" title="Snap to 1/4 and 1/8 divisions">1/8</button>
               </div>
             </div>
-            <div class="control-row inline-row">
-              <span class="inline-lbl" data-i18n="secLayers">Layers</span>
-              <div class="seg-mini seg-tri layer-seg">
-                <button id="layer-all" class="active" data-i18n="layerAll">All</button>
-                <button id="layer-top" data-i18n="layerTop">Front</button>
-                <button id="layer-bottom" data-i18n="layerBottom">Back</button>
-              </div>
-            </div>
-            <div class="unfold-row">
+            <button id="btn-mirror-toggle" class="switch-row switch-compact" aria-pressed="false">
+              <span class="switch-label-inline">
+                <svg class="inline-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v18" stroke-dasharray="2.5 2.5"/><path d="M8 8 3 12l5 4z"/><path d="m16 8 5 4-5 4z"/></svg>
+                <span class="switch-title" data-i18n="mirrorToggleLabel">Mirror Fold</span>
+              </span>
+              <span class="switch-track" aria-hidden="true"><span class="switch-knob"></span></span>
+              <span id="mirror-state-pill" class="visually-hidden">OFF</span>
+            </button>
+            <div id="unfold-row" class="unfold-row" style="display:none;">
               <button id="btn-unfold-last" class="unfold-btn" data-i18n="btnUnfoldLast" disabled>Unfold Last</button>
               <button id="btn-unfold-all" class="unfold-btn" data-i18n="btnUnfoldAll" disabled>Unfold All</button>
             </div>
           </section>
 
-          <!-- 3. Less-used settings, folded away -->
+          <!-- 3. Specialist 3D techniques & fine settings, neatly folded away -->
           <details class="panel-fold" id="fold-options">
-            <summary><span data-i18n="secOptions">More Options</span><span id="options-summary" class="fold-summary">180°</span></summary>
+            <summary><span data-i18n="secOptions">Advanced &amp; Fine Angle</span><span id="options-summary" class="fold-summary">Standard</span></summary>
             <div class="panel-fold-body">
-              <div class="control-row">
-                <span class="inline-lbl" data-i18n="ctrlAngle">Fold Angle</span>
+              <div class="sub-label" data-i18n="secAdvSkills">3D Techniques</div>
+              <div class="adv-skill-grid" role="group" aria-label="Advanced Origami Skills">
+                <button class="adv-skill-btn" data-tool="insideReverse" data-i18n="toolInRevName" data-i18n-title="toolInRevTitle" title="Inside Reverse Fold: tuck a folded corner inward between layers">In-Reverse</button>
+                <button class="adv-skill-btn" data-tool="outsideReverse" data-i18n="toolOutRevName" data-i18n-title="toolOutRevTitle" title="Outside Reverse Fold: wrap a folded corner around the outside">Out-Reverse</button>
+                <button class="adv-skill-btn" data-tool="sink" data-i18n="toolSinkName" data-i18n-title="toolSinkTitle" title="Sink Fold: push a multi-layer tip inward">Sink</button>
+                <button class="adv-skill-btn" data-tool="rabbitEar" data-i18n="toolRabbitName" data-i18n-title="toolRabbitTitle" title="Rabbit-Ear Fold: bisect all 3 angles of a corner triangle to stand up a flap">Rabbit Ear</button>
+              </div>
+              <div class="control-row inline-row">
+                <span class="inline-lbl" data-i18n="ctrlAngle">Fine Angle</span>
+                <input id="free-angle-slider" type="range" min="15" max="180" step="5" value="180" />
                 <span id="free-angle-val" class="inline-val">180°</span>
               </div>
-              <input id="free-angle-slider" type="range" min="15" max="180" step="5" value="180" />
-              <div class="angle-chips">
-                <button class="angle-chip" data-angle="30">30°</button>
-                <button class="angle-chip" data-angle="45">45°</button>
-                <button class="angle-chip" data-angle="60">60°</button>
-                <button class="angle-chip" data-angle="90">90°</button>
-                <button class="angle-chip" data-angle="135">135°</button>
-                <button class="angle-chip" data-angle="180" data-i18n="angleFull">180°</button>
+              <div class="control-row inline-row">
+                <span class="inline-lbl" data-i18n="secLayers">Drag Layers</span>
+                <div class="seg-mini seg-tri layer-seg">
+                  <button id="layer-all" class="active" data-i18n="layerAll">All</button>
+                  <button id="layer-top" data-i18n="layerTop">Front</button>
+                  <button id="layer-bottom" data-i18n="layerBottom">Back</button>
+                </div>
               </div>
-              <button id="btn-mirror-toggle" class="switch-row" aria-pressed="false">
-                <span class="switch-text">
-                  <span class="switch-title" data-i18n="mirrorToggleLabel">Mirror Fold (Left ↔ Right)</span>
-                  <span class="switch-sub" data-i18n="mirrorToggleSub">Fold both sides symmetrically at once</span>
-                </span>
-                <span class="switch-track" aria-hidden="true"><span class="switch-knob"></span></span>
-                <span id="mirror-state-pill" class="visually-hidden">OFF</span>
-              </button>
             </div>
           </details>
 
           <details class="panel-fold" id="fold-quick">
-            <summary><span data-i18n="secMacros">Quick Folds</span></summary>
+            <summary><span data-i18n="secMacros">Quick Base Folds</span></summary>
             <div class="panel-fold-body">
               <div class="macro-grid">
-                <button class="macro-btn" data-macro="diag" data-i18n="macroDiag">Diagonal Fold</button>
+                <button class="macro-btn" data-macro="diag" data-i18n="macroDiag">Diagonal</button>
                 <button class="macro-btn" data-macro="halfV" data-i18n="macroHalfV">Half Vertical</button>
                 <button class="macro-btn" data-macro="halfH" data-i18n="macroHalfH">Half Horizontal</button>
-                <button class="macro-btn" data-macro="kite" data-i18n="macroKite">Kite Fold</button>
-                <button class="macro-btn" data-macro="blintz" data-i18n="macroBlintz">Blintz Fold</button>
+                <button class="macro-btn" data-macro="grid" data-i18n="macroGrid">Cross Crease</button>
+                <button class="macro-btn" data-macro="kite" data-i18n="macroKite">Kite Base</button>
+                <button class="macro-btn" data-macro="blintz" data-i18n="macroBlintz">Blintz Base</button>
                 <button class="macro-btn" data-macro="pleat" data-i18n="macroPleat">Pleat Fold</button>
                 <button class="macro-btn" data-macro="accordion" data-i18n="macroAccordion">Accordion ×2</button>
-                <button class="macro-btn" data-macro="grid" data-i18n="macroGrid">Cross Crease</button>
-                <button class="macro-btn" data-macro="flip" data-i18n="macroFlip">Flip Paper</button>
-                <button class="macro-btn" data-macro="rot45" data-i18n="macroRot45">Rotate 45°</button>
               </div>
             </div>
           </details>
@@ -319,12 +310,12 @@
 
           <!-- Floating Top HUD -->
           <div class="viewport-hud-top">
-            <div class="work-card">
+            <div id="work-card" class="work-card">
               <div class="work-card-head">
                 <span id="work-title-badge">Traditional Paper Crane</span>
                 <span id="work-subtitle">종이학 (학접기)</span>
               </div>
-              <div class="hud-step-row">
+              <div id="hud-step-row" class="hud-step-row">
                 <span id="hud-step-counter">STEP 1 / 10</span>
                 <span id="hud-step-title">Diagonal Pre-creases</span>
               </div>
@@ -335,8 +326,8 @@
               <button id="cam-3d" class="cam-btn" data-i18n="cam3d">3D</button>
               <button id="cam-front" class="cam-btn" data-i18n="camFront">Front</button>
               <button id="cam-back" class="cam-btn cam-desktop-only" data-i18n="camBack">Back</button>
-              <button id="cam-side" class="cam-btn cam-desktop-only" data-i18n="camSide">Side</button>
-              <button id="cam-top" class="cam-btn cam-desktop-only" data-i18n="camTop">Top</button>
+              <button id="cam-side" class="cam-btn cam-wide-only" data-i18n="camSide">Side</button>
+              <button id="cam-top" class="cam-btn cam-wide-only" data-i18n="camTop">Top</button>
               <button id="cam-spin" class="cam-btn" data-i18n="camSpin">Spin</button>
             </div>
           </div>
@@ -344,46 +335,53 @@
           <!-- Free Fold Floating Quick-Action Rail -->
           <div id="free-quick-rail" class="quick-rail" style="display:none;" role="toolbar" aria-label="Quick Fold Actions">
             <button id="qbtn-undo" class="quick-btn quick-desktop-only" data-i18n-title="quickUndoTitle" title="Undo (Ctrl+Z)" disabled>
-              <span class="q-ico">↩</span><span class="q-lbl" data-i18n="quickUndo">Undo</span>
+              <svg class="q-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg>
+              <span class="q-lbl" data-i18n="quickUndo">Undo</span>
             </button>
             <button id="qbtn-redo" class="quick-btn quick-desktop-only" data-i18n-title="quickRedoTitle" title="Redo (Ctrl+Y)" disabled>
-              <span class="q-ico">↪</span><span class="q-lbl" data-i18n="quickRedo">Redo</span>
+              <svg class="q-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="m15 14 5-5-5-5"/><path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13"/></svg>
+              <span class="q-lbl" data-i18n="quickRedo">Redo</span>
             </button>
             <span class="quick-sep quick-desktop-only" aria-hidden="true"></span>
             <button id="qbtn-dir" class="quick-btn quick-hidden" data-i18n-title="quickDirTitle" title="Fold Toward Front (Valley) / Back (Mountain) (V / M)">
               <span class="q-ico">▲</span><span class="q-lbl" id="qbtn-dir-lbl" data-i18n="quickValley">Front</span>
             </button>
-            <button id="qbtn-layer" class="quick-btn quick-mobile-only" data-i18n-title="quickLayerTitle" title="Toggle All Layers / Single Top Flap (T)">
+            <button id="qbtn-layer" class="quick-btn quick-hidden" data-i18n-title="quickLayerTitle" title="Toggle All Layers / Single Top Flap (T)">
               <span class="q-ico">▤</span><span class="q-lbl" id="qbtn-layer-lbl" data-i18n="quickLayerAll">All</span>
             </button>
             <button id="qbtn-mirror" class="quick-btn quick-mobile-only" data-i18n-title="quickMirrorTitle" title="Toggle Left-Right Mirror Fold (X)">
-              <span class="q-ico">⇆</span><span class="q-lbl" data-i18n="quickMirror">Mirror</span>
+              <svg class="q-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v18" stroke-dasharray="2.5 2.5"/><path d="M8 8 3 12l5 4z"/><path d="m16 8 5 4-5 4z"/></svg>
+              <span class="q-lbl" data-i18n="quickMirror">Mirror</span>
             </button>
             <button id="qbtn-flip" class="quick-btn" data-i18n-title="quickFlipTitle" title="Flip Paper Over (F)">
-              <span class="q-ico">⇅</span><span class="q-lbl" data-i18n="quickFlip">Flip</span>
+              <svg class="q-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="m7 15 5 5 5-5"/><path d="m7 9 5-5 5 5"/></svg>
+              <span class="q-lbl" data-i18n="quickFlip">Flip</span>
             </button>
             <button id="qbtn-rot" class="quick-btn" data-i18n-title="quickRotTitle" title="Rotate Paper 45° (G)">
-              <span class="q-ico">↻</span><span class="q-lbl" data-i18n="quickRot">45°</span>
+              <svg class="q-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.6-6.4"/><path d="M21 3v6h-6"/></svg>
+              <span class="q-lbl" data-i18n="quickRot">45°</span>
             </button>
-            <button id="qbtn-unfold" class="quick-btn quick-desktop-only" data-i18n-title="quickUnfoldTitle" title="Unfold Last Fold (U)" disabled>
-              <span class="q-ico">📖</span><span class="q-lbl" data-i18n="quickUnfold">Unfold</span>
+            <button id="qbtn-unfold" class="quick-btn quick-desktop-only" data-i18n-title="quickUnfoldTitle" title="Unfold Last Fold (U / Right-Click)" disabled>
+              <svg class="q-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 6v13"/><path d="M12 6 4 9v11l8-3 8 3V9z"/></svg>
+              <span class="q-lbl" data-i18n="quickUnfold">Unfold</span>
             </button>
             <span class="quick-sep" aria-hidden="true"></span>
             <button id="qbtn-new" class="quick-btn quick-new" data-i18n-title="quickNewTitle" title="Start a new sheet of paper">
-              <span class="q-ico">＋</span><span class="q-lbl" id="qbtn-new-lbl" data-i18n="quickNew">New</span>
+              <svg class="q-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+              <span class="q-lbl" id="qbtn-new-lbl" data-i18n="quickNew">New</span>
             </button>
           </div>
 
           <!-- Subtle Status Toast -->
           <div id="studio-toast" class="studio-toast" role="status" aria-live="polite"></div>
 
-          <!-- Free Studio Contextual Quick Bar (Angles · Scales · Multi-Layer Skills) -->
+          <!-- Free Studio Contextual Quick Bar (Shown on-demand when line drawn or angle editable) -->
           <div id="free-context-bar" class="free-context-bar" style="display:none;" role="toolbar" aria-label="Fold Quick Options"></div>
 
           <!-- Free Studio Floating Guide Pill -->
           <div id="free-guide-banner" class="free-banner">
             <span class="free-dot"></span>
-            <span id="free-guide-text">Drag a corner onto another point to fold · Drag outside to orbit 3D</span>
+            <span id="free-guide-text">Draw a fold line across the paper</span>
           </div>
 
           <!-- 2D Crease Pattern Mini Overlay -->
@@ -394,8 +392,9 @@
                 <span class="cp-v" data-i18n="cpValley">Valley</span>
                 <span class="cp-m" data-i18n="cpMountain">Mountain</span>
               </span>
+              <button id="btn-cp-close" class="cp-close-btn" data-i18n-title="cpCloseTitle" title="Hide 2D Crease Pattern" aria-label="Hide 2D Crease Pattern">×</button>
             </div>
-            <canvas id="cp-canvas" width="128" height="128"></canvas>
+            <canvas id="cp-canvas" width="120" height="120"></canvas>
           </div>
         </div>
 
@@ -411,9 +410,9 @@
 
           <!-- Free Studio Quick Row -->
           <div id="mob-bar-free" class="mob-bar-row" style="display:none;">
-            <button id="mob-interact-toggle" class="mob-pill-accent">✋ Drag</button>
+            <button id="mob-interact-toggle" class="mob-pill-accent">Line</button>
             <button id="mob-fold-dir" class="mob-pill-dir">Front ▲</button>
-            <button id="mob-unfold" class="mob-pill-unfold" data-i18n="mobUnfold" aria-label="Unfold last fold" disabled>📖 Unfold</button>
+            <button id="mob-unfold" class="mob-pill-unfold" data-i18n="mobUnfold" aria-label="Unfold last fold" disabled>Unfold</button>
             <button id="mob-undo" class="mob-icon-btn" aria-label="Undo" data-i18n-title="quickUndoTitle" title="Undo">↩</button>
             <button id="mob-redo" class="mob-icon-btn" aria-label="Redo" data-i18n-title="quickRedoTitle" title="Redo" disabled>↪</button>
             <button id="mob-open-tools" class="mob-pill-primary" data-i18n="mobTools">Tools</button>
@@ -421,7 +420,7 @@
         </div>
 
         <!-- Bottom Timeline Dock -->
-        <footer class="timeline-dock">
+        <footer id="timeline-dock" class="timeline-dock">
           <div class="timeline-controls">
             <div class="play-group">
               <button id="btn-restart" class="btn-secondary" data-i18n="btnRestart">Start</button>
