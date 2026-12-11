@@ -6,7 +6,7 @@
 // ============================================================================
 
 import { v3, sub, dot, cross, norm, polyNormal, screenToPlane, worldToCamera, projectPoint, splitPolygonByPlane } from './math3d.js';
-import { compilePlanarTimeline, compilePlanarStep, computeSnapPoints, computeAngleBisectorTargets, getScaleTicks, analyzeLineFoldSides, createInitialPaper, estimateBendRadius, bendTipOffset, paperAreaBySide, suggestGrabLayer } from './planarEngine.js';
+import { compilePlanarTimeline, compilePlanarStep, computeSnapPoints, computeAngleBisectorTargets, getScaleTicks, analyzeLineFoldSides, createInitialPaper, estimateBendRadius, bendTipOffset, paperAreaBySide, suggestGrabLayer, findUnfoldTargetForUV, uvPolyCentroid } from './planarEngine.js';
 import { ORIGAMI_CATALOG, PAPER_PRESETS } from './kinematicModels.js';
 import { renderOrigami3D, renderCreasePattern2D, computeLayerThick, isScreenPointOccluded } from './renderer3d.js';
 import { GifEncoder } from './gifEncoder.js';
@@ -84,6 +84,8 @@ export function initOrigamiStudio() {
     angleScrubCompiled: null,
     angleScrubPointer: null,
     angleScrubHoldInfo: null,
+    // Touch Long-Press hold-to-unfold state
+    unfoldHold: null,
 
     // Interactive Direct Drag-to-Fold / Unfold live state
     dragFoldActive: false,
@@ -614,6 +616,7 @@ export function initOrigamiStudio() {
 
   function clearInteractiveDraft() {
     clearAngleHoldTimer();
+    state.unfoldHold = null;
     state.pickP1 = null;
     state.pickP2 = null;
     state.pickSurfaceNormal = null;
@@ -663,6 +666,31 @@ export function initOrigamiStudio() {
     state.cutPointer = null;
   }
 
+  function hasActiveInteractiveDraft() {
+    return !!(
+      state.pickP1 ||
+      state.pickP2 ||
+      state.pleatFirstLine ||
+      state.lineDrawing ||
+      state.angleScrubActive ||
+      state.dragFoldActive ||
+      state.cutActive
+    );
+  }
+
+  function pickFrontMostFaceAt(sx, sy) {
+    const items = lastCam?.paperItems;
+    if (!items || !items.length) return null;
+    for (let i = items.length - 1; i >= 0; i--) {
+      const it = items[i];
+      if (it.isSpine || !it.origFace) continue;
+      if (sx < it.minX - 3 || sx > it.maxX + 3 || sy < it.minY - 3 || sy > it.maxY + 3) continue;
+      if (!pointInPoly2D(sx, sy, it.scrPts)) continue;
+      return it.origFace;
+    }
+    return null;
+  }
+
   // ---- Free Fold Actions ----
   function addFreeStep(step, startOffsetT = 0, alreadyFolded = false, keepRedo = false) {
     if (!alreadyFolded) finishSettleNow();
@@ -705,8 +733,11 @@ export function initOrigamiStudio() {
     finishSettleNow();
     if (state.mode !== 'free' || !state.compiledPlanar || state.compiledPlanar.activeFoldCount === 0) return;
     if (isMobileViewport()) closeSheet();
-    const topStep = state.freeSteps.slice().reverse().find(s => !['unfoldLast', 'unfoldAll', 'precrease', 'flip', 'rotate', 'cut'].includes(s.type));
-    const enLbl = topStep?.labelEn || '';
+    const activeFolds = state.compiledPlanar.activeFolds || [];
+    const topStep = activeFolds.length
+      ? activeFolds[activeFolds.length - 1].step
+      : state.freeSteps.slice().reverse().find(s => !['unfoldLast', 'unfoldTarget', 'unfoldAll', 'precrease', 'flip', 'rotate', 'cut'].includes(s.type));
+    const enLbl = topStep?.labelEn || topStep?.label || '';
     const koLbl = topStep?.labelKo || topStep?.label || '';
     addFreeStep({
       type: 'unfoldLast',
@@ -736,6 +767,63 @@ export function initOrigamiStudio() {
       descEn: UI_STRINGS.en.freeStepUnfoldAllDesc,
       descKo: UI_STRINGS.ko.freeStepUnfoldAllDesc,
     });
+  }
+
+  function unfoldAtScreenPoint(sx, sy, { all = false } = {}) {
+    finishSettleNow();
+    if (state.mode !== 'free' || !state.compiledPlanar) return false;
+    if ((state.compiledPlanar.activeFoldCount || 0) === 0) {
+      if (state.freeSteps.length > 0) showToast(t('toastNoFoldToUnfold'), 1400);
+      return false;
+    }
+    if (all) {
+      paperAudio.unfold();
+      triggerHaptic([10, 26, 10]);
+      unfoldAllFreeSteps();
+      showToast(t('toastUnfoldedAll'), 1800);
+      return true;
+    }
+    const face = (Number.isFinite(sx) && Number.isFinite(sy)) ? pickFrontMostFaceAt(sx, sy) : null;
+    const uvPt = (face && face.uvs && face.uvs.length >= 3) ? uvPolyCentroid(face.uvs) : null;
+    const target = findUnfoldTargetForUV(state.compiledPlanar, uvPt);
+    if (!target) return false;
+
+    const targetStep = target.step;
+    const enLbl = targetStep?.labelEn || targetStep?.label || '';
+    const koLbl = targetStep?.labelKo || targetStep?.label || '';
+    const stepSpec = target.type === 'unfoldTarget'
+      ? {
+          type: 'unfoldTarget',
+          targetFoldId: target.targetFoldId,
+          label: UI_STRINGS.en.freeStepUnfoldLast(enLbl),
+          labelEn: UI_STRINGS.en.freeStepUnfoldLast(enLbl),
+          labelKo: UI_STRINGS.ko.freeStepUnfoldLast(koLbl),
+          technique: 'Unfold',
+          techniqueEn: UI_STRINGS.en.freeStepUnfoldTech,
+          techniqueKo: UI_STRINGS.ko.freeStepUnfoldTech,
+          descEn: UI_STRINGS.en.freeStepUnfoldLastDesc,
+          descKo: UI_STRINGS.ko.freeStepUnfoldLastDesc,
+        }
+      : {
+          type: 'unfoldLast',
+          label: UI_STRINGS.en.freeStepUnfoldLast(enLbl),
+          labelEn: UI_STRINGS.en.freeStepUnfoldLast(enLbl),
+          labelKo: UI_STRINGS.ko.freeStepUnfoldLast(koLbl),
+          technique: 'Unfold',
+          techniqueEn: UI_STRINGS.en.freeStepUnfoldTech,
+          techniqueKo: UI_STRINGS.ko.freeStepUnfoldTech,
+          descEn: UI_STRINGS.en.freeStepUnfoldLastDesc,
+          descKo: UI_STRINGS.ko.freeStepUnfoldLastDesc,
+        };
+
+    paperAudio.unfold();
+    triggerHaptic([8, 22]);
+    const ok = addFreeStep(stepSpec);
+    if (ok) {
+      const shownLbl = state.lang === 'ko' ? koLbl : enLbl;
+      showToast(t('toastUnfoldedStep', shownLbl), 1800);
+    }
+    return ok;
   }
 
   function undoFreeStep() {
@@ -2350,6 +2438,31 @@ export function initOrigamiStudio() {
   let lastLineTapFold = null; // tracks a recent 1-sheet tap fold so a 2nd tap upgrades to All Layers
   let angleScrubStartY = 0;
   let angleScrubStartDeg = 90;
+  let hadDraftBeforeGesture = false;
+  let twoFingerTap = null;
+
+  function maybeArmTouchUnfoldHold(e, x, y) {
+    if (
+      state.mode !== 'free' ||
+      (e.pointerType !== 'touch' && e.pointerType !== 'pen') ||
+      (state.freeInteractMode !== 'line' && state.freeInteractMode !== 'drag') ||
+      hadDraftBeforeGesture ||
+      (state.compiledPlanar?.activeFoldCount || 0) <= 0 ||
+      !pickFrontMostFaceAt(x, y)
+    ) {
+      state.unfoldHold = null;
+      return;
+    }
+    state.unfoldHold = {
+      pointerId: e.pointerId,
+      startTime: performance.now(),
+      sx: x,
+      sy: y,
+      curX: x,
+      curY: y,
+      progress: 0,
+    };
+  }
 
   function enterLineAngleScrub(x, y, w, h) {
     clearAngleHoldTimer();
@@ -2414,36 +2527,58 @@ export function initOrigamiStudio() {
   }
 
   canvas.addEventListener('pointerdown', (e) => {
-    canvas.setPointerCapture(e.pointerId);
+    try { canvas.setPointerCapture(e.pointerId); } catch { /* ignore uncapturable pointer */ }
     finishSettleNow();
     const { x, y, w, h } = getCanvasCoords(e);
+    if (activePointers.size === 0) {
+      hadDraftBeforeGesture = hasActiveInteractiveDraft();
+      twoFingerTap = null;
+    }
     activePointers.set(e.pointerId, { x, y });
     state.targetCamera = null;
     dragStartButton = e.button;
 
-    // Two-finger gesture -> Pinch-to-Zoom + 2-Finger Orbit!
+    // Two-finger gesture -> 2-Finger Tap to Unfold OR Pinch-to-Zoom + 2-Finger Orbit!
     if (activePointers.size === 2) {
       paperAudio.stopRustle();
       canvas.style.cursor = '';
       clearInteractiveDraft();
       lastLineTapFold = null;
       lineReadyHold = null;
-      const pts = Array.from(activePointers.values());
-      pinchStartDist = Math.max(10, Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y));
+      const entries = Array.from(activePointers.entries());
+      const p0 = entries[0][1], p1 = entries[1][1];
+      pinchStartDist = Math.max(10, Math.hypot(p1.x - p0.x, p1.y - p0.y));
       pinchStartCamDist = state.camera.distance;
-      pinchMidX = (pts[0].x + pts[1].x) * 0.5;
-      pinchMidY = (pts[0].y + pts[1].y) * 0.5;
+      pinchMidX = (p0.x + p1.x) * 0.5;
+      pinchMidY = (p0.y + p1.y) * 0.5;
+      twoFingerTap = {
+        startTime: performance.now(),
+        starts: new Map([[entries[0][0], { x: p0.x, y: p0.y }], [entries[1][0], { x: p1.x, y: p1.y }]]),
+        moved: false,
+        maxPointers: 2,
+        hadDraft: hadDraftBeforeGesture,
+        midX: pinchMidX,
+        midY: pinchMidY,
+      };
       gestureMode = 'pinch';
+      updateFreeBanner();
       return;
     }
 
-    if (activePointers.size > 2) return;
+    if (activePointers.size > 2) {
+      if (twoFingerTap) {
+        twoFingerTap.maxPointers = activePointers.size;
+        twoFingerTap.moved = true;
+      }
+      state.unfoldHold = null;
+      return;
+    }
 
     dragMoved = false;
     dragStartX = dragLastX = x;
     dragStartY = dragLastY = y;
 
-    // Right-click or Middle-click drag ALWAYS orbits 3D camera (even directly over the paper!)
+    // Right-click or Middle-click drag ALWAYS orbits 3D camera; quick Right-click unfolds!
     if (e.button === 1 || e.button === 2) {
       gestureMode = 'orbit';
       return;
@@ -2549,6 +2684,7 @@ export function initOrigamiStudio() {
             state.lastSnapId = '';
             if (res.snap) { paperAudio.snapTick(); triggerHaptic(4); }
             applyLineEnd({ pt: res.pt, snap: res.snap, key: res.key, label: res.label, edge: res.edge, bisector: null, angleDeg: null });
+            maybeArmTouchUnfoldHold(e, x, y);
           } else {
             applyLineEnd(res);
           }
@@ -2611,6 +2747,7 @@ export function initOrigamiStudio() {
         paperAudio.pickup();
         paperAudio.startRustle();
         triggerHaptic(6);
+        maybeArmTouchUnfoldHold(e, x, y);
         updateFreeBanner();
         return;
       }
@@ -2633,24 +2770,46 @@ export function initOrigamiStudio() {
     if (activePointers.has(e.pointerId)) {
       activePointers.set(e.pointerId, { x, y });
     }
+    if (state.unfoldHold && e.pointerId === state.unfoldHold.pointerId) {
+      if (Math.hypot(x - state.unfoldHold.sx, y - state.unfoldHold.sy) > 11) {
+        state.unfoldHold = null;
+      } else {
+        state.unfoldHold.curX = x;
+        state.unfoldHold.curY = y;
+      }
+    }
+    if (gestureMode === 'unfold-hold-done') return;
 
-    // 1. Two-finger pinch zoom & orbit
+    // 1. Two-finger pinch zoom & orbit (deadzone-guarded so 2-finger tap unfolds without camera jitter)
     if (gestureMode === 'pinch' && activePointers.size >= 2) {
       const pts = Array.from(activePointers.values());
       const curDist = Math.max(10, Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y));
-      const ratio = pinchStartDist / curDist;
-      state.camera.distance = Math.max(1.05, Math.min(8.4, pinchStartCamDist * ratio));
-      if (state.mode === 'free') {
-        const ideal = idealDistanceForRadius(getCurrentPaperBounds().radius);
-        state.userZoomScale = Math.max(0.55, Math.min(2.2, state.camera.distance / ideal));
+      const distDelta = Math.abs(curDist - pinchStartDist);
+      let maxFingerMove = 0;
+      if (twoFingerTap) {
+        for (const [pid, pos] of activePointers.entries()) {
+          const st = twoFingerTap.starts.get(pid);
+          if (st) maxFingerMove = Math.max(maxFingerMove, Math.hypot(pos.x - st.x, pos.y - st.y));
+        }
+        if (maxFingerMove > 16 || distDelta > 14) {
+          twoFingerTap.moved = true;
+        }
       }
-      const midX = (pts[0].x + pts[1].x) * 0.5;
-      const midY = (pts[0].y + pts[1].y) * 0.5;
-      state.camera.yaw -= (midX - pinchMidX) * 0.008;
-      state.camera.pitch = Math.max(-1.42, Math.min(1.42, state.camera.pitch + (midY - pinchMidY) * 0.008));
-      pinchMidX = midX;
-      pinchMidY = midY;
-      state.autoOrbit = false;
+      if (!twoFingerTap || twoFingerTap.moved || maxFingerMove > 5 || distDelta > 5) {
+        const ratio = pinchStartDist / curDist;
+        state.camera.distance = Math.max(1.05, Math.min(8.4, pinchStartCamDist * ratio));
+        if (state.mode === 'free') {
+          const ideal = idealDistanceForRadius(getCurrentPaperBounds().radius);
+          state.userZoomScale = Math.max(0.55, Math.min(2.2, state.camera.distance / ideal));
+        }
+        const midX = (pts[0].x + pts[1].x) * 0.5;
+        const midY = (pts[0].y + pts[1].y) * 0.5;
+        state.camera.yaw -= (midX - pinchMidX) * 0.008;
+        state.camera.pitch = Math.max(-1.42, Math.min(1.42, state.camera.pitch + (midY - pinchMidY) * 0.008));
+        pinchMidX = midX;
+        pinchMidY = midY;
+        state.autoOrbit = false;
+      }
       return;
     }
 
@@ -2833,6 +2992,29 @@ export function initOrigamiStudio() {
     const { x, y, w, h } = getCanvasCoords(e);
     activePointers.delete(e.pointerId);
     clearAngleHoldTimer();
+    state.unfoldHold = null;
+
+    if (gestureMode === 'unfold-hold-done') {
+      if (activePointers.size === 0) gestureMode = 'none';
+      return;
+    }
+
+    // 2-Finger Tap to Unfold (when both fingers touch & lift quickly without pinching/dragging)
+    if (gestureMode === 'pinch') {
+      if (activePointers.size === 0) {
+        gestureMode = 'none';
+        const tf = twoFingerTap;
+        twoFingerTap = null;
+        if (tf && !tf.moved && tf.maxPointers === 2 && (performance.now() - tf.startTime) < 400 && state.mode === 'free') {
+          if (tf.hadDraft) {
+            updateFreeBanner();
+          } else {
+            unfoldAtScreenPoint(tf.midX, tf.midY, { all: false });
+          }
+        }
+      }
+      return;
+    }
 
     if (gestureMode === 'cut') {
       gestureMode = 'none';
@@ -2963,11 +3145,15 @@ export function initOrigamiStudio() {
       return;
     }
 
-    // Quick right-click (without drag) cancels active Free Studio draft
+    // Quick right-click (without drag): cancel active Free Studio draft if any, otherwise unfold!
     if (gestureMode === 'orbit' && dragStartButton === 2 && !dragMoved && state.mode === 'free') {
       if (activePointers.size === 0) gestureMode = 'none';
-      clearInteractiveDraft();
-      updateFreeBanner();
+      if (hasActiveInteractiveDraft()) {
+        clearInteractiveDraft();
+        updateFreeBanner();
+      } else {
+        unfoldAtScreenPoint(x, y, { all: !!e.shiftKey });
+      }
       return;
     }
 
@@ -3002,6 +3188,8 @@ export function initOrigamiStudio() {
   canvas.addEventListener('pointerup', handlePointerRelease);
   canvas.addEventListener('pointercancel', (e) => {
     activePointers.delete(e.pointerId);
+    twoFingerTap = null;
+    state.unfoldHold = null;
     if (activePointers.size === 0) {
       gestureMode = 'none';
       paperAudio.stopRustle();
@@ -3508,7 +3696,9 @@ export function initOrigamiStudio() {
       } else if (state.freeTool === 'pleat' && (state.pleatFirstLine || (state.pickP1 && state.pickP2))) {
         textEl.textContent = t('bannerPleatLine2');
       } else if (!state.pickP1) {
-        textEl.textContent = t('bannerLine1');
+        textEl.textContent = canUnfold
+          ? t(isMobileViewport() ? 'bannerLine1UnfoldMobile' : 'bannerLine1UnfoldDesktop')
+          : t('bannerLine1');
       } else if (!state.pickP2) {
         textEl.textContent = t('bannerLine2');
       } else {
@@ -3767,7 +3957,7 @@ export function initOrigamiStudio() {
     const showFreeOverlay = state.mode === 'free'
       && state.freeInteractMode !== 'orbit'
       && !state.settle
-      && (state.dragFoldActive || state.cutActive || state.angleScrubActive || (!state.playing && state.playPos >= state.freeSteps.length - 0.01));
+      && (state.dragFoldActive || state.cutActive || state.angleScrubActive || state.unfoldHold || (!state.playing && state.playPos >= state.freeSteps.length - 0.01));
 
     const effDir = state.dragFoldActive ? getEffectiveFoldDir() : state.freeFoldDir;
     const mirrorAxisX = (showFreeOverlay && state.freeMirror && state.compiledPlanar)
@@ -3793,6 +3983,9 @@ export function initOrigamiStudio() {
           activeBisector: state.freeInteractMode === 'line' ? state.activeBisector : null,
           pleatLine1: state.freeInteractMode === 'line' ? state.pleatFirstLine : null,
           angleScrub: state.angleScrubActive ? { angleDeg: state.angleScrubDeg, pointer: state.angleScrubPointer } : null,
+          unfoldHold: state.unfoldHold && state.unfoldHold.progress > 0.01
+            ? { pointer: { x: state.unfoldHold.curX, y: state.unfoldHold.curY }, progress: state.unfoldHold.progress, label: t('unfoldBadge') }
+            : null,
           lineSideHints: computeLineSideHints(),
           hoveredSnap: state.hoveredSnap,
           p1: state.pickP1,
@@ -3853,6 +4046,28 @@ export function initOrigamiStudio() {
     lastTime = now;
     stepSettle(dt);
     stepDragPhysics(dt, now);
+
+    // Touch Long-Press hold-to-unfold progress & trigger
+    if (state.unfoldHold) {
+      if (dragMoved || activePointers.size !== 1) {
+        state.unfoldHold = null;
+      } else {
+        const elapsed = now - state.unfoldHold.startTime;
+        const RING_DELAY = 130;
+        const HOLD_TOTAL = 420;
+        if (elapsed >= HOLD_TOTAL) {
+          const { curX, curY } = state.unfoldHold;
+          state.unfoldHold = null;
+          paperAudio.stopRustle();
+          canvas.style.cursor = '';
+          clearInteractiveDraft();
+          gestureMode = 'unfold-hold-done';
+          unfoldAtScreenPoint(curX, curY, { all: false });
+        } else if (elapsed > RING_DELAY) {
+          state.unfoldHold.progress = (elapsed - RING_DELAY) / (HOLD_TOTAL - RING_DELAY);
+        }
+      }
+    }
 
     const total = getActiveModel().steps.length;
     if (state.playing && total > 0) {

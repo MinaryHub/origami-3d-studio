@@ -2274,7 +2274,77 @@ function buildEndStateFromFaces(faces, baseState) {
   return endState;
 }
 
+function uvPolyArea(uvs) {
+  let s = 0;
+  for (let i = 0; i < uvs.length; i++) {
+    const a = uvs[i], b = uvs[(i + 1) % uvs.length];
+    s += a.u * b.v - b.u * a.v;
+  }
+  return Math.abs(s) * 0.5;
+}
+
+export function uvPolyCentroid(uvs) {
+  let u = 0, v = 0;
+  const n = uvs.length || 1;
+  for (let i = 0; i < uvs.length; i++) {
+    u += uvs[i].u;
+    v += uvs[i].v;
+  }
+  return { u: u / n, v: v / n };
+}
+
+function pointInUVPoly(pt, poly) {
+  let inside = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const xi = poly[i].u, yi = poly[i].v, xj = poly[j].u, yj = poly[j].v;
+    if (((yi > pt.v) !== (yj > pt.v)) && (pt.u < ((xj - xi) * (pt.v - yi)) / (yj - yi + 1e-12) + xi)) {
+      inside = !inside;
+    }
+  }
+  return inside;
+}
+
+function makeCCWUVPoly(uvs) {
+  let s = 0;
+  for (let i = 0; i < uvs.length; i++) {
+    const a = uvs[i], b = uvs[(i + 1) % uvs.length];
+    s += a.u * b.v - b.u * a.v;
+  }
+  return s < 0 ? uvs.slice().reverse() : uvs.slice();
+}
+
+function uvConvexPolysOverlap(polyA, polyB) {
+  const bA = uvBounds(polyA), bB = uvBounds(polyB);
+  if (bA.maxU <= bB.minU + 1e-5 || bA.minU >= bB.maxU - 1e-5 || bA.maxV <= bB.minV + 1e-5 || bA.minV >= bB.maxV - 1e-5) {
+    return false;
+  }
+  const clip = makeCCWUVPoly(polyB);
+  let rem = { pts: polyA.map(q => ({ x: q.u, y: q.v, z: 0 })), uvs: makeCCWUVPoly(polyA) };
+  for (let k = 0; k < clip.length && rem; k++) {
+    const a = clip[k], b = clip[(k + 1) % clip.length];
+    rem = splitFaceByUVLine(rem, a.u, a.v, b.u, b.v).left;
+  }
+  return !!(rem && uvPolyArea(rem.uvs) > 1e-5);
+}
+
+function uvPolySetsOverlap(setA, setB) {
+  for (const a of setA) {
+    for (const b of setB) {
+      if (uvConvexPolysOverlap(a, b)) return true;
+    }
+  }
+  return false;
+}
+
+function extractEntryMovingUVs(compiled) {
+  const f1 = compiled.evaluate(1.0, { progress: 1, bend: false }).faces;
+  return f1.filter(f => f.moving && f.uvs && f.uvs.length >= 3 && uvPolyArea(f.uvs) > 1e-6).map(f => f.uvs);
+}
+
 function compileUnfoldEntry(curState, entry) {
+  if (entry.belowUnfolded) {
+    return compileIsolatedUnfoldEntry(curState, entry);
+  }
   // opts.progress here is the UNFOLD progress (0 = still folded, 1 = fully opened)
   const evaluate = (t, opts) => {
     const u = Math.max(0, Math.min(1, 1 - t));
@@ -2294,6 +2364,85 @@ function compileUnfoldEntry(curState, entry) {
   return { evaluate, endState };
 }
 
+function compileIsolatedUnfoldEntry(curState, entry) {
+  const movingUVs = entry.movingUVs || extractEntryMovingUVs(entry.compiled);
+  const inMoving = (uvPt) => movingUVs.some(poly => pointInUVPoly(uvPt, poly));
+
+  const stayCurFaces = [];
+  const foldedCurFaces = [];
+  for (const f of curState.faces) {
+    const c = uvPolyCentroid(f.uvs);
+    if (inMoving(c)) foldedCurFaces.push(f);
+    else stayCurFaces.push(f);
+  }
+
+  const fZero = applyRigidOpsToFrame(entry.compiled.evaluate(0, { progress: 0, bend: false }), entry.postRigids).faces;
+  const fZeroStay = fZero.filter(f => !f.moving);
+  let baseLayerShift = 0;
+  for (const sc of stayCurFaces) {
+    const c = uvPolyCentroid(sc.uvs);
+    const match = fZeroStay.find(fo => pointInUVPoly(c, fo.uvs));
+    if (match && dot(polyNormal(sc.pts), polyNormal(match.pts)) > 0.98) {
+      baseLayerShift = sc.layer - match.layer;
+      break;
+    }
+  }
+
+  const findFoldedLayer = (uvs) => {
+    const c = uvPolyCentroid(uvs);
+    const hit = foldedCurFaces.find(fc => pointInUVPoly(c, fc.uvs));
+    return hit ? hit.layer : null;
+  };
+
+  const evaluate = (t, opts) => {
+    const u = Math.max(0, Math.min(1, 1 - t));
+    const effU = opts && Number.isFinite(opts.progress)
+      ? 1 - Math.max(0, Math.min(1, opts.progress))
+      : easeInOutCubic(u);
+    const innerOpts = opts && Number.isFinite(opts.progress)
+      ? { ...opts, progress: effU }
+      : opts;
+    const raw = applyRigidOpsToFrame(entry.compiled.evaluate(u, innerOpts), entry.postRigids);
+    const movFaces = applyCutMasks(raw.faces.filter(f => f.moving), curState.cutMasks).map(mf => {
+      let layer = mf.layer + baseLayerShift;
+      if (effU > 0.51) {
+        const curL = findFoldedLayer(mf.uvs);
+        if (curL !== null) layer = curL;
+      }
+      return { ...mf, layer, moving: true };
+    });
+    return {
+      faces: [...stayCurFaces, ...movFaces],
+      creases: curState.creases,
+      cuts: curState.cuts || [],
+      guides: raw.guides,
+    };
+  };
+  const endEval = evaluate(1.0, { progress: 1, bend: false });
+  const endState = buildEndStateFromFaces(endEval.faces, curState);
+  return { evaluate, endState };
+}
+
+function canUnfoldEntryAlone(curState, activeFoldStack, k) {
+  const m = activeFoldStack.length;
+  if (k < 0 || k >= m) return false;
+  if (k === m - 1) return true;
+  const entry = activeFoldStack[k];
+  if (!entry.movingUVs || entry.movingUVs.length === 0) return false;
+  for (let j = k + 1; j < m; j++) {
+    const later = activeFoldStack[j];
+    if (!later.movingUVs || later.movingUVs.length === 0) return false;
+    if (uvPolySetsOverlap(entry.movingUVs, later.movingUVs)) return false;
+  }
+  const iso = compileIsolatedUnfoldEntry(curState, entry);
+  const curArea = curState.faces.reduce((acc, f) => acc + uvPolyArea(f.uvs), 0);
+  const endArea = iso.endState.faces.reduce((acc, f) => acc + uvPolyArea(f.uvs), 0);
+  if (Math.abs(curArea - endArea) > 1e-4) return false;
+  if (foldTears(iso.evaluate)) return false;
+  if (foldCollides(iso.evaluate)) return false;
+  return true;
+}
+
 function compileUnfoldAllEntries(curState, stackEntries) {
   if (!stackEntries.length) {
     const endState = clonePaperState(curState);
@@ -2304,6 +2453,23 @@ function compileUnfoldAllEntries(curState, stackEntries) {
   }
   const ordered = stackEntries.slice().reverse();
   const k = ordered.length;
+  if (ordered.some(e => e.belowUnfolded)) {
+    const seq = [];
+    let sim = curState;
+    for (let i = 0; i < k; i++) {
+      const comp = compileUnfoldEntry(sim, ordered[i]);
+      seq.push(comp);
+      sim = comp.endState;
+    }
+    const evaluate = (t) => {
+      const clamped = Math.max(0, Math.min(1, t));
+      if (clamped >= 1) return { faces: sim.faces, creases: curState.creases, cuts: curState.cuts || [], guides: [] };
+      const scaled = clamped * k;
+      const idx = Math.min(k - 1, Math.floor(scaled));
+      return seq[idx].evaluate(scaled - idx);
+    };
+    return { evaluate, endState: sim };
+  }
   const evaluate = (t) => {
     const clamped = Math.max(0, Math.min(1, t));
     if (clamped >= 1) {
@@ -2398,6 +2564,34 @@ function computeUnfoldHint(curState, entry) {
 }
 
 /**
+ * Given a compiled planar timeline and an optional UV point `{ u, v }` on the clicked/touched
+ * visible face, determine the best active fold to unfold:
+ *  - If `uvPt` hits an active folded flap whose fold is either top-of-stack OR geometrically
+ *    independent (`canUnfoldAlone`), unfolds that exact flap (`unfoldLast` or `unfoldTarget`).
+ *  - Otherwise falls back to `unfoldLast` (the most recent active fold).
+ */
+export function findUnfoldTargetForUV(compiledTimeline, uvPt = null) {
+  const list = compiledTimeline?.activeFolds;
+  if (!list || list.length === 0) return null;
+  const top = list[list.length - 1];
+  if (uvPt && Number.isFinite(uvPt.u) && Number.isFinite(uvPt.v)) {
+    for (let k = list.length - 1; k >= 0; k--) {
+      const item = list[k];
+      if (item.movingUVs && item.movingUVs.some(poly => pointInUVPoly(uvPt, poly))) {
+        if (item.isTop) {
+          return { type: 'unfoldLast', targetFoldId: item.foldId, step: item.step, isTargeted: true };
+        }
+        if (item.canUnfoldAlone) {
+          return { type: 'unfoldTarget', targetFoldId: item.foldId, step: item.step, isTargeted: true };
+        }
+        break;
+      }
+    }
+  }
+  return { type: 'unfoldLast', targetFoldId: top.foldId, step: top.step, isTargeted: false };
+}
+
+/**
  * Compile an entire sequence of planar steps into a timeline evaluator.
  */
 export function compilePlanarTimeline(initialConfig, steps) {
@@ -2410,10 +2604,35 @@ export function compilePlanarTimeline(initialConfig, steps) {
   const activeFoldStack = [];
   let cur = initState;
 
-  for (const step of steps) {
+  for (let sIdx = 0; sIdx < steps.length; sIdx++) {
+    const step = steps[sIdx];
     let compiled;
     if (step.type === 'unfoldLast') {
       if (activeFoldStack.length > 0) {
+        const target = activeFoldStack.pop();
+        compiled = compileUnfoldEntry(cur, target);
+      } else {
+        const endState = clonePaperState(cur);
+        const frozen = cur;
+        compiled = {
+          evaluate: () => ({ faces: frozen.faces, creases: frozen.creases, cuts: frozen.cuts || [], guides: [] }),
+          endState,
+        };
+      }
+    } else if (step.type === 'unfoldTarget') {
+      const idx = activeFoldStack.findIndex(e => e.foldId === step.targetFoldId);
+      if (idx >= 0) {
+        const isTop = idx === activeFoldStack.length - 1;
+        const [target] = activeFoldStack.splice(idx, 1);
+        if (!isTop) {
+          for (let j = idx; j < activeFoldStack.length; j++) {
+            activeFoldStack[j].belowUnfolded = true;
+          }
+          compiled = compileIsolatedUnfoldEntry(cur, target);
+        } else {
+          compiled = compileUnfoldEntry(cur, target);
+        }
+      } else if (activeFoldStack.length > 0) {
         const target = activeFoldStack.pop();
         compiled = compileUnfoldEntry(cur, target);
       } else {
@@ -2435,7 +2654,14 @@ export function compilePlanarTimeline(initialConfig, steps) {
           entry.postRigids.push(op);
         }
       } else if (step.type !== 'precrease' && step.type !== 'cut') {
-        activeFoldStack.push({ step, compiled, postRigids: [] });
+        activeFoldStack.push({
+          foldId: sIdx,
+          step,
+          compiled,
+          postRigids: [],
+          movingUVs: extractEntryMovingUVs(compiled),
+          belowUnfolded: false,
+        });
       }
     }
     compiledSteps.push({ step, ...compiled });
@@ -2446,12 +2672,21 @@ export function compilePlanarTimeline(initialConfig, steps) {
     ? computeUnfoldHint(cur, activeFoldStack[activeFoldStack.length - 1])
     : null;
 
+  const activeFolds = activeFoldStack.map((entry, k) => ({
+    foldId: entry.foldId,
+    step: entry.step,
+    movingUVs: entry.movingUVs,
+    isTop: k === activeFoldStack.length - 1,
+    canUnfoldAlone: canUnfoldEntryAlone(cur, activeFoldStack, k),
+  }));
+
   return {
     initState,
     compiledSteps,
     finalState: cur,
     stepCount: compiledSteps.length,
     activeFoldCount: activeFoldStack.length,
+    activeFolds,
     topUnfoldHint,
     evaluate(stepIdx, t) {
       if (compiledSteps.length === 0) {

@@ -1,6 +1,6 @@
 import fs from 'fs';
 import { ORIGAMI_CATALOG } from '../src/kinematicModels.js';
-import { compilePlanarTimeline, computeSnapPoints, computeAngleBisectorTargets, getScaleTicks, analyzeLineFoldSides, compilePlanarStep, createInitialPaper, estimateBendRadius, bendTipOffset, paperAreaBySide, suggestGrabLayer, analyzeGrabPoint } from '../src/planarEngine.js';
+import { compilePlanarTimeline, computeSnapPoints, computeAngleBisectorTargets, getScaleTicks, analyzeLineFoldSides, compilePlanarStep, createInitialPaper, estimateBendRadius, bendTipOffset, paperAreaBySide, suggestGrabLayer, analyzeGrabPoint, findUnfoldTargetForUV } from '../src/planarEngine.js';
 import { GifEncoder } from '../src/gifEncoder.js';
 import { dist, polyNormal, dot, sub, cross } from '../src/math3d.js';
 
@@ -1032,6 +1032,79 @@ console.log('\n=== 20. Advanced Origami Skills: Inside/Outside Reverse, Sink, 2-
   assert(maxZAfterUnfold < 1e-4 && rabbitUnfold.finalState.creases.length === 4,
     'Rabbit-Ear unfolds cleanly back to flat sheet while preserving its 4 incenter creases');
   console.log('  [OK] Inside/Outside Reverse, Sink, 2-Line Crimp, and isometric Rabbit-Ear Fold verified');
+}
+
+console.log('\n=== 21. Targeted Right-Click / Touch Flap Unfolding (Out-of-Order unfoldTarget & Locked Fallback) ===');
+{
+  const uvAreaTotal = (faces) => faces.reduce((acc, f) => {
+    let s = 0;
+    for (let i = 0; i < f.uvs.length; i++) {
+      const a = f.uvs[i], b = f.uvs[(i + 1) % f.uvs.length];
+      s += a.u * b.v - b.u * a.v;
+    }
+    return acc + Math.abs(s) * 0.5;
+  }, 0);
+
+  // 1. Fold 4 independent corners sequentially (0: top-right valley, 1: top-left mountain, 2: bottom-left valley, 3: bottom-right valley)
+  const fourCorners = [
+    { type: 'valley', p1: [0, 1], p2: [1, 0], side: 1, angleDeg: 180, labelEn: 'TR Corner' },
+    { type: 'mountain', p1: [-1, 0], p2: [0, 1], side: 1, angleDeg: 180, labelEn: 'TL Corner' },
+    { type: 'valley', p1: [0, -1], p2: [-1, 0], side: 1, angleDeg: 180, labelEn: 'BL Corner' },
+    { type: 'valley', p1: [1, 0], p2: [0, -1], side: 1, angleDeg: 180, labelEn: 'BR Corner' },
+  ];
+  const tl4 = compilePlanarTimeline({ width: 2, height: 2 }, fourCorners);
+  assert(tl4.activeFoldCount === 4, `4 active folds tracked (got ${tl4.activeFoldCount})`);
+  assert(tl4.activeFolds.every(af => af.canUnfoldAlone === true), 'all 4 disjoint corners report canUnfoldAlone = true');
+
+  // Hit-testing top-right folded flap UV (0.9, 0.9) selects foldId 0 out-of-order!
+  const hitTR = findUnfoldTargetForUV(tl4, { u: 0.9, v: 0.9 });
+  assert(hitTR && hitTR.type === 'unfoldTarget' && hitTR.targetFoldId === 0 && hitTR.isTargeted === true,
+    `clicking TR flap targets foldId 0 out-of-order (got ${JSON.stringify(hitTR)})`);
+  // Hit-testing bottom-right folded flap UV (0.9, 0.1) selects top foldId 3 as unfoldLast
+  const hitBR = findUnfoldTargetForUV(tl4, { u: 0.9, v: 0.1 });
+  assert(hitBR && hitBR.type === 'unfoldLast' && hitBR.targetFoldId === 3 && hitBR.isTargeted === true,
+    'clicking most recent BR flap targets unfoldLast');
+  // Hit-testing stationary center (0.5, 0.5) or empty space (null) falls back to unfoldLast
+  const hitCenter = findUnfoldTargetForUV(tl4, { u: 0.5, v: 0.5 });
+  assert(hitCenter && hitCenter.type === 'unfoldLast' && hitCenter.isTargeted === false,
+    'clicking stationary paper falls back to unfoldLast');
+
+  // Unfold foldId 0 (TR) first, then foldId 1 (TL mountain!), then unfoldLast (BR), then unfoldAll (BL)!
+  const outOfOrderTl = compilePlanarTimeline({ width: 2, height: 2 }, [
+    ...fourCorners,
+    { type: 'unfoldTarget', targetFoldId: 0 },
+    { type: 'unfoldTarget', targetFoldId: 1 },
+    { type: 'unfoldLast' },
+    { type: 'unfoldAll' },
+  ]);
+  // Check after step 4 (TR unfolded alone): TR corner (1, 1) is back on the sheet while TL, BL, BR tips are still at (0, 0)!
+  const afterTR = outOfOrderTl.compiledSteps[4].endState;
+  assert(Math.abs(uvAreaTotal(afterTR.faces) - 1.0) < 1e-5, 'out-of-order TR unfold preserves exact UV area 1.0');
+  assert(afterTR.faces.some(f => f.pts.some(p => Math.hypot(p.x - 1, p.y - 1, p.z || 0) < 1e-3)),
+    'TR corner unfolded back to (1, 1, 0)');
+  assert(!afterTR.faces.some(f => f.pts.some(p => Math.hypot(p.x - (-1), p.y - 1, p.z || 0) < 1e-3)),
+    'TL corner remains folded while TR unfolds');
+
+  // Check final state after all 4 corners unfolded out-of-order: completely flat square with 4 creases!
+  const finalFlat = outOfOrderTl.finalState;
+  assert(outOfOrderTl.activeFoldCount === 0, 'all folds cleared after out-of-order unfold sequence');
+  assert(Math.abs(uvAreaTotal(finalFlat.faces) - 1.0) < 1e-5, 'final flat state preserves exact UV area 1.0');
+  assert(finalFlat.creases.length === 4, `all 4 crease marks preserved (got ${finalFlat.creases.length})`);
+  for (const [cx, cy] of [[1, 1], [-1, 1], [-1, -1], [1, -1]]) {
+    assert(finalFlat.faces.some(f => f.pts.some(p => Math.hypot(p.x - cx, p.y - cy, p.z || 0) < 1e-3)),
+      `corner (${cx}, ${cy}) restored flat on z=0`);
+  }
+
+  // 2. Locked fold fallback: fold right half over left half, then top half down across it -> fold 0 is locked!
+  const lockedTl = compilePlanarTimeline({ width: 2, height: 2 }, [
+    { type: 'valley', p1: [0, -1], p2: [0, 1], side: -1, angleDeg: 180 },
+    { type: 'valley', p1: [-1, 0], p2: [1, 0], side: 1, angleDeg: 180 },
+  ]);
+  assert(lockedTl.activeFolds[0].canUnfoldAlone === false, 'covered/locked earlier fold reports canUnfoldAlone = false');
+  const lockedTarget = findUnfoldTargetForUV(lockedTl, { u: 0.85, v: 0.25 });
+  assert(lockedTarget && lockedTarget.type === 'unfoldLast' && lockedTarget.targetFoldId === 1,
+    'clicking a locked lower fold safely unfolds the top covering fold first');
+  console.log('  [OK] Targeted out-of-order flap unfolding & locked-stack fallback verified');
 }
 
 console.log(`\nSUMMARY: ${passed} passed, ${failed} failed`);

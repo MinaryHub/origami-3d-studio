@@ -1666,7 +1666,7 @@ function drawFreeStudioOverlay(ctx, width, height, cam, overlay, isDark, layerTh
     dragPointer = null, dragSnapped = false, dragAngleSnap = 0,
     cutStart = null, cutCurrent = null, cutPreviewFaces = null, cutPointer = null, cutLabel = '', cutReach = 1.5,
     lineBadge = '', lineReach = null, activeLineEdge = null, lineSideHints = null,
-    activeBisector = null, pleatLine1 = null, angleScrub = null,
+    activeBisector = null, pleatLine1 = null, angleScrub = null, unfoldHold = null,
   } = overlay;
   ctx.save();
 
@@ -1674,6 +1674,45 @@ function drawFreeStudioOverlay(ctx, width, height, cam, overlay, isDark, layerTh
   const foldAccent = isMountain ? '#dc2626' : '#2563eb';
   const unfoldAccent = '#0d9488';
   const accent = dragIsUnfold ? unfoldAccent : foldAccent;
+
+  const drawUnfoldHoldRing = () => {
+    if (!unfoldHold || !unfoldHold.pointer || !(unfoldHold.progress > 0.01)) return;
+    const ptr = unfoldHold.pointer;
+    const prog = Math.max(0, Math.min(1, unfoldHold.progress));
+    const rad = 23;
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(ptr.x, ptr.y, rad, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(13, 148, 136, 0.12)';
+    ctx.fill();
+    ctx.lineWidth = 3.8;
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.arc(ptr.x, ptr.y, rad, -Math.PI * 0.5, -Math.PI * 0.5 + Math.PI * 2 * prog);
+    ctx.lineWidth = 3.8;
+    ctx.lineCap = 'round';
+    ctx.strokeStyle = unfoldAccent;
+    ctx.stroke();
+
+    const lbl = unfoldHold.label || unfoldGhostLabel || 'Unfold';
+    ctx.font = '700 11.5px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+    const tw = ctx.measureText(lbl).width;
+    const bw = tw + 18, bh = 23;
+    const bx = Math.min(width - bw - 8, Math.max(8, ptr.x - bw * 0.5));
+    const by = Math.max(10, ptr.y - rad - 30);
+    ctx.fillStyle = 'rgba(13, 148, 136, 0.94)';
+    roundRect(ctx, bx, by, bw, bh, 11.5);
+    ctx.fill();
+    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = '#ffffff';
+    ctx.stroke();
+    ctx.fillStyle = '#ffffff';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(lbl, bx + 9, by + bh * 0.5 + 0.5);
+    ctx.restore();
+  };
 
   // Subtle vertical symmetry axis guide when Mirror Fold mode is ON
   if (mirrorAxisX !== null && Number.isFinite(mirrorAxisX)) {
@@ -2042,6 +2081,7 @@ function drawFreeStudioOverlay(ctx, width, height, cam, overlay, isDark, layerTh
       }
     }
 
+    drawUnfoldHoldRing();
     ctx.restore();
     return;
   }
@@ -2397,6 +2437,7 @@ function drawFreeStudioOverlay(ctx, width, height, cam, overlay, isDark, layerTh
     ctx.restore();
   }
 
+  drawUnfoldHoldRing();
   ctx.restore();
 }
 
