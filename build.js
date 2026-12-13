@@ -47,8 +47,13 @@ const bundledJs = [
   '})();',
 ].join('\n');
 
+const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+const appVersion = `v${pkg.version}`;
+
 const css = fs.readFileSync(path.join(root, 'styles.css'), 'utf8');
-const htmlTemplate = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
+const htmlTemplate = fs.readFileSync(path.join(root, 'index.html'), 'utf8')
+  .replace(/(<[^>]*data-app-version\b[^>]*>)[^<]*(<\/)/g, `$1${appVersion}$2`)
+  .replace(/(<[^>]*data-app-version-full\b[^>]*>)[^<]*(<\/)/g, `$1Origami 3D · ${appVersion}$2`);
 
 const assetsDir = path.join(root, 'assets');
 const faviconSvgPath = path.join(assetsDir, 'favicon.svg');
