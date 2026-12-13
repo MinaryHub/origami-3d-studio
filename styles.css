@@ -1198,8 +1198,10 @@ html, body {
   .gif-btn-short { display: inline; }
   #btn-open-gif { padding: 6px 9px; font-size: 11.5px; }
 
-  @media (max-width: 430px) {
-    .brand-title { display: none; }
+  @media (max-width: 480px) {
+    .brand { display: none; }
+    .mode-tab { padding: 5px 8px; font-size: 11px; }
+    .topbar-right { gap: 4px; }
   }
 
   /* Transform Sidebar into Smooth Slide-Up Bottom Sheet Drawer! */
@@ -2704,4 +2706,432 @@ details.panel-fold > summary .fold-summary { margin-left: 0; }
     padding-top: 3px;
   }
 }
+
+/* ============================================================================
+   Complete Dark Mode Theme + Gallery, Export Studio, CP Zoom, Patterns & Practice
+   ============================================================================ */
+:root.dark {
+  color-scheme: dark;
+  --background: #17161b;
+  --card: #212026;
+  --sidebar: #1c1b21;
+  --muted: #28262f;
+  --foreground: #f3efe7;
+  --muted-foreground: #a59e95;
+  --border: rgba(255, 248, 236, 0.13);
+}
+
+:root.dark .brand-mark {
+  background: #27252d;
+  border-color: rgba(255, 248, 236, 0.16);
+}
+
+:root.dark .work-card,
+:root.dark .cam-bar,
+:root.dark .quick-rail,
+:root.dark .cp-overlay,
+:root.dark .free-context-bar,
+:root.dark .practice-hud-bar {
+  background: rgba(32, 31, 38, 0.90);
+}
+
+:root.dark .free-banner,
+:root.dark .studio-toast {
+  background: rgba(30, 29, 36, 0.94);
+  color: #f3efe7;
+  border: 1px solid rgba(255, 248, 236, 0.16);
+}
+
+:root.dark .ctx-chip {
+  background: rgba(255, 250, 242, 0.10);
+  color: #f3efe7;
+}
+
+:root.dark .ctx-chip:hover {
+  background: rgba(207, 68, 54, 0.24);
+}
+
+:root.dark .ctx-chip.active {
+  background: #cf4436;
+  color: #ffffff;
+}
+
+:root.dark .ctx-chip.active-skill,
+:root.dark .ctx-chip.skill-active {
+  background: #0d9488;
+  color: #ffffff;
+}
+
+:root.dark .ctx-chip.ctx-dir-front {
+  background: rgba(59, 130, 246, 0.22);
+  border-color: rgba(96, 165, 250, 0.45);
+  color: #93c5fd;
+}
+
+:root.dark .ctx-chip.ctx-dir-back {
+  background: rgba(239, 68, 68, 0.22);
+  border-color: rgba(248, 113, 113, 0.45);
+  color: #fca5a5;
+}
+
+:root.dark .fold-side-btn.front.active {
+  background: rgba(59, 130, 246, 0.20);
+  border-color: #60a5fa;
+  color: #93c5fd;
+}
+
+:root.dark .fold-side-btn.back.active {
+  background: rgba(239, 68, 68, 0.20);
+  border-color: #f87171;
+  color: #fca5a5;
+}
+
+:root.dark .unfold-btn {
+  background: rgba(20, 184, 166, 0.14);
+  border-color: rgba(45, 212, 191, 0.45);
+  color: #5eead4;
+}
+
+:root.dark .mob-pill-unfold {
+  background: rgba(20, 184, 166, 0.18);
+  border-color: #2dd4bf;
+  color: #5eead4;
+}
+
+:root.dark .mob-pill-dir {
+  background: rgba(59, 130, 246, 0.18);
+  border-color: #60a5fa;
+  color: #93c5fd;
+}
+
+:root.dark .mob-pill-dir.mountain {
+  background: rgba(239, 68, 68, 0.18);
+  border-color: #f87171;
+  color: #fca5a5;
+}
+
+:root.dark .paper-size-btn.active {
+  color: #fca5a5;
+}
+
+:root.dark .paper-size-btn.active .ps-ratio {
+  color: #fca5a5;
+}
+
+:root.dark .cp-v { color: #60a5fa; }
+:root.dark .cp-m { color: #f87171; }
+
+/* Saved Works Topbar Badge */
+.works-badge {
+  display: inline-grid;
+  place-items: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 99px;
+  background: #cf4436;
+  color: #ffffff;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+/* Library Quick Search */
+.lib-search-wrap {
+  position: relative;
+}
+
+.lib-search-input {
+  width: 100%;
+  border: 1px solid var(--border, rgba(120, 100, 80, 0.20));
+  background: var(--card, #ffffff);
+  color: var(--foreground, #1f1b18);
+  border-radius: 8px;
+  padding: 7px 10px;
+  font-size: 12px;
+  font-weight: 500;
+  outline: none;
+  transition: border-color 0.14s ease;
+}
+
+.lib-search-input:focus {
+  border-color: #cf4436;
+}
+
+.lib-search-input::placeholder {
+  color: var(--muted-foreground, #78716c);
+}
+
+/* Library Info Card Dual Action Buttons */
+.info-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 9px;
+}
+
+/* Paper Craft Pattern Grid */
+.pattern-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 5px;
+}
+
+.pattern-btn {
+  border: 1px solid var(--border, rgba(120, 100, 80, 0.20));
+  background: var(--card, #ffffff);
+  color: var(--foreground, #1f1b18);
+  border-radius: 7px;
+  padding: 6px 4px;
+  font-size: 11px;
+  font-weight: 650;
+  cursor: pointer;
+  transition: all 0.14s ease;
+  white-space: nowrap;
+}
+
+.pattern-btn:hover {
+  border-color: rgba(207, 68, 54, 0.45);
+}
+
+.pattern-btn.active {
+  background: #cf4436;
+  border-color: #cf4436;
+  color: #ffffff;
+}
+
+/* Clickable 2D CP Zoom Affordance */
+#cp-canvas {
+  cursor: zoom-in;
+  display: block;
+  border-radius: 5px;
+}
+
+/* Practice Mode Floating Bar */
+.practice-hud-bar {
+  position: absolute;
+  bottom: 48px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 9px;
+  border-radius: 999px;
+  background: var(--card, rgba(255, 253, 249, 0.94));
+  backdrop-filter: blur(10px);
+  border: 1px solid rgba(13, 148, 136, 0.42);
+  box-shadow: 0 4px 16px rgba(13, 148, 136, 0.18);
+  z-index: 19;
+  max-width: calc(100% - 20px);
+}
+
+.practice-badge {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #0f766e;
+  padding: 0 6px;
+  white-space: nowrap;
+}
+
+:root.dark .practice-badge {
+  color: #5eead4;
+}
+
+/* Unified Export Studio Tabs & Previews */
+.export-tabs {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 4px;
+  padding: 3px;
+  border-radius: 9px;
+  background: var(--background, #f3ede4);
+  border: 1px solid var(--border, rgba(120, 100, 80, 0.16));
+  margin-bottom: 13px;
+}
+
+.export-tab {
+  border: none;
+  background: transparent;
+  color: var(--muted-foreground, #78716c);
+  font-size: 12px;
+  font-weight: 650;
+  padding: 7px 6px;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+
+.export-tab.active {
+  background: var(--card, #ffffff);
+  color: var(--foreground, #1f1b18);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.10);
+}
+
+.png-preview-box {
+  width: 100%;
+  height: 220px;
+  border-radius: 10px;
+  border: 1px solid var(--border, rgba(120, 100, 80, 0.20));
+  margin-bottom: 12px;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  background-color: #f6f2eb;
+  background-image:
+    linear-gradient(45deg, rgba(120, 105, 90, 0.10) 25%, transparent 25%),
+    linear-gradient(-45deg, rgba(120, 105, 90, 0.10) 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, rgba(120, 105, 90, 0.10) 75%),
+    linear-gradient(-45deg, transparent 75%, rgba(120, 105, 90, 0.10) 75%);
+  background-size: 18px 18px;
+  background-position: 0 0, 0 9px, 9px -9px, -9px 0;
+}
+
+:root.dark .png-preview-box {
+  background-color: #1f1e24;
+  background-image:
+    linear-gradient(45deg, rgba(255, 255, 255, 0.06) 25%, transparent 25%),
+    linear-gradient(-45deg, rgba(255, 255, 255, 0.06) 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, rgba(255, 255, 255, 0.06) 75%),
+    linear-gradient(-45deg, transparent 75%, rgba(255, 255, 255, 0.06) 75%);
+}
+
+.png-preview-img {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+}
+
+.svg-hint {
+  margin: 0 0 10px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--muted-foreground, #78716c);
+}
+
+.cp-preview-stage {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 12px;
+  margin-bottom: 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border, rgba(120, 100, 80, 0.18));
+  background: var(--background, #f7f3ec);
+}
+
+.cp-preview-stage canvas {
+  max-width: 100%;
+  height: auto;
+  border-radius: 6px;
+}
+
+.cp-stats-lbl {
+  font-size: 11.5px;
+  font-weight: 650;
+  color: var(--muted-foreground, #57534e);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.cp-modal-card {
+  max-width: 460px;
+}
+
+/* My Works Gallery Modal */
+.works-card {
+  max-width: 560px;
+}
+
+.works-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 14px;
+}
+
+.works-list {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 9px;
+  max-height: 46dvh;
+  overflow-y: auto;
+}
+
+.work-item {
+  border: 1px solid var(--border, rgba(120, 100, 80, 0.18));
+  background: var(--background, #f7f3ec);
+  border-radius: 10px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.work-thumb {
+  width: 100%;
+  height: 108px;
+  object-fit: cover;
+  background: var(--card, #ffffff);
+  border-bottom: 1px solid var(--border, rgba(120, 100, 80, 0.12));
+}
+
+.work-thumb-placeholder {
+  width: 100%;
+  height: 108px;
+  display: grid;
+  place-items: center;
+  font-size: 24px;
+  color: var(--muted-foreground, #78716c);
+  background: var(--card, #ffffff);
+  border-bottom: 1px solid var(--border, rgba(120, 100, 80, 0.12));
+}
+
+.work-item-body {
+  padding: 8px 10px 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.work-item-title {
+  font-size: 12.5px;
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.work-item-meta {
+  font-size: 11px;
+  color: var(--muted-foreground, #78716c);
+}
+
+.work-item-actions {
+  display: flex;
+  gap: 5px;
+  margin-top: 2px;
+}
+
+.work-item-actions button {
+  flex: 1;
+  padding: 5px 8px;
+  font-size: 11.5px;
+}
+
+.works-empty {
+  grid-column: 1 / -1;
+  text-align: center;
+  padding: 28px 14px;
+  font-size: 12.5px;
+  color: var(--muted-foreground, #78716c);
+  border: 1px dashed var(--border, rgba(120, 100, 80, 0.26));
+  border-radius: 10px;
+}
+
+@media (max-width: 540px) {
+  .works-list {
+    grid-template-columns: 1fr;
+  }
+}
+
 

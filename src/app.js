@@ -8,10 +8,22 @@
 import { v3, sub, dot, cross, norm, polyNormal, screenToPlane, worldToCamera, projectPoint, splitPolygonByPlane } from './math3d.js';
 import { compilePlanarTimeline, compilePlanarStep, computeSnapPoints, computeAngleBisectorTargets, getScaleTicks, analyzeLineFoldSides, createInitialPaper, estimateBendRadius, bendTipOffset, paperAreaBySide, suggestGrabLayer, findUnfoldTargetForUV, uvPolyCentroid } from './planarEngine.js';
 import { ORIGAMI_CATALOG, PAPER_PRESETS } from './kinematicModels.js';
-import { renderOrigami3D, renderCreasePattern2D, computeLayerThick, isScreenPointOccluded } from './renderer3d.js';
+import { renderOrigami3D, renderCreasePattern2D, computeLayerThick, isScreenPointOccluded, PAPER_PATTERNS } from './renderer3d.js';
 import { GifEncoder } from './gifEncoder.js';
 import { UI_STRINGS, getInitialLang, saveLang, localizeModel } from './i18n.js';
 import { createPaperAudio } from './paperAudio.js';
+import {
+  saveDraftToStorage, loadDraftFromStorage, clearDraftFromStorage,
+  loadGalleryWorks, saveWorkToGallery, deleteWorkFromGallery,
+  buildPortableWorkPayload, encodeWorkShareHash, decodeWorkShareHash, parseWorkJsonText,
+  getSavedThemePref, saveThemePref, hasSeenCoachmark, markCoachmarkSeen,
+} from './studioStorage.js';
+import {
+  renderSnapshotPng, downloadDataUrl, downloadCreasePatternSvg, downloadWorkJson, slugifyFilename,
+} from './studioExporters.js';
+import {
+  extractStepPracticeGuides, matchStrokeToPracticeGuides,
+} from './practiceMode.js';
 
 export function initOrigamiStudio() {
   const initLang = getInitialLang();
@@ -21,13 +33,17 @@ export function initOrigamiStudio() {
     lang: initLang, // 'en' (default) | 'ko'
     mode: 'library', // 'library' | 'free'
     catalogFilter: 'all', // 'all' | 'model' | 'basic' | '3d' | 'advanced'
+    catalogSearch: '',
     selectedId: 'model-crane',
     frontColor: PAPER_PRESETS[0].front,
     backColor: PAPER_PRESETS[0].back,
+    paperPattern: 'washi', // 'washi' | 'asanoha' | 'dots' | 'stripes' | 'grid' | 'gradient'
     showGuides: true,
     showWireframe: false,
+    showXRay: false,
     showCP: true,
     autoOrbit: false,
+    themePref: getSavedThemePref(), // 'auto' | 'light' | 'dark'
     isDark: false,
     sheetOpen: false,
 
@@ -51,6 +67,8 @@ export function initOrigamiStudio() {
     freePaper: { presetId: 'square', width: 2.0, height: 2.0, rotationDeg: 0, cmW: 15, cmH: 15 },
     freeSteps: [],
     freeRedo: [],
+    activeWorkId: null,
+    freeResetBackup: null, // enables 1-step Undo right after New Sheet or Fork!
     freeTool: 'valley', // 'valley' | 'mountain' | 'precrease' | 'pleat' | 'insideReverse' | 'outsideReverse' | 'sink' | 'rabbitEar'
     freeFoldDir: 'valley', // 'valley' (toward Front +Z) | 'mountain' (toward Back -Z)
     freeInteractMode: 'line', // 'line' | 'drag' | 'orbit' | 'cut'
@@ -61,6 +79,18 @@ export function initOrigamiStudio() {
     lineScaleMode: 'tenth', // 'tenth' (10%) | 'third' (1/3·1/6) | 'eighth' (1/4·1/8)
     dismissedPostFoldStepIdx: -1,
     activeCamPreset: '3d',
+    coachMarkActive: !hasSeenCoachmark(),
+    coachMarkStart: 0,
+    activeExportTab: 'gif',
+    practice: {
+      active: false,
+      stepIdx: 0,
+      animatingTo: null,
+      guides: [],
+      strokeStart: null,
+      strokeEnd: null,
+      matchedFlashUntil: 0,
+    },
     restoredStepCount: 0,
     restoredToastShown: false,
 
@@ -160,11 +190,20 @@ export function initOrigamiStudio() {
       const val = t(el.dataset.i18nTitle);
       if (typeof val === 'string') el.title = val;
     });
+    document.querySelectorAll('[data-i18n-placeholder]').forEach((el) => {
+      const val = t(el.dataset.i18nPlaceholder);
+      if (typeof val === 'string') el.placeholder = val;
+    });
     document.querySelectorAll('[data-i18n-count]').forEach((el) => {
       el.textContent = t('countUnit', el.dataset.i18nCount);
     });
     document.querySelectorAll('[data-lang-opt]').forEach((el) => {
       el.classList.toggle('active', el.dataset.langOpt === state.lang);
+    });
+    const patNames = UI_STRINGS[state.lang]?.paperPatterns || {};
+    document.querySelectorAll('[data-pattern]').forEach((btn) => {
+      const nm = patNames[btn.dataset.pattern];
+      if (nm) btn.textContent = nm;
     });
   }
 
@@ -189,25 +228,37 @@ export function initOrigamiStudio() {
 
   const isMobileViewport = () => window.innerWidth <= 768;
 
-  // Detect light/dark theme dynamically
-  function detectTheme() {
+  // Complete Light / Dark theme controller (respects user toggle & OS prefers-color-scheme)
+  const darkMediaQuery = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
+  function applyTheme(pref = state.themePref) {
+    state.themePref = pref;
     const html = document.documentElement;
-    if (html.classList.contains('dark')) {
-      state.isDark = true;
-    } else if (html.classList.contains('light')) {
-      state.isDark = false;
-    } else {
-      const bg = getComputedStyle(document.documentElement).getPropertyValue('--background').trim();
-      if (bg && bg.startsWith('#')) {
-        const r = parseInt(bg.slice(1, 3), 16) || 240;
-        state.isDark = r < 110;
-      } else {
-        state.isDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
-      }
+    let dark = false;
+    if (pref === 'dark') dark = true;
+    else if (pref === 'light') dark = false;
+    else {
+      if (html.classList.contains('dark')) dark = true;
+      else if (html.classList.contains('light')) dark = false;
+      else dark = !!(darkMediaQuery && darkMediaQuery.matches);
     }
+    state.isDark = dark;
+    html.classList.toggle('dark', dark);
+    html.classList.toggle('light', !dark);
+    if ($('toggle-dark')) $('toggle-dark').classList.toggle('active', dark);
   }
-  detectTheme();
-  window.addEventListener('themechange', () => { detectTheme(); renderAll(); });
+  applyTheme(state.themePref);
+  if (darkMediaQuery && darkMediaQuery.addEventListener) {
+    darkMediaQuery.addEventListener('change', () => {
+      if (state.themePref === 'auto') { applyTheme('auto'); renderAll(); }
+    });
+  }
+  window.addEventListener('themechange', () => { applyTheme(state.themePref); renderAll(); });
+
+  function dismissCoachMark() {
+    if (!state.coachMarkActive) return;
+    state.coachMarkActive = false;
+    markCoachmarkSeen();
+  }
 
   // ---- Mobile Bottom Sheet Controls (+ Swipe-Down to Close) ----
   function openSheet() {
@@ -285,60 +336,71 @@ export function initOrigamiStudio() {
     }
   }
 
-  const DRAFT_KEY = 'origami3d_free_draft_v1';
   function saveFreeDraft() {
-    try {
-      if (state.freeSteps.length === 0) {
-        window.localStorage.removeItem(DRAFT_KEY);
-        return;
-      }
-      window.localStorage.setItem(DRAFT_KEY, JSON.stringify({
-        v: 1,
-        title: state.freeTitle,
-        paper: state.freePaper,
-        steps: state.freeSteps,
-        frontColor: state.frontColor,
-        backColor: state.backColor,
-        mirror: state.freeMirror,
-        foldDir: state.freeFoldDir,
-      }));
-    } catch {
-      // Ignore storage quota / private mode restrictions
+    saveDraftToStorage({
+      title: state.freeTitle,
+      paper: state.freePaper,
+      steps: state.freeSteps,
+      frontColor: state.frontColor,
+      backColor: state.backColor,
+      paperPattern: state.paperPattern,
+      mirror: state.freeMirror,
+      foldDir: state.freeFoldDir,
+    });
+  }
+
+  function applyLoadedWorkData(data, { workId = null, switchToFree = false, notify = '' } = {}) {
+    if (!data) return false;
+    state.freeSteps = JSON.parse(JSON.stringify(data.steps || []));
+    state.freeRedo = [];
+    state.freeResetBackup = null;
+    state.activeWorkId = workId;
+    if (data.paper && typeof data.paper.width === 'number') state.freePaper = { ...data.paper };
+    if (typeof data.title === 'string' && data.title.trim()) state.freeTitle = data.title;
+    if (typeof data.frontColor === 'string') {
+      state.frontColor = data.frontColor;
+      if ($('color-front')) $('color-front').value = data.frontColor;
     }
+    if (typeof data.backColor === 'string') {
+      state.backColor = data.backColor;
+      if ($('color-back')) $('color-back').value = data.backColor;
+    }
+    if (typeof data.paperPattern === 'string') {
+      state.paperPattern = data.paperPattern;
+    }
+    state.freeMirror = !!data.mirror;
+    if (data.foldDir === 'mountain' || data.foldDir === 'valley') {
+      state.freeFoldDir = data.foldDir;
+      if (state.freeTool === 'valley' || state.freeTool === 'mountain') {
+        state.freeTool = data.foldDir;
+      }
+    }
+    if (switchToFree) {
+      exitPracticeMode(false);
+      state.mode = 'free';
+      state.playing = false;
+      clearInteractiveDraft();
+      rebuildCompiledTimeline();
+      state.playPos = state.freeSteps.length;
+      const bounds = getCurrentPaperBounds();
+      state.targetCamera = { yaw: 0.0, pitch: 0.14, distance: idealDistanceForRadius(bounds.radius), target: bounds.center };
+      renderPaperSwatches();
+      saveFreeDraft();
+      syncUI();
+    }
+    if (notify) showToast(notify, 2400);
+    return true;
   }
 
   function loadFreeDraft() {
-    try {
-      const raw = window.localStorage.getItem(DRAFT_KEY);
-      if (!raw) return;
-      const data = JSON.parse(raw);
-      if (!data || !Array.isArray(data.steps) || data.steps.length === 0) return;
-      state.freeSteps = data.steps;
-      if (data.paper && typeof data.paper.width === 'number') state.freePaper = data.paper;
-      if (typeof data.title === 'string' && data.title.trim()) state.freeTitle = data.title;
-      if (typeof data.frontColor === 'string') {
-        state.frontColor = data.frontColor;
-        if ($('color-front')) $('color-front').value = data.frontColor;
-      }
-      if (typeof data.backColor === 'string') {
-        state.backColor = data.backColor;
-        if ($('color-back')) $('color-back').value = data.backColor;
-      }
-      state.freeMirror = !!data.mirror;
-      if (data.foldDir === 'mountain' || data.foldDir === 'valley') {
-        state.freeFoldDir = data.foldDir;
-        if (state.freeTool === 'valley' || state.freeTool === 'mountain') {
-          state.freeTool = data.foldDir;
-        }
-      }
-      state.restoredStepCount = data.steps.length;
-    } catch {
-      // Ignore corrupted localStorage draft
-    }
+    const data = loadDraftFromStorage();
+    if (!data) return;
+    applyLoadedWorkData(data, { switchToFree: false });
+    state.restoredStepCount = data.steps.length;
   }
 
   function clearFreeDraft() {
-    try { window.localStorage.removeItem(DRAFT_KEY); } catch {}
+    clearDraftFromStorage();
   }
 
   function preserveDrawnLineOrClear() {
@@ -526,8 +588,75 @@ export function initOrigamiStudio() {
     return computePaperBounds(frame.faces);
   }
 
+  // ---- Interactive Library Follow-Along Practice Mode ----
+  function refreshPracticeGuides() {
+    if (!state.practice.active || state.mode !== 'library') {
+      state.practice.guides = [];
+      return;
+    }
+    const model = getActiveModel();
+    state.practice.guides = extractStepPracticeGuides(model, state.practice.stepIdx, state.compiledPlanar);
+  }
+
+  function startPracticeMode() {
+    if (state.mode !== 'library') return;
+    const model = getActiveModel();
+    if (!model.steps || model.steps.length === 0) return;
+    state.playing = false;
+    state.playPos = 0;
+    state.practice.active = true;
+    state.practice.stepIdx = 0;
+    state.practice.animatingTo = null;
+    state.practice.strokeStart = null;
+    state.practice.strokeEnd = null;
+    state.practice.matchedFlashUntil = 0;
+    refreshPracticeGuides();
+    if (isMobileViewport()) closeSheet();
+    syncUI();
+  }
+
+  function exitPracticeMode(doSync = true) {
+    if (!state.practice.active) return;
+    state.practice.active = false;
+    state.practice.animatingTo = null;
+    state.practice.guides = [];
+    state.practice.strokeStart = null;
+    state.practice.strokeEnd = null;
+    if (doSync) syncUI();
+  }
+
+  function advancePracticeStep(autoFolded = false) {
+    if (!state.practice.active) return;
+    const total = getActiveModel().steps.length;
+    const targetPos = Math.min(total, state.practice.stepIdx + 1);
+    state.practice.animatingTo = targetPos;
+    state.practice.strokeStart = null;
+    state.practice.strokeEnd = null;
+    state.practice.matchedFlashUntil = performance.now() + 420;
+    paperAudio.crease(0.8);
+    triggerHaptic(12);
+    if (!autoFolded) {
+      if (targetPos >= total) showToast(t('practiceComplete'), 2800);
+      else showToast(t('practiceStepDone', state.practice.stepIdx + 1), 1500);
+    }
+    syncPracticeHud();
+  }
+
+  function syncPracticeHud() {
+    const bar = $('practice-hud-bar');
+    if (!bar) return;
+    const active = state.mode === 'library' && state.practice.active;
+    bar.style.display = active ? 'flex' : 'none';
+    if (!active) return;
+    const total = getActiveModel().steps.length;
+    const cur = Math.min(total, state.practice.stepIdx + 1);
+    const lbl = $('practice-progress-lbl');
+    if (lbl) lbl.textContent = `${t('practiceTitle')} ${cur}/${total}`;
+  }
+
   // ---- Model & Mode Switching ----
   function selectLibraryModel(id, autoPlay = true) {
+    exitPracticeMode(false);
     state.mode = 'library';
     state.selectedId = id;
     state.activeCamPreset = '3d';
@@ -549,6 +678,7 @@ export function initOrigamiStudio() {
   function switchMode(newMode) {
     finishSettleNow();
     if (state.mode === newMode) return;
+    exitPracticeMode(false);
     state.mode = newMode;
     state.userZoomScale = 1.0;
     clearInteractiveDraft();
@@ -557,6 +687,9 @@ export function initOrigamiStudio() {
       state.playing = false;
       state.playPos = state.freeSteps.length;
       state.activeCamPreset = 'front';
+      if (state.coachMarkActive && !state.coachMarkStart) {
+        state.coachMarkStart = performance.now();
+      }
       const bounds = getCurrentPaperBounds();
       state.targetCamera = {
         yaw: 0.0,
@@ -701,6 +834,8 @@ export function initOrigamiStudio() {
 
   // ---- Free Fold Actions ----
   function addFreeStep(step, startOffsetT = 0, alreadyFolded = false, keepRedo = false) {
+    dismissCoachMark();
+    state.freeResetBackup = null;
     if (!alreadyFolded) finishSettleNow();
     const prevRedo = state.freeRedo;
     state.freeSteps.push(step);
@@ -836,6 +971,29 @@ export function initOrigamiStudio() {
 
   function undoFreeStep() {
     finishSettleNow();
+    if (state.freeSteps.length === 0 && state.freeResetBackup) {
+      const snap = state.freeResetBackup;
+      state.freeResetBackup = null;
+      state.freeSteps = snap.steps;
+      state.freeRedo = snap.redo || [];
+      state.freeTitle = snap.title;
+      state.freePaper = snap.paper;
+      state.frontColor = snap.frontColor;
+      state.backColor = snap.backColor;
+      state.paperPattern = snap.paperPattern || 'washi';
+      state.activeWorkId = snap.activeWorkId || null;
+      if ($('color-front')) $('color-front').value = state.frontColor;
+      if ($('color-back')) $('color-back').value = state.backColor;
+      clearInteractiveDraft();
+      rebuildCompiledTimeline();
+      state.playing = false;
+      state.playPos = state.freeSteps.length;
+      renderPaperSwatches();
+      saveFreeDraft();
+      syncUI();
+      showToast(t('toastNewSheetRestored'), 1800);
+      return;
+    }
     if (state.freeSteps.length === 0) return;
     state.freeRedo.push(state.freeSteps.pop());
     clearInteractiveDraft();
@@ -844,6 +1002,23 @@ export function initOrigamiStudio() {
     state.playPos = state.freeSteps.length;
     saveFreeDraft();
     syncUI();
+  }
+
+  function forkFreeFromStep(keepCount) {
+    finishSettleNow();
+    if (state.mode !== 'free') return;
+    const n = Math.max(0, Math.min(state.freeSteps.length, Math.floor(keepCount)));
+    if (n >= state.freeSteps.length) return;
+    const removed = state.freeSteps.splice(n);
+    // Push removed tail onto redo stack in reverse order so Ctrl+Y / Redo restores step-by-step!
+    state.freeRedo = removed.slice().reverse();
+    clearInteractiveDraft();
+    rebuildCompiledTimeline();
+    state.playing = false;
+    state.playPos = state.freeSteps.length;
+    saveFreeDraft();
+    syncUI();
+    showToast(t('toastForkedStep', n), 2200);
   }
 
   function redoFreeStep() {
@@ -941,8 +1116,21 @@ export function initOrigamiStudio() {
 
   function resetFreeStudio() {
     finishSettleNow();
+    if (state.freeSteps.length > 0) {
+      state.freeResetBackup = {
+        steps: JSON.parse(JSON.stringify(state.freeSteps)),
+        redo: JSON.parse(JSON.stringify(state.freeRedo)),
+        title: state.freeTitle,
+        paper: { ...state.freePaper },
+        frontColor: state.frontColor,
+        backColor: state.backColor,
+        paperPattern: state.paperPattern,
+        activeWorkId: state.activeWorkId,
+      };
+    }
     state.freeSteps = [];
     state.freeRedo = [];
+    state.activeWorkId = null;
     state.userZoomScale = 1.0;
     state.restoredStepCount = 0;
     clearInteractiveDraft();
@@ -2592,6 +2780,20 @@ export function initOrigamiStudio() {
       return;
     }
 
+    if (state.mode === 'free') {
+      dismissCoachMark();
+    }
+
+    // Library Follow-Along Practice Mode: trace along the glowing dashed fold line to fold each step!
+    if (state.mode === 'library' && state.practice.active && lastCam && state.practice.animatingTo === null) {
+      if (state.practice.guides.length > 0 && pickFrontMostFaceAt(x, y)) {
+        gestureMode = 'practice-trace';
+        state.practice.strokeStart = { x, y };
+        state.practice.strokeEnd = { x, y };
+        return;
+      }
+    }
+
     // Scissors: a straight snip can start anywhere (even off the paper, like real scissors)
     if (state.mode === 'free' && state.freeInteractMode === 'cut' && lastCam && state.compiledPlanar) {
       if (state.playPos < state.freeSteps.length) {
@@ -2893,6 +3095,13 @@ export function initOrigamiStudio() {
       return;
     }
 
+    // 2c. Library Practice Mode live trace stroke
+    if (gestureMode === 'practice-trace' && state.practice.active) {
+      if (Math.hypot(x - dragStartX, y - dragStartY) > 6) dragMoved = true;
+      state.practice.strokeEnd = { x, y };
+      return;
+    }
+
     // 3. Camera Orbit drag
     if (gestureMode === 'orbit' && activePointers.size === 1) {
       const dx = x - dragLastX;
@@ -3023,6 +3232,23 @@ export function initOrigamiStudio() {
           } else {
             unfoldAtScreenPoint(tf.midX, tf.midY, { all: false });
           }
+        }
+      }
+      return;
+    }
+
+    if (gestureMode === 'practice-trace') {
+      gestureMode = 'none';
+      const stA = state.practice.strokeStart;
+      const stB = state.practice.strokeEnd;
+      state.practice.strokeStart = null;
+      state.practice.strokeEnd = null;
+      if (state.practice.active && stA && stB && lastCam) {
+        const res = matchStrokeToPracticeGuides(stA, stB, state.practice.guides, lastCam, w, h);
+        if (res.matched) {
+          advancePracticeStep(false);
+        } else if (Math.hypot(stB.x - stA.x, stB.y - stA.y) >= 24) {
+          showToast(t('practiceTryAgain'), 1700);
         }
       }
       return;
@@ -3261,7 +3487,10 @@ export function initOrigamiStudio() {
     if (e.key === 'Escape') {
       if ($('shortcuts-modal')?.classList.contains('open')) { closeShortcutsModal(); return; }
       if ($('gif-modal')?.classList.contains('open')) { closeGifModal(); return; }
+      if ($('works-modal')?.classList.contains('open')) { closeWorksModal(); return; }
+      if ($('cp-modal')?.classList.contains('open')) { closeCpModal(); return; }
       if (state.sheetOpen) { closeSheet(); return; }
+      if (state.mode === 'library' && state.practice.active) { exitPracticeMode(true); return; }
       if (state.mode === 'free') {
         clearInteractiveDraft();
         updateFreeBanner();
@@ -3368,17 +3597,19 @@ export function initOrigamiStudio() {
     advEl.innerHTML = '';
 
     const f = state.catalogFilter;
-    $('sec-models').style.display = (f === 'all' || f === 'model') ? 'block' : 'none';
-    $('sec-basic').style.display = (f === 'all' || f === 'basic') ? 'block' : 'none';
-    $('sec-3d').style.display = (f === 'all' || f === '3d') ? 'block' : 'none';
-    $('sec-advanced').style.display = (f === 'all' || f === 'advanced') ? 'block' : 'none';
+    const q = (state.catalogSearch || '').trim().toLowerCase();
 
     document.querySelectorAll('[data-filter]').forEach(ch => {
       ch.classList.toggle('active', ch.dataset.filter === f);
     });
 
+    let cModels = 0, cBasic = 0, c3d = 0, cAdv = 0;
     for (const rawItem of ORIGAMI_CATALOG) {
       const item = localizeModel(rawItem, state.lang);
+      if (q) {
+        const hay = `${item.displayName} ${item.displaySub} ${item.name || ''} ${item.enName || ''} ${item.displaySummary || ''}`.toLowerCase();
+        if (!hay.includes(q)) continue;
+      }
       const btn = document.createElement('button');
       btn.className = `catalog-item ${state.selectedId === item.id ? 'active' : ''}`;
       btn.innerHTML = `
@@ -3389,11 +3620,16 @@ export function initOrigamiStudio() {
         <div class="catalog-item-sub">${item.displaySub} · ${t('stepCountUnit', item.steps.length)}</div>
       `;
       btn.addEventListener('click', () => selectLibraryModel(item.id, true));
-      if (item.category === 'model') modelsEl.appendChild(btn);
-      else if (item.group === 'basic') basicEl.appendChild(btn);
-      else if (item.group === '3d') t3dEl.appendChild(btn);
-      else advEl.appendChild(btn);
+      if (item.category === 'model') { modelsEl.appendChild(btn); cModels++; }
+      else if (item.group === 'basic') { basicEl.appendChild(btn); cBasic++; }
+      else if (item.group === '3d') { t3dEl.appendChild(btn); c3d++; }
+      else { advEl.appendChild(btn); cAdv++; }
     }
+
+    $('sec-models').style.display = ((f === 'all' || f === 'model') && cModels > 0) ? 'block' : 'none';
+    $('sec-basic').style.display = ((f === 'all' || f === 'basic') && cBasic > 0) ? 'block' : 'none';
+    $('sec-3d').style.display = ((f === 'all' || f === '3d') && c3d > 0) ? 'block' : 'none';
+    $('sec-advanced').style.display = ((f === 'all' || f === 'advanced') && cAdv > 0) ? 'block' : 'none';
   }
 
   function renderPaperSwatches() {
@@ -3533,6 +3769,19 @@ export function initOrigamiStudio() {
 
     const isLine = state.freeInteractMode === 'line';
     const lineReady = isLine && !!(state.pickP1 && state.pickP2);
+
+    // 0. If user scrubbed timeline to an earlier step, offer 1-tap "Fork from Step N"!
+    const scrubbedStep = Math.floor(state.playPos + 0.001);
+    if (!state.playing && state.freeSteps.length > 0 && scrubbedStep < state.freeSteps.length && !state.pickP1) {
+      bar.style.display = 'flex';
+      const sig = `fork:${state.lang}:${scrubbedStep}`;
+      if (sig !== lastCtxBarSig) {
+        lastCtxBarSig = sig;
+        bar.innerHTML = `<button class="ctx-chip active-skill" data-ctx-fork="${scrubbedStep}">✂ ${t('forkStepBtn', scrubbedStep)}</button>`;
+      }
+      return;
+    }
+
     const rawLastEdit = (!state.pickP1 && !state.pleatFirstLine) ? getLastEditableFoldStep() : null;
     const lastEdit = (rawLastEdit && rawLastEdit.index !== state.dismissedPostFoldStepIdx) ? rawLastEdit : null;
     if (!isLine && !lastEdit) {
@@ -3665,7 +3914,14 @@ export function initOrigamiStudio() {
   function updateFreeBanner() {
     const banner = $('free-guide-banner');
     if (state.mode !== 'free') {
-      banner.style.display = 'none';
+      if (state.mode === 'library' && state.practice.active) {
+        const total = getActiveModel().steps.length;
+        const cur = Math.min(total, state.practice.stepIdx + 1);
+        banner.style.display = 'flex';
+        $('free-guide-text').textContent = t('practiceBanner', cur, total);
+      } else {
+        banner.style.display = 'none';
+      }
       updateFreeContextBar();
       return;
     }
@@ -3797,6 +4053,15 @@ export function initOrigamiStudio() {
         // Fallback for older browsers
       }
     }
+    if (state.mode === 'free') updateFreeContextBar();
+  }
+
+  function syncWorksBadge() {
+    const badge = $('works-count-badge');
+    if (!badge) return;
+    const count = loadGalleryWorks().length;
+    badge.textContent = String(count);
+    badge.style.display = count > 0 ? 'inline-grid' : 'none';
   }
 
   function syncMobileBar() {
@@ -3816,8 +4081,9 @@ export function initOrigamiStudio() {
     dirBtn.textContent = isMountain ? t('mobMountain') : t('mobValley');
     dirBtn.classList.toggle('mountain', isMountain);
     const canUnfold = (state.compiledPlanar?.activeFoldCount || 0) > 0;
+    const canUndo = state.freeSteps.length > 0 || !!state.freeResetBackup;
     $('mob-unfold').disabled = !canUnfold;
-    $('mob-undo').disabled = state.freeSteps.length === 0;
+    $('mob-undo').disabled = !canUndo;
     $('mob-redo').disabled = state.freeRedo.length === 0;
   }
 
@@ -3850,8 +4116,9 @@ export function initOrigamiStudio() {
       $('qbtn-mirror').classList.toggle('active-mirror', state.freeMirror);
     }
     const canUnfold = (state.compiledPlanar?.activeFoldCount || 0) > 0;
+    const canUndo = state.freeSteps.length > 0 || !!state.freeResetBackup;
     if ($('qbtn-unfold')) $('qbtn-unfold').disabled = !canUnfold;
-    if ($('qbtn-undo')) $('qbtn-undo').disabled = state.freeSteps.length === 0;
+    if ($('qbtn-undo')) $('qbtn-undo').disabled = !canUndo;
     if ($('qbtn-redo')) $('qbtn-redo').disabled = state.freeRedo.length === 0;
   }
 
@@ -3869,6 +4136,7 @@ export function initOrigamiStudio() {
     const infoCard = $('library-info-card');
     if (state.mode === 'library') {
       const canBranch = typeof model.evaluate !== 'function';
+      const inPractice = state.practice.active;
       infoCard.innerHTML = `
         <div class="info-head">
           <span class="info-badge">${model.displayBadge}</span>
@@ -3877,8 +4145,13 @@ export function initOrigamiStudio() {
         <p class="info-summary">${model.displaySummary}</p>
         ${model.displaySymbol ? `<div class="info-meta"><b>${t('metaSymbol')}</b> ${model.displaySymbol}</div>` : ''}
         ${model.displayUsage ? `<div class="info-meta"><b>${t('metaUsage')}</b> ${model.displayUsage}</div>` : ''}
-        ${canBranch ? `<button id="btn-branch-free" class="btn-secondary full-w" style="margin-top:8px;">${t('btnBranchFree')}</button>` : ''}
+        <div class="info-actions">
+          <button id="btn-practice-toggle" class="${inPractice ? 'btn-secondary' : 'btn-primary'} full-w">${inPractice ? t('btnPracticeExit') : t('btnPracticeStart')}</button>
+          ${canBranch ? `<button id="btn-branch-free" class="btn-secondary full-w">${t('btnBranchFree')}</button>` : ''}
+        </div>
       `;
+      const practiceBtn = $('btn-practice-toggle');
+      if (practiceBtn) practiceBtn.addEventListener('click', () => (state.practice.active ? exitPracticeMode(true) : startPracticeMode()));
       const branchBtn = $('btn-branch-free');
       if (branchBtn) branchBtn.addEventListener('click', branchCurrentToFreeStudio);
     }
@@ -3933,7 +4206,9 @@ export function initOrigamiStudio() {
       if ($('paper-summary')) {
         const ps = state.freePaper || {};
         const presetKey = PAPER_SIZE_PRESETS[ps.presetId]?.nameKey;
-        $('paper-summary').textContent = `${presetKey ? t(presetKey) : t('psCustom')} · ${formatRatioLabel(ps)}`;
+        const patNames = UI_STRINGS[state.lang]?.paperPatterns || {};
+        const patSuffix = state.paperPattern !== 'washi' ? ` · ${patNames[state.paperPattern] || state.paperPattern}` : '';
+        $('paper-summary').textContent = `${presetKey ? t(presetKey) : t('psCustom')} · ${formatRatioLabel(ps)}${patSuffix}`;
       }
       document.querySelectorAll('[data-interact]').forEach(b => {
         b.classList.toggle('active', b.dataset.interact === state.freeInteractMode);
@@ -3941,6 +4216,9 @@ export function initOrigamiStudio() {
       const activePreset = state.freePaper?.presetId || 'square';
       document.querySelectorAll('[data-paper-size]').forEach(b => {
         b.classList.toggle('active', b.dataset.paperSize === activePreset);
+      });
+      document.querySelectorAll('[data-pattern]').forEach(b => {
+        b.classList.toggle('active', b.dataset.pattern === state.paperPattern);
       });
       if ($('paper-ratio-badge')) {
         $('paper-ratio-badge').textContent = formatRatioLabel(state.freePaper);
@@ -3958,6 +4236,10 @@ export function initOrigamiStudio() {
 
     syncCpOverlayVisibility();
     syncCamButtons();
+    syncPracticeHud();
+    syncWorksBadge();
+    if ($('toggle-xray')) $('toggle-xray').classList.toggle('active', state.showXRay);
+    if ($('toggle-dark')) $('toggle-dark').classList.toggle('active', state.isDark);
     // Free Fold: the step card stays a slim title line (the guide pill explains what to do)
     document.querySelector('.work-card')?.classList.toggle('compact', state.mode === 'free');
     renderCatalogList();
@@ -4084,16 +4366,40 @@ export function initOrigamiStudio() {
 
     const totalSteps = getActiveModel().steps.length;
     const isFinishedFinal = totalSteps > 0 && state.playPos >= totalSteps - 0.005 && !state.dragFoldActive && !state.angleScrubActive;
+    const nowMs = performance.now();
+
+    const practiceOverlay = (state.mode === 'library' && state.practice.active && state.practice.guides.length > 0 && state.practice.animatingTo === null)
+      ? {
+          guides: state.practice.guides,
+          strokeStart: state.practice.strokeStart,
+          strokeEnd: state.practice.strokeEnd,
+          matched: nowMs < state.practice.matchedFlashUntil,
+          pulsePhase: nowMs / 1000,
+          label: t('practiceTraceHint'),
+        }
+      : null;
+
+    const coachMark = (state.mode === 'free' && state.coachMarkActive && state.freeSteps.length === 0 && !state.pickP1 && !state.dragFoldActive && state.freeInteractMode === 'line')
+      ? {
+          phase: ((nowMs - (state.coachMarkStart || nowMs)) / 3600) % 1,
+          labelDraw: t('coachDraw'),
+          labelTap: t('coachTap'),
+        }
+      : null;
 
     lastCam = renderOrigami3D(ctx, w, h, frame, {
       camera: state.camera,
       frontColor: state.frontColor,
       backColor: state.backColor,
+      paperPattern: state.paperPattern,
       isDark: state.isDark,
-      showGuides: state.showGuides && !isFinishedFinal && !state.dragFoldActive && !state.angleScrubActive,
+      showGuides: state.showGuides && !practiceOverlay && !isFinishedFinal && !state.dragFoldActive && !state.angleScrubActive,
       showWireframe: state.showWireframe,
+      showXRay: state.showXRay,
       showShadow: true,
       freeOverlay,
+      practiceOverlay,
+      coachMark,
       creaseFlash,
     });
 
@@ -4110,6 +4416,30 @@ export function initOrigamiStudio() {
     lastTime = now;
     stepSettle(dt);
     stepDragPhysics(dt, now);
+
+    // Practice Mode smooth step animation after user matches a guide line
+    if (state.mode === 'library' && state.practice.active && state.practice.animatingTo !== null) {
+      const targetPos = state.practice.animatingTo;
+      state.playPos += dt * 1.15;
+      if (state.playPos >= targetPos) {
+        state.playPos = targetPos;
+        state.practice.animatingTo = null;
+        const totalP = getActiveModel().steps.length;
+        if (targetPos >= totalP) {
+          state.practice.active = false;
+          state.practice.guides = [];
+          syncUI();
+        } else {
+          state.practice.stepIdx = Math.floor(targetPos);
+          refreshPracticeGuides();
+          syncPlaybackControls();
+          syncPracticeHud();
+          updateFreeBanner();
+        }
+      } else {
+        syncPlaybackControls();
+      }
+    }
 
     // Touch Long-Press hold-to-unfold progress & trigger
     if (state.unfoldHold) {
@@ -4210,8 +4540,69 @@ export function initOrigamiStudio() {
     requestAnimationFrame(tick);
   }
 
-  // ---- FULL-PROCESS GIF EXPORT STUDIO ----
-  function openGifModal() {
+  // ---- UNIFIED EXPORT STUDIO (GIF · 3D PNG · PRINTABLE 2D SVG) ----
+  function getActivePaperAspect() {
+    const pSpec = state.mode === 'free' ? state.freePaper : (getActiveModel().paper || { width: 2, height: 2 });
+    return (pSpec?.width || 2) / (pSpec?.height || 2);
+  }
+
+  function renderCreaseStatsAndCanvas(targetCanvas, targetStatsEl) {
+    if (!targetCanvas) return;
+    const frame = evaluateAtPos(state.playPos);
+    const creases = frame?.creases || [];
+    const aspect = getActivePaperAspect();
+    const cctx = targetCanvas.getContext('2d');
+    renderCreasePattern2D(cctx, targetCanvas.width, creases, state.isDark, aspect, frame.faces, frame.cuts);
+    if (targetStatsEl) {
+      let vCount = 0, mCount = 0;
+      for (const c of creases) {
+        if (c.type === 'mountain') mCount++;
+        else vCount++;
+      }
+      targetStatsEl.textContent = t('cpStats', vCount, mCount);
+    }
+  }
+
+  function refreshPngExportPreview() {
+    const img = $('png-preview-img');
+    if (!img) return;
+    const [pw, ph] = ($('png-resolution')?.value || '1280x960').split('x').map(Number);
+    const transparentBg = !!$('png-transparent')?.checked;
+    const frame = evaluateAtPos(state.playPos);
+    const previewW = 520;
+    const previewH = Math.round((previewW * ph) / pw);
+    const snap = renderSnapshotPng(frame, {
+      width: previewW,
+      height: previewH,
+      transparentBg,
+      camera: state.camera,
+      frontColor: state.frontColor,
+      backColor: state.backColor,
+      paperPattern: state.paperPattern,
+      isDark: state.isDark,
+      showGuides: false,
+      showWireframe: state.showWireframe,
+      showXRay: state.showXRay,
+      showShadow: !transparentBg,
+    });
+    img.src = snap.dataUrl;
+  }
+
+  function switchExportTab(tabId) {
+    state.activeExportTab = tabId;
+    document.querySelectorAll('[data-export-tab]').forEach(btn => {
+      const act = btn.dataset.exportTab === tabId;
+      btn.classList.toggle('active', act);
+      btn.setAttribute('aria-selected', String(act));
+    });
+    if ($('export-pane-gif')) $('export-pane-gif').style.display = tabId === 'gif' ? 'block' : 'none';
+    if ($('export-pane-png')) $('export-pane-png').style.display = tabId === 'png' ? 'block' : 'none';
+    if ($('export-pane-svg')) $('export-pane-svg').style.display = tabId === 'svg' ? 'block' : 'none';
+    if (tabId === 'png') refreshPngExportPreview();
+    if (tabId === 'svg') renderCreaseStatsAndCanvas($('export-svg-canvas'), $('export-svg-stats'));
+  }
+
+  function openGifModal(defaultTab = 'gif') {
     closeSheet();
     const model = getLocalizedActiveModel();
     $('gif-modal').classList.add('open');
@@ -4220,13 +4611,140 @@ export function initOrigamiStudio() {
     $('gif-result-wrap').style.display = 'none';
     $('gif-start-btn').disabled = false;
     $('gif-start-btn').textContent = t('gifStartBtn');
-    // The work title is the GIF caption: edit it here, in Free Fold only
     if ($('gif-title-field')) $('gif-title-field').style.display = state.mode === 'free' ? '' : 'none';
+    switchExportTab(defaultTab);
   }
 
   function closeGifModal() {
     if (state.gifBusy) state.gifCancel = true;
     $('gif-modal').classList.remove('open');
+  }
+
+  function exportCurrentCreaseSvg() {
+    const model = getLocalizedActiveModel();
+    const frame = evaluateAtPos(state.playPos);
+    const pSpec = state.mode === 'free' ? state.freePaper : (getActiveModel().paper || { width: 2, height: 2 });
+    downloadCreasePatternSvg(frame.creases || [], {
+      title: model.displayName,
+      paperAspect: getActivePaperAspect(),
+      faces: frame.faces,
+      cuts: frame.cuts,
+      valleyLabel: t('cpValley'),
+      mountainLabel: t('cpMountain'),
+      ratioLabel: formatRatioLabel(pSpec),
+    });
+  }
+
+  // ---- 2D CREASE PATTERN ZOOM MODAL (Desktop & Mobile) ----
+  function openCpModal() {
+    closeViewMenu();
+    closeSheet();
+    $('cp-modal')?.classList.add('open');
+    renderCreaseStatsAndCanvas($('cp-modal-canvas'), $('cp-modal-stats'));
+  }
+
+  function closeCpModal() {
+    $('cp-modal')?.classList.remove('open');
+  }
+
+  // ---- MY ORIGAMI WORKS GALLERY & SHARING ----
+  function captureWorkThumbnail() {
+    try {
+      const frame = evaluateAtPos(state.playPos);
+      const snap = renderSnapshotPng(frame, {
+        width: 240,
+        height: 150,
+        transparentBg: false,
+        camera: state.camera,
+        frontColor: state.frontColor,
+        backColor: state.backColor,
+        paperPattern: state.paperPattern,
+        isDark: state.isDark,
+        showGuides: false,
+        showShadow: true,
+      });
+      return snap.dataUrl;
+    } catch {
+      return '';
+    }
+  }
+
+  function getCurrentPortableWork() {
+    if (state.mode === 'free') {
+      return {
+        id: state.activeWorkId,
+        title: state.freeTitle || t('defaultFreeTitle'),
+        paper: state.freePaper,
+        frontColor: state.frontColor,
+        backColor: state.backColor,
+        paperPattern: state.paperPattern,
+        steps: state.freeSteps,
+      };
+    }
+    const model = getActiveModel();
+    const loc = getLocalizedActiveModel();
+    return {
+      id: null,
+      title: loc.displayName,
+      paper: model.paper || { presetId: 'square', width: 2, height: 2, rotationDeg: 0, cmW: 15, cmH: 15 },
+      frontColor: state.frontColor,
+      backColor: state.backColor,
+      paperPattern: state.paperPattern,
+      steps: typeof model.evaluate === 'function' ? [] : (model.steps || []),
+    };
+  }
+
+  function renderWorksList() {
+    const listEl = $('works-list');
+    if (!listEl) return;
+    const works = loadGalleryWorks();
+    syncWorksBadge();
+    if (works.length === 0) {
+      listEl.innerHTML = `<div class="works-empty">${t('worksEmpty')}</div>`;
+      return;
+    }
+    listEl.innerHTML = '';
+    for (const w of works) {
+      const card = document.createElement('div');
+      card.className = 'work-item';
+      const ratio = formatRatioLabel(w.paper);
+      const meta = t('worksStepsMeta', (w.steps || []).length, ratio);
+      const thumbHtml = w.thumb
+        ? `<img class="work-thumb" src="${w.thumb}" alt="" />`
+        : `<div class="work-thumb-placeholder">❖</div>`;
+      card.innerHTML = `
+        ${thumbHtml}
+        <div class="work-item-body">
+          <div class="work-item-title"></div>
+          <div class="work-item-meta">${meta}</div>
+          <div class="work-item-actions">
+            <button class="btn-primary" data-work-load="${w.id}">${t('worksLoad')}</button>
+            <button class="btn-secondary" data-work-del="${w.id}">${t('worksDelete')}</button>
+          </div>
+        </div>
+      `;
+      card.querySelector('.work-item-title').textContent = w.title || t('defaultFreeTitle');
+      card.querySelector('[data-work-load]').addEventListener('click', () => {
+        applyLoadedWorkData(w, { workId: w.id, switchToFree: true, notify: t('toastWorkLoaded', w.title) });
+        closeWorksModal();
+      });
+      card.querySelector('[data-work-del]').addEventListener('click', () => {
+        deleteWorkFromGallery(w.id);
+        if (state.activeWorkId === w.id) state.activeWorkId = null;
+        renderWorksList();
+      });
+      listEl.appendChild(card);
+    }
+  }
+
+  function openWorksModal() {
+    closeSheet();
+    renderWorksList();
+    $('works-modal')?.classList.add('open');
+  }
+
+  function closeWorksModal() {
+    $('works-modal')?.classList.remove('open');
   }
 
   async function runFullProcessGifExport() {
@@ -4339,9 +4857,9 @@ export function initOrigamiStudio() {
 
       renderOrigami3D(offCtx, gw, gh, frameData, {
         camera: { yaw: item.yaw, pitch: item.pitch, distance: gifDist, target: { ...gifTarget } },
-        frontColor: state.frontColor, backColor: state.backColor, isDark: state.isDark,
+        frontColor: state.frontColor, backColor: state.backColor, paperPattern: state.paperPattern, isDark: state.isDark,
         showGuides: state.showGuides && item.progress < 1.0,
-        showWireframe: state.showWireframe, showShadow: true,
+        showWireframe: state.showWireframe, showXRay: state.showXRay, showShadow: true,
         hudOverlay: includeHud
           ? { title: model.displayName, stepLabel: item.label, technique: item.technique, stepNum: item.stepNum, totalSteps, progress: item.progress }
           : null,
@@ -4358,7 +4876,7 @@ export function initOrigamiStudio() {
     const bytes = encoder.finish();
     if (state.gifBlobUrl) URL.revokeObjectURL(state.gifBlobUrl);
     state.gifBlobUrl = URL.createObjectURL(new Blob([bytes], { type: 'image/gif' }));
-    state.gifFileName = `${(model.enName || model.id || 'origami').toLowerCase().replace(/[^a-z0-9]+/g, '-')}-3d-process.gif`;
+    state.gifFileName = `${slugifyFilename(model.enName || model.id || 'origami')}-3d-process.gif`;
 
     $('gif-preview-img').src = state.gifBlobUrl;
     $('gif-meta-info').textContent = t(
@@ -4402,7 +4920,7 @@ export function initOrigamiStudio() {
     setFoldDir(state.freeFoldDir === 'mountain' ? 'valley' : 'mountain');
   });
 
-  // View & color controls
+  // View, X-Ray, Dark Mode & color controls
   $('color-front').addEventListener('input', (e) => { state.frontColor = e.target.value; renderPaperSwatches(); saveFreeDraft(); });
   $('color-back').addEventListener('input', (e) => { state.backColor = e.target.value; renderPaperSwatches(); saveFreeDraft(); });
   if ($('btn-swap-colors')) $('btn-swap-colors').addEventListener('click', swapPaperColors);
@@ -4419,7 +4937,38 @@ export function initOrigamiStudio() {
       syncCpOverlayVisibility();
     });
   }
-  $('toggle-wire').addEventListener('click', (e) => { state.showWireframe = !state.showWireframe; e.currentTarget.classList.toggle('active', state.showWireframe); });
+  if ($('toggle-xray')) {
+    $('toggle-xray').addEventListener('click', (e) => {
+      state.showXRay = !state.showXRay;
+      if (state.showXRay && state.showWireframe) {
+        state.showWireframe = false;
+        $('toggle-wire')?.classList.remove('active');
+      }
+      e.currentTarget.classList.toggle('active', state.showXRay);
+    });
+  }
+  $('toggle-wire').addEventListener('click', (e) => {
+    state.showWireframe = !state.showWireframe;
+    if (state.showWireframe && state.showXRay) {
+      state.showXRay = false;
+      $('toggle-xray')?.classList.remove('active');
+    }
+    e.currentTarget.classList.toggle('active', state.showWireframe);
+  });
+  if ($('toggle-dark')) {
+    $('toggle-dark').addEventListener('click', () => {
+      const nextPref = state.isDark ? 'light' : 'dark';
+      saveThemePref(nextPref);
+      applyTheme(nextPref);
+      renderAll();
+    });
+  }
+  if ($('btn-open-cp-modal')) $('btn-open-cp-modal').addEventListener('click', openCpModal);
+  if (cpCanvas) cpCanvas.addEventListener('click', openCpModal);
+  if ($('cp-modal-close-btn')) $('cp-modal-close-btn').addEventListener('click', closeCpModal);
+  if ($('cp-modal')) $('cp-modal').addEventListener('click', (e) => { if (e.target === $('cp-modal')) closeCpModal(); });
+  if ($('cp-modal-svg-btn')) $('cp-modal-svg-btn').addEventListener('click', exportCurrentCreaseSvg);
+
   const SOUND_KEY = 'origami3d_sound_v1';
   try { state.soundOn = localStorage.getItem(SOUND_KEY) !== 'off'; } catch { state.soundOn = true; }
   if ($('toggle-sound')) {
@@ -4468,6 +5017,10 @@ export function initOrigamiStudio() {
   $('speed-select').addEventListener('change', (e) => { state.playbackSpeed = Number(e.target.value); });
   if ($('btn-loop')) $('btn-loop').addEventListener('click', toggleLoopPlay);
 
+  // Practice Mode floating HUD buttons
+  if ($('btn-practice-auto')) $('btn-practice-auto').addEventListener('click', () => advancePracticeStep(true));
+  if ($('btn-practice-exit')) $('btn-practice-exit').addEventListener('click', () => exitPracticeMode(true));
+
   // Free Fold Studio controls
   $('free-title-input').addEventListener('input', (e) => {
     state.freeTitle = e.target.value;
@@ -4488,11 +5041,17 @@ export function initOrigamiStudio() {
     btn.addEventListener('click', () => setFoldDir(btn.dataset.foldDir));
   });
   document.querySelectorAll('[data-tool]').forEach(btn => {
-    // "Fold" keeps the chosen direction (Front = valley, Back = mountain)
     btn.addEventListener('click', () => setFoldTool(btn.dataset.tool === 'fold' ? state.freeFoldDir : btn.dataset.tool));
   });
   document.querySelectorAll('[data-scale]').forEach(btn => {
     btn.addEventListener('click', () => setScaleMode(btn.dataset.scale));
+  });
+  document.querySelectorAll('[data-pattern]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      state.paperPattern = btn.dataset.pattern || 'washi';
+      saveFreeDraft();
+      syncUI();
+    });
   });
   if ($('btn-mirror-toggle')) $('btn-mirror-toggle').addEventListener('click', toggleMirrorFold);
   $('btn-unfold-last').addEventListener('click', unfoldLastFreeStep);
@@ -4505,7 +5064,9 @@ export function initOrigamiStudio() {
     $('free-context-bar').addEventListener('click', (e) => {
       const chip = e.target.closest('button');
       if (!chip) return;
-      if (chip.dataset.ctxDir) {
+      if (chip.dataset.ctxFork !== undefined) {
+        forkFreeFromStep(Number(chip.dataset.ctxFork));
+      } else if (chip.dataset.ctxDir) {
         setFoldDir(state.freeFoldDir === 'mountain' ? 'valley' : 'mountain');
       } else if (chip.dataset.ctxAngle) {
         setFreeAngle(Number(chip.dataset.ctxAngle));
@@ -4570,7 +5131,7 @@ export function initOrigamiStudio() {
   document.querySelectorAll('[data-macro]').forEach(btn => btn.addEventListener('click', () => applyQuickMacro(btn.dataset.macro)));
   if ($('btn-undo')) $('btn-undo').addEventListener('click', undoFreeStep);
   if ($('btn-redo')) $('btn-redo').addEventListener('click', redoFreeStep);
-  // "New sheet": wipes every fold (no undo), so a non-empty work needs a second tap
+  // "New sheet": confirms on non-empty work AND keeps a 1-step Undo backup!
   let newSheetArmedUntil = 0;
   let newSheetTimer = null;
   function requestNewSheet() {
@@ -4591,7 +5152,7 @@ export function initOrigamiStudio() {
     disarmNewSheet();
     resetFreeStudio();
     paperAudio.pickup();
-    showToast(t('toastNewSheet'), 1600);
+    showToast(hasWork ? t('toastNewSheetUndoable') : t('toastNewSheet'), 2400);
   }
   function disarmNewSheet() {
     newSheetArmedUntil = 0;
@@ -4620,7 +5181,7 @@ export function initOrigamiStudio() {
   // Keyboard Shortcuts Modal controls
   if ($('btn-shortcuts')) $('btn-shortcuts').addEventListener('click', () => { closeViewMenu(); openShortcutsModal(); });
 
-  // View menu: guides, crease pattern, wireframe, sound and shortcuts behind one button
+  // View menu
   function setViewMenu(open) {
     const menu = $('view-menu');
     const btn = $('btn-view-menu');
@@ -4644,23 +5205,122 @@ export function initOrigamiStudio() {
     $('shortcuts-modal').addEventListener('click', (e) => { if (e.target === $('shortcuts-modal')) closeShortcutsModal(); });
   }
 
-  // GIF Export Modal controls
-  $('btn-open-gif').addEventListener('click', openGifModal);
+  // Unified Export Studio Modal controls (GIF · PNG · SVG)
+  $('btn-open-gif').addEventListener('click', () => openGifModal('gif'));
   $('gif-close-btn').addEventListener('click', closeGifModal);
   $('gif-modal').addEventListener('click', (e) => { if (e.target === $('gif-modal')) closeGifModal(); });
   $('gif-start-btn').addEventListener('click', runFullProcessGifExport);
+  document.querySelectorAll('[data-export-tab]').forEach(btn => {
+    btn.addEventListener('click', () => switchExportTab(btn.dataset.exportTab));
+  });
+  if ($('png-resolution')) $('png-resolution').addEventListener('change', refreshPngExportPreview);
+  if ($('png-transparent')) $('png-transparent').addEventListener('change', refreshPngExportPreview);
+  if ($('btn-download-png')) {
+    $('btn-download-png').addEventListener('click', () => {
+      const [pw, ph] = ($('png-resolution')?.value || '1280x960').split('x').map(Number);
+      const transparentBg = !!$('png-transparent')?.checked;
+      const frame = evaluateAtPos(state.playPos);
+      const snap = renderSnapshotPng(frame, {
+        width: pw,
+        height: ph,
+        transparentBg,
+        camera: state.camera,
+        frontColor: state.frontColor,
+        backColor: state.backColor,
+        paperPattern: state.paperPattern,
+        isDark: state.isDark,
+        showGuides: false,
+        showWireframe: state.showWireframe,
+        showXRay: state.showXRay,
+        showShadow: !transparentBg,
+      });
+      const model = getLocalizedActiveModel();
+      downloadDataUrl(snap.dataUrl, `${slugifyFilename(model.displayName)}-3d.png`);
+    });
+  }
+  if ($('btn-download-svg')) $('btn-download-svg').addEventListener('click', exportCurrentCreaseSvg);
 
+  // My Works Gallery & Share Modal controls
+  if ($('btn-open-works')) $('btn-open-works').addEventListener('click', openWorksModal);
+  if ($('works-close-btn')) $('works-close-btn').addEventListener('click', closeWorksModal);
+  if ($('works-modal')) $('works-modal').addEventListener('click', (e) => { if (e.target === $('works-modal')) closeWorksModal(); });
+  if ($('btn-works-save')) {
+    $('btn-works-save').addEventListener('click', () => {
+      const cur = getCurrentPortableWork();
+      const thumb = captureWorkThumbnail();
+      const saved = saveWorkToGallery({ ...cur, thumb });
+      state.activeWorkId = saved.id;
+      renderWorksList();
+      showToast(t('toastWorkSaved', saved.title), 2000);
+    });
+  }
+  if ($('btn-works-share')) {
+    $('btn-works-share').addEventListener('click', async () => {
+      const cur = getCurrentPortableWork();
+      const hash = encodeWorkShareHash(cur);
+      const fullUrl = `${window.location.href.split('#')[0]}${hash}`;
+      try {
+        window.history.replaceState(null, '', hash);
+      } catch { /* file:// or sandbox */ }
+      try {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          await navigator.clipboard.writeText(fullUrl);
+          showToast(t('toastLinkCopied'), 2200);
+          return;
+        }
+      } catch { /* fallback below */ }
+      showToast(t('toastLinkFallback'), 2400);
+    });
+  }
+  if ($('btn-works-export-json')) {
+    $('btn-works-export-json').addEventListener('click', () => {
+      const cur = getCurrentPortableWork();
+      downloadWorkJson(buildPortableWorkPayload(cur), cur.title);
+    });
+  }
+  if ($('btn-works-import-json') && $('works-import-file')) {
+    $('btn-works-import-json').addEventListener('click', () => $('works-import-file').click());
+    $('works-import-file').addEventListener('change', (e) => {
+      const file = e.target.files?.[0];
+      e.target.value = '';
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        const parsed = parseWorkJsonText(String(reader.result || ''));
+        if (!parsed) {
+          showToast(t('toastJsonInvalid'), 2400);
+          return;
+        }
+        applyLoadedWorkData(parsed, { switchToFree: true, notify: t('toastJsonImported', parsed.title) });
+        closeWorksModal();
+      };
+      reader.readAsText(file);
+    });
+  }
+
+  // Library Category Filter & Quick Search
   document.querySelectorAll('[data-filter]').forEach(btn => {
     btn.addEventListener('click', () => {
       state.catalogFilter = btn.dataset.filter;
       renderCatalogList();
     });
   });
+  if ($('library-search')) {
+    $('library-search').addEventListener('input', (e) => {
+      state.catalogSearch = e.target.value || '';
+      renderCatalogList();
+    });
+  }
 
   // ---- Bootstrap ----
+  const sharedFromUrl = decodeWorkShareHash(window.location.hash || '');
   loadFreeDraft();
   applyStaticI18n();
   renderPaperSwatches();
-  selectLibraryModel('model-crane', true);
+  if (sharedFromUrl) {
+    applyLoadedWorkData(sharedFromUrl, { switchToFree: true, notify: t('toastSharedLoaded', sharedFromUrl.title) });
+  } else {
+    selectLibraryModel('model-crane', true);
+  }
   requestAnimationFrame(tick);
 }

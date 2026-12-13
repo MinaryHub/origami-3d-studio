@@ -136,6 +136,165 @@ function getPaperPattern(ctx) {
   return pattern;
 }
 
+// ---------------------------------------------------------------------------
+// Decorative origami paper motifs (mapped in paper UV space so patterns bend
+// and fold organically with the 3D sheet).
+// ---------------------------------------------------------------------------
+export const PAPER_PATTERNS = [
+  { id: 'washi', nameEn: 'Washi', nameKo: '한지' },
+  { id: 'asanoha', nameEn: 'Asanoha', nameKo: '아사노하' },
+  { id: 'dots', nameEn: 'Dots', nameKo: '도트' },
+  { id: 'stripes', nameEn: 'Stripes', nameKo: '줄무늬' },
+  { id: 'grid', nameEn: 'Grid', nameKo: '모눈' },
+  { id: 'gradient', nameEn: 'Ombré', nameKo: '그라데이션' },
+];
+
+const motifCanvasCache = new Map();
+const motifPatternCache = new WeakMap();
+
+function buildMotifCanvas(patternId) {
+  if (motifCanvasCache.has(patternId)) return motifCanvasCache.get(patternId);
+  const N = 256;
+  const c = createTexCanvas(N);
+  if (!c) return null;
+  const g = c.getContext('2d');
+  if (!g) return null;
+
+  g.clearRect(0, 0, N, N);
+  if (patternId === 'dots') {
+    const step = 32;
+    g.fillStyle = 'rgba(255, 252, 246, 0.34)';
+    for (let row = 0; row < N / step; row++) {
+      for (let col = 0; col < N / step; col++) {
+        const x = col * step + (row % 2 ? step * 0.5 : 0) + step * 0.25;
+        const y = row * step + step * 0.5;
+        g.beginPath();
+        g.arc(x % N, y % N, 4.4, 0, Math.PI * 2);
+        g.fill();
+      }
+    }
+  } else if (patternId === 'stripes') {
+    g.strokeStyle = 'rgba(255, 252, 246, 0.24)';
+    g.lineWidth = 7;
+    const step = 28;
+    for (let d = -N; d < N * 2; d += step) {
+      g.beginPath();
+      g.moveTo(d, 0);
+      g.lineTo(d + N, N);
+      g.stroke();
+    }
+    g.strokeStyle = 'rgba(20, 14, 10, 0.08)';
+    g.lineWidth = 1.6;
+    for (let d = -N + 14; d < N * 2; d += step) {
+      g.beginPath();
+      g.moveTo(d, 0);
+      g.lineTo(d + N, N);
+      g.stroke();
+    }
+  } else if (patternId === 'grid') {
+    const step = 32;
+    g.strokeStyle = 'rgba(255, 252, 246, 0.28)';
+    g.lineWidth = 1.3;
+    for (let p = 0; p <= N; p += step) {
+      g.beginPath(); g.moveTo(p, 0); g.lineTo(p, N); g.stroke();
+      g.beginPath(); g.moveTo(0, p); g.lineTo(N, p); g.stroke();
+    }
+    g.strokeStyle = 'rgba(255, 252, 246, 0.44)';
+    g.lineWidth = 2.0;
+    for (let p = 0; p <= N; p += 128) {
+      g.beginPath(); g.moveTo(p, 0); g.lineTo(p, N); g.stroke();
+      g.beginPath(); g.moveTo(0, p); g.lineTo(N, p); g.stroke();
+    }
+  } else if (patternId === 'asanoha') {
+    // Traditional Japanese hemp-leaf star motif tiled cleanly across 256×256
+    const cell = 64;
+    const half = cell * 0.5;
+    g.strokeStyle = 'rgba(255, 250, 240, 0.34)';
+    g.lineWidth = 1.5;
+    g.lineJoin = 'round';
+    for (let y = 0; y < N; y += cell) {
+      for (let x = 0; x < N; x += cell) {
+        const cx = x + half, cy = y + half;
+        // Outer diamond & cross
+        g.beginPath();
+        g.moveTo(cx, y); g.lineTo(x + cell, cy); g.lineTo(cx, y + cell); g.lineTo(x, cy); g.closePath();
+        g.moveTo(x, y); g.lineTo(x + cell, y + cell);
+        g.moveTo(x + cell, y); g.lineTo(x, y + cell);
+        g.moveTo(cx, y); g.lineTo(cx, y + cell);
+        g.moveTo(x, cy); g.lineTo(x + cell, cy);
+        g.stroke();
+        // Inner petal accents
+        g.beginPath();
+        const r = cell * 0.23;
+        g.moveTo(cx - r, cy - r); g.lineTo(cx, y); g.lineTo(cx + r, cy - r);
+        g.moveTo(cx + r, cy - r); g.lineTo(x + cell, cy); g.lineTo(cx + r, cy + r);
+        g.moveTo(cx + r, cy + r); g.lineTo(cx, y + cell); g.lineTo(cx - r, cy + r);
+        g.moveTo(cx - r, cy + r); g.lineTo(x, cy); g.lineTo(cx - r, cy - r);
+        g.stroke();
+      }
+    }
+  } else if (patternId === 'gradient') {
+    const gr = g.createLinearGradient(0, 0, N, N);
+    gr.addColorStop(0, 'rgba(255, 252, 242, 0.36)');
+    gr.addColorStop(0.45, 'rgba(255, 252, 242, 0.04)');
+    gr.addColorStop(1, 'rgba(25, 16, 20, 0.28)');
+    g.fillStyle = gr;
+    g.fillRect(0, 0, N, N);
+  }
+
+  motifCanvasCache.set(patternId, c);
+  return c;
+}
+
+function getMotifPattern(ctx, patternId) {
+  if (!patternId || patternId === 'washi') return null;
+  let perCtx = motifPatternCache.get(ctx);
+  if (!perCtx) { perCtx = new Map(); motifPatternCache.set(ctx, perCtx); }
+  if (perCtx.has(patternId)) return perCtx.get(patternId);
+  let pat = null;
+  try {
+    const canvas = buildMotifCanvas(patternId);
+    if (canvas) {
+      pat = ctx.createPattern(canvas, patternId === 'gradient' ? 'no-repeat' : 'repeat');
+      if (pat && typeof pat.setTransform !== 'function') pat = null;
+    }
+  } catch {
+    pat = null;
+  }
+  perCtx.set(patternId, pat);
+  return pat;
+}
+
+function faceTextureMatrixWithScale(face, scrPts, repeatScale = PAPER_TEX_REPEAT) {
+  const uvs = face.uvs;
+  if (!uvs || uvs.length !== scrPts.length || uvs.length < 3) return null;
+  const K = PAPER_TEX_SIZE * repeatScale;
+  const X = (i) => uvs[i].u * K;
+  const Y = (i) => (1 - uvs[i].v) * K;
+  let i1 = 1, i2 = 2, best = 0;
+  for (let a = 1; a < uvs.length; a++) {
+    for (let b = a + 1; b < uvs.length; b++) {
+      const ar = Math.abs((X(a) - X(0)) * (Y(b) - Y(0)) - (X(b) - X(0)) * (Y(a) - Y(0)));
+      if (ar > best) { best = ar; i1 = a; i2 = b; }
+    }
+  }
+  if (best < 1e-3) return null;
+  const X0 = X(0), Y0 = Y(0);
+  const dX1 = X(i1) - X0, dY1 = Y(i1) - Y0, dX2 = X(i2) - X0, dY2 = Y(i2) - Y0;
+  const det = dX1 * dY2 - dX2 * dY1;
+  const s0 = scrPts[0], s1 = scrPts[i1], s2 = scrPts[i2];
+  const dx1 = s1.x - s0.x, dy1 = s1.y - s0.y, dx2 = s2.x - s0.x, dy2 = s2.y - s0.y;
+  const a = (dx1 * dY2 - dx2 * dY1) / det;
+  const c = (dX1 * dx2 - dX2 * dx1) / det;
+  const b = (dy1 * dY2 - dy2 * dY1) / det;
+  const d = (dX1 * dy2 - dX2 * dy1) / det;
+  const e = s0.x - a * X0 - c * Y0;
+  const f = s0.y - b * X0 - d * Y0;
+  if (![a, b, c, d, e, f].every(Number.isFinite)) return null;
+  if (Math.abs(a * d - b * c) < 1e-5) return null;
+  return { a, b, c, d, e, f };
+}
+
 /**
  * Affine map from paper UV-texture space to screen space for one face so the
  * fibre texture sticks to the paper (folds, flips and orbits carry it along).
@@ -692,11 +851,16 @@ export function renderOrigami3D(ctx, width, height, frameData, options = {}) {
     camera = { yaw: 0.4, pitch: 0.38, distance: 4.6, target: v3(0, 0, 0) },
     frontColor = '#cf4436',
     backColor = '#f7f1e3',
+    paperPattern: paperPatternId = 'washi',
     isDark = false,
     showGuides = true,
     showWireframe = false,
+    showXRay = false,
     showShadow = true,
+    transparentBg = false,
     freeOverlay = null,
+    practiceOverlay = null,
+    coachMark = null,
     hudOverlay = null,
     paperTexture = true,
     flapShadows = true,
@@ -705,22 +869,26 @@ export function renderOrigami3D(ctx, width, height, frameData, options = {}) {
 
   const cam = buildCamera(camera.yaw, camera.pitch, camera.distance, camera.target || v3(0, 0, 0));
 
-  // 1. Studio radial backdrop (warm craft paper desk feel, zero clutter)
-  const bgGrad = ctx.createRadialGradient(
-    width * 0.48, height * 0.42, Math.min(width, height) * 0.05,
-    width * 0.5, height * 0.5, Math.max(width, height) * 0.72
-  );
-  if (isDark) {
-    bgGrad.addColorStop(0, '#26242b');
-    bgGrad.addColorStop(0.65, '#1b1a20');
-    bgGrad.addColorStop(1, '#121116');
+  // 1. Studio radial backdrop (or transparent clear for PNG snapshot exports)
+  if (transparentBg) {
+    ctx.clearRect(0, 0, width, height);
   } else {
-    bgGrad.addColorStop(0, '#fbf8f3');
-    bgGrad.addColorStop(0.65, '#f0e9df');
-    bgGrad.addColorStop(1, '#e4dacb');
+    const bgGrad = ctx.createRadialGradient(
+      width * 0.48, height * 0.42, Math.min(width, height) * 0.05,
+      width * 0.5, height * 0.5, Math.max(width, height) * 0.72
+    );
+    if (isDark) {
+      bgGrad.addColorStop(0, '#26242b');
+      bgGrad.addColorStop(0.65, '#1b1a20');
+      bgGrad.addColorStop(1, '#121116');
+    } else {
+      bgGrad.addColorStop(0, '#fbf8f3');
+      bgGrad.addColorStop(0.65, '#f0e9df');
+      bgGrad.addColorStop(1, '#e4dacb');
+    }
+    ctx.fillStyle = bgGrad;
+    ctx.fillRect(0, 0, width, height);
   }
-  ctx.fillStyle = bgGrad;
-  ctx.fillRect(0, 0, width, height);
 
   const faces = frameData?.faces || [];
   const frameCuts = frameData?.cuts || [];
@@ -1068,13 +1236,17 @@ export function renderOrigami3D(ctx, width, height, frameData, options = {}) {
     ctx.closePath();
   };
 
-  const paperPattern = (!showWireframe && paperTexture) ? getPaperPattern(ctx) : null;
+  const paperPattern = (!showWireframe && !showXRay && paperTexture) ? getPaperPattern(ctx) : null;
+  const motifPattern = (!showWireframe && !showXRay && paperPatternId && paperPatternId !== 'washi')
+    ? getMotifPattern(ctx, paperPatternId)
+    : null;
+  const motifScale = paperPatternId === 'gradient' ? 1.0 : (paperPatternId === 'asanoha' ? 1.55 : 2.1);
   // Heavily folded models (hundreds of faces) switch to a lighter material pass so orbiting
   // stays smooth: one texture pass over the whole silhouette, no per-face edge shading, and
   // a single, tighter contact shadow.
   const MatrixCtor = typeof DOMMatrix !== 'undefined' ? DOMMatrix : null;
   const heavyModel = paperItems.length > 240;
-  const paperMaterial = !showWireframe && paperTexture && !heavyModel;
+  const paperMaterial = !showWireframe && !showXRay && paperTexture && !heavyModel;
 
   // Screen-space direction toward the key light (for emboss lips & rim highlights)
   const keyCam = worldToCamera(add(cam.eye, studioLights.keyLight), cam);
@@ -1290,6 +1462,46 @@ export function renderOrigami3D(ctx, width, height, frameData, options = {}) {
       ctx.lineWidth = 1.25;
       ctx.stroke();
     }
+  } else if (showXRay) {
+    // Translucent X-Ray pass: reveals inner tucked flaps, hidden pockets & multi-layer seams
+    ctx.save();
+    for (let i = 0; i < sorted.length; i++) {
+      const it = sorted[i];
+      if (it.isSpine) continue;
+      ctx.beginPath();
+      tracePoly(it.scrPts);
+      ctx.globalAlpha = it.frontFacing ? 0.42 : 0.36;
+      ctx.fillStyle = it.shaded.fill;
+      ctx.fill();
+
+      // Crisp layer outlines so overlapping sheets remain unmistakably distinct
+      ctx.globalAlpha = 0.85;
+      const pts = it.scrPts;
+      const kinds = it.edgeKinds || [];
+      for (let e = 0; e < pts.length; e++) {
+        const k = kinds[e];
+        const a = pts[e], b = pts[(e + 1) % pts.length];
+        ctx.beginPath();
+        ctx.moveTo(a.x, a.y);
+        ctx.lineTo(b.x, b.y);
+        if (k === 'crease') {
+          ctx.setLineDash([4, 3]);
+          ctx.strokeStyle = isDark ? 'rgba(226,232,240,0.42)' : 'rgba(41,37,36,0.34)';
+          ctx.lineWidth = 0.85;
+        } else if (k === 'fold') {
+          ctx.setLineDash([]);
+          ctx.strokeStyle = isDark ? 'rgba(94,234,212,0.88)' : 'rgba(13,148,136,0.86)';
+          ctx.lineWidth = 1.45;
+        } else {
+          ctx.setLineDash([]);
+          ctx.strokeStyle = isDark ? 'rgba(255,255,255,0.72)' : 'rgba(41,37,36,0.62)';
+          ctx.lineWidth = 1.05;
+        }
+        ctx.stroke();
+      }
+      ctx.setLineDash([]);
+    }
+    ctx.restore();
   } else {
     let idx = 0;
     while (idx < drawSeq.length) {
@@ -1358,7 +1570,7 @@ export function renderOrigami3D(ctx, width, height, frameData, options = {}) {
         ctx.restore();
       }
 
-      // Pass 4b: Subtle satin key-light paper fill + washi fibre texture + seam seal
+      // Pass 4b: Subtle satin key-light paper fill + decorative motif + washi fibre texture + seam seal
       for (let r = idx; r < end; r++) {
         const it = drawSeq[r];
         ctx.beginPath();
@@ -1379,6 +1591,21 @@ export function renderOrigami3D(ctx, width, height, frameData, options = {}) {
         ctx.strokeStyle = it.shaded.fill;
         ctx.lineWidth = it.isBendStrip ? 0.9 : 0.55;
         ctx.stroke();
+
+        // Decorative craft paper motif (applied to front colored side so back white side stays clean!)
+        if (motifPattern && it.frontFacing && MatrixCtor && (spanW > 3 || spanH > 3)) {
+          const mm = faceTextureMatrixWithScale(it.origFace, it.scrPts, motifScale);
+          if (mm) {
+            try {
+              motifPattern.setTransform(new MatrixCtor([mm.a, mm.b, mm.c, mm.d, mm.e, mm.f]));
+              ctx.save();
+              ctx.globalAlpha = 0.92;
+              ctx.fillStyle = motifPattern;
+              ctx.fill();
+              ctx.restore();
+            } catch { /* ignore */ }
+          }
+        }
 
         if (paperPattern && MatrixCtor && !heavyModel && (spanW > 3 || spanH > 3)) {
           const m = faceTextureMatrix(it.origFace, it.scrPts);
@@ -1623,12 +1850,197 @@ export function renderOrigami3D(ctx, width, height, frameData, options = {}) {
     drawFreeStudioOverlay(ctx, width, height, cam, freeOverlay, isDark, layerThick, viewSideZ, paperItems);
   }
 
+  // 6b. Library Interactive Follow-Along Practice overlay (target guide highlight + user trace stroke)
+  if (practiceOverlay) {
+    drawPracticeOverlay(ctx, width, height, cam, practiceOverlay, isDark);
+  }
+
+  // 6c. First-visit 1-time animated onboarding coachmark on fresh Free Fold paper
+  if (coachMark) {
+    drawCoachMarkOverlay(ctx, width, height, cam, coachMark, isDark);
+  }
+
   // 7. Optional HUD Overlay (used when baking captions into exported GIF frames!)
   if (hudOverlay) {
     drawGifHudOverlay(ctx, width, height, hudOverlay, isDark);
   }
 
   return cam;
+}
+
+function drawPracticeOverlay(ctx, width, height, cam, practice, isDark) {
+  const { guides = [], strokeStart = null, strokeEnd = null, matched = false, pulsePhase = 0, label = '' } = practice;
+  ctx.save();
+  const pulse = 0.5 + 0.5 * Math.sin(pulsePhase * 4.5);
+
+  for (let i = 0; i < guides.length; i++) {
+    const g = guides[i];
+    const c1 = worldToCamera(g.p1, cam);
+    const c2 = worldToCamera(g.p2, cam);
+    if (c1.z <= 0.1 || c2.z <= 0.1) continue;
+    const s1 = projectPoint(c1, width, height);
+    const s2 = projectPoint(c2, width, height);
+    const color = matched ? '#10b981' : (g.type === 'mountain' ? '#dc2626' : '#0d9488');
+
+    // Soft pulsing target glow along the guide line
+    ctx.beginPath();
+    ctx.strokeStyle = matched ? 'rgba(16,185,129,0.34)' : `rgba(13,148,136,${0.18 + pulse * 0.18})`;
+    ctx.lineWidth = 10 + pulse * 4;
+    ctx.lineCap = 'round';
+    ctx.moveTo(s1.x, s1.y);
+    ctx.lineTo(s2.x, s2.y);
+    ctx.stroke();
+
+    // Dashed core line
+    ctx.beginPath();
+    ctx.setLineDash(g.type === 'mountain' ? [10, 5, 2, 5] : [8, 6]);
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 2.6;
+    ctx.moveTo(s1.x, s1.y);
+    ctx.lineTo(s2.x, s2.y);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // Start & end pulsing anchor rings (show where to trace!)
+    for (const pt of [s1, s2]) {
+      ctx.beginPath();
+      ctx.arc(pt.x, pt.y, 7 + pulse * 3, 0, Math.PI * 2);
+      ctx.fillStyle = matched ? 'rgba(16,185,129,0.22)' : 'rgba(13,148,136,0.22)';
+      ctx.fill();
+      ctx.beginPath();
+      ctx.arc(pt.x, pt.y, 5, 0, Math.PI * 2);
+      ctx.fillStyle = color;
+      ctx.fill();
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 1.8;
+      ctx.stroke();
+    }
+
+    // Animated gliding dot along primary guide to show tracing gesture
+    if (i === 0 && !strokeStart && !matched) {
+      const frac = (pulsePhase * 0.48) % 1;
+      const gx = s1.x + (s2.x - s1.x) * frac;
+      const gy = s1.y + (s2.y - s1.y) * frac;
+      ctx.beginPath();
+      ctx.arc(gx, gy, 4.5, 0, Math.PI * 2);
+      ctx.fillStyle = '#ffffff';
+      ctx.fill();
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 2;
+      ctx.stroke();
+    }
+  }
+
+  // Live user-drawn trace stroke
+  if (strokeStart && strokeEnd) {
+    ctx.beginPath();
+    ctx.strokeStyle = 'rgba(255,255,255,0.85)';
+    ctx.lineWidth = 5;
+    ctx.lineCap = 'round';
+    ctx.moveTo(strokeStart.x, strokeStart.y);
+    ctx.lineTo(strokeEnd.x, strokeEnd.y);
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.strokeStyle = matched ? '#10b981' : '#cf4436';
+    ctx.lineWidth = 2.8;
+    ctx.moveTo(strokeStart.x, strokeStart.y);
+    ctx.lineTo(strokeEnd.x, strokeEnd.y);
+    ctx.stroke();
+  }
+
+  if (label && guides.length > 0 && !strokeStart) {
+    const g = guides[0];
+    const midW = v3((g.p1.x + g.p2.x) * 0.5, (g.p1.y + g.p2.y) * 0.5, ((g.p1.z || 0) + (g.p2.z || 0)) * 0.5);
+    const cm = worldToCamera(midW, cam);
+    if (cm.z > 0.1) {
+      const sm = projectPoint(cm, width, height);
+      ctx.font = '600 11.5px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+      const tw = ctx.measureText(label).width;
+      const bw = tw + 18, bh = 24;
+      const bx = Math.min(width - bw - 10, Math.max(10, sm.x - bw * 0.5));
+      const by = Math.max(54, sm.y - 34);
+      ctx.fillStyle = isDark ? 'rgba(20, 22, 28, 0.92)' : 'rgba(15, 118, 110, 0.92)';
+      roundRect(ctx, bx, by, bw, bh, 12);
+      ctx.fill();
+      ctx.fillStyle = '#ffffff';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(label, bx + 9, by + bh * 0.5 + 0.5);
+    }
+  }
+  ctx.restore();
+}
+
+function drawCoachMarkOverlay(ctx, width, height, cam, coach, isDark) {
+  const { phase = 0, labelDraw = '1. Draw a line', labelTap = '2. Tap to fold' } = coach;
+  // 3.6s calm repeating cycle: 0..0.55 draw diagonal line -> 0.55..0.88 pulse tap on side -> 0.88..1.0 fade out
+  const t = phase % 1;
+  const pA = projectPoint(worldToCamera(v3(-0.78, -0.78, 0.01), cam), width, height);
+  const pB = projectPoint(worldToCamera(v3(0.78, 0.78, 0.01), cam), width, height);
+  const pTap = projectPoint(worldToCamera(v3(0.42, -0.36, 0.01), cam), width, height);
+
+  const fade = t < 0.08 ? t / 0.08 : (t > 0.88 ? Math.max(0, (1 - t) / 0.12) : 1);
+  if (fade <= 0.02) return;
+
+  ctx.save();
+  ctx.globalAlpha = fade * 0.92;
+  const drawFrac = Math.min(1, t / 0.50);
+  const curX = pA.x + (pB.x - pA.x) * drawFrac;
+  const curY = pA.y + (pB.y - pA.y) * drawFrac;
+
+  // Drawn dashed line
+  ctx.beginPath();
+  ctx.strokeStyle = 'rgba(255,255,255,0.85)';
+  ctx.lineWidth = 4.2;
+  ctx.lineCap = 'round';
+  ctx.moveTo(pA.x, pA.y);
+  ctx.lineTo(curX, curY);
+  ctx.stroke();
+
+  ctx.beginPath();
+  ctx.setLineDash([7, 5]);
+  ctx.strokeStyle = '#2563eb';
+  ctx.lineWidth = 2.4;
+  ctx.moveTo(pA.x, pA.y);
+  ctx.lineTo(curX, curY);
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  const isTapPhase = t >= 0.52;
+  const dotX = isTapPhase ? pTap.x : curX;
+  const dotY = isTapPhase ? pTap.y : curY;
+  const tapPulse = isTapPhase ? Math.sin(Math.min(1, (t - 0.52) / 0.34) * Math.PI) : 0;
+
+  if (isTapPhase) {
+    ctx.beginPath();
+    ctx.arc(dotX, dotY, 12 + tapPulse * 14, 0, Math.PI * 2);
+    ctx.strokeStyle = `rgba(37, 99, 235, ${(1 - tapPulse * 0.7) * 0.7})`;
+    ctx.lineWidth = 2.2;
+    ctx.stroke();
+  }
+
+  ctx.beginPath();
+  ctx.arc(dotX, dotY, 6.5, 0, Math.PI * 2);
+  ctx.fillStyle = '#2563eb';
+  ctx.fill();
+  ctx.strokeStyle = '#ffffff';
+  ctx.lineWidth = 2.2;
+  ctx.stroke();
+
+  // Concise pill caption above pointer
+  const lbl = isTapPhase ? labelTap : labelDraw;
+  ctx.font = '650 11.5px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+  const tw = ctx.measureText(lbl).width;
+  const bw = tw + 18, bh = 24;
+  const bx = Math.min(width - bw - 10, Math.max(10, dotX - bw * 0.5));
+  const by = Math.max(54, dotY - 36);
+  ctx.fillStyle = isDark ? 'rgba(250,250,249,0.92)' : 'rgba(28,25,23,0.88)';
+  roundRect(ctx, bx, by, bw, bh, 12);
+  ctx.fill();
+  ctx.fillStyle = isDark ? '#1c1917' : '#ffffff';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(lbl, bx + 9, by + bh * 0.5 + 0.5);
+  ctx.restore();
 }
 
 function snapWorldPos(sp, layerThick, viewSideZ) {

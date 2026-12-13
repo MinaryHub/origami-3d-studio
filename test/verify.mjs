@@ -2,7 +2,11 @@ import fs from 'fs';
 import { ORIGAMI_CATALOG } from '../src/kinematicModels.js';
 import { compilePlanarTimeline, computeSnapPoints, computeAngleBisectorTargets, getScaleTicks, analyzeLineFoldSides, compilePlanarStep, createInitialPaper, estimateBendRadius, bendTipOffset, paperAreaBySide, suggestGrabLayer, analyzeGrabPoint, findUnfoldTargetForUV } from '../src/planarEngine.js';
 import { GifEncoder } from '../src/gifEncoder.js';
-import { dist, polyNormal, dot, sub, cross } from '../src/math3d.js';
+import { dist, polyNormal, dot, sub, cross, buildCamera, worldToCamera, projectPoint } from '../src/math3d.js';
+import { encodeWorkShareHash, decodeWorkShareHash, parseWorkJsonText } from '../src/studioStorage.js';
+import { buildCreasePatternSvg } from '../src/studioExporters.js';
+import { extractStepPracticeGuides, matchStrokeToPracticeGuides } from '../src/practiceMode.js';
+import { PAPER_PATTERNS } from '../src/renderer3d.js';
 
 let passed = 0;
 let failed = 0;
@@ -1105,6 +1109,62 @@ console.log('\n=== 21. Targeted Right-Click / Touch Flap Unfolding (Out-of-Order
   assert(lockedTarget && lockedTarget.type === 'unfoldLast' && lockedTarget.targetFoldId === 1,
     'clicking a locked lower fold safely unfolds the top covering fold first');
   console.log('  [OK] Targeted out-of-order flap unfolding & locked-stack fallback verified');
+}
+
+console.log('\n=== 22. Share Hash/JSON, Printable SVG Crease Pattern, Paper Patterns & Practice Mode ===');
+{
+  // 1. Share hash & JSON round-trip with Unicode Korean title & paper pattern
+  const sampleWork = {
+    title: '나의 종이학 커스텀',
+    paper: { presetId: 'a4', width: 1.6818, height: 2.3784, rotationDeg: 0, cmW: 21, cmH: 29.7 },
+    frontColor: '#4a8c7e',
+    backColor: '#f5f2ea',
+    paperPattern: 'asanoha',
+    steps: [
+      { type: 'valley', p1: [-0.8, 0], p2: [0.8, 0], side: 1, angleDeg: 180 },
+      { type: 'mountain', p1: [0, -1], p2: [0, 1], side: -1, angleDeg: 90 },
+    ],
+  };
+  const hash = encodeWorkShareHash(sampleWork);
+  assert(hash.startsWith('#work=') && hash.length > 20, 'encodeWorkShareHash produces valid #work= hash');
+  const decoded = decodeWorkShareHash(hash);
+  assert(decoded && decoded.title === sampleWork.title, 'decodeWorkShareHash preserves Korean UTF-8 title');
+  assert(decoded.paperPattern === 'asanoha' && decoded.steps.length === 2, 'decodeWorkShareHash preserves pattern & steps');
+  assert(parseWorkJsonText('not-json') === null, 'parseWorkJsonText safely rejects malformed JSON');
+
+  // 2. Printable vector SVG 2D Crease Pattern generation
+  const svg = buildCreasePatternSvg(
+    [
+      { u1: 0, v1: 0, u2: 1, v2: 1, type: 'valley' },
+      { u1: 0, v1: 1, u2: 1, v2: 0, type: 'mountain' },
+    ],
+    { title: 'Crane <Test>', paperAspect: 1.414, valleyLabel: 'Valley', mountainLabel: 'Mountain', ratioLabel: '1:√2' }
+  );
+  assert(svg.includes('<svg') && svg.includes('Crane &lt;Test&gt;'), 'SVG escapes XML title properly');
+  assert(svg.includes('Valley (1)') && svg.includes('Mountain (1)'), 'SVG renders Valley & Mountain counts');
+  assert(svg.includes('#2563eb') && svg.includes('#dc2626'), 'SVG includes Yoshizawa-Randlett Valley & Mountain colors');
+
+  // 3. Paper patterns catalog
+  assert(Array.isArray(PAPER_PATTERNS) && PAPER_PATTERNS.length >= 6, `At least 6 paper patterns registered (got ${PAPER_PATTERNS.length})`);
+
+  // 4. Interactive Practice Mode guide extraction & stroke matching across catalog
+  let modelsWithGuides = 0;
+  for (const item of ORIGAMI_CATALOG) {
+    const tl = typeof item.evaluate === 'function' ? null : compilePlanarTimeline(item.paper || { width: 2, height: 2 }, item.steps);
+    const guides = extractStepPracticeGuides(item, 0, tl);
+    if (guides.length > 0) modelsWithGuides++;
+  }
+  assert(modelsWithGuides >= 20, `Practice Mode extracts interactive guides for catalog models (${modelsWithGuides}/25)`);
+
+  const cam = buildCamera(0.0, 0.05, 4.4, { x: 0, y: 0, z: 0 });
+  const diagGuide = [{ p1: { x: -1, y: -1, z: 0 }, p2: { x: 1, y: 1, z: 0 }, type: 'valley' }];
+  const s1 = projectPoint(worldToCamera(diagGuide[0].p1, cam), 800, 600);
+  const s2 = projectPoint(worldToCamera(diagGuide[0].p2, cam), 800, 600);
+  const goodMatch = matchStrokeToPracticeGuides({ x: s1.x + 8, y: s1.y - 6 }, { x: s2.x - 10, y: s2.y + 8 }, diagGuide, cam, 800, 600);
+  const badMatch = matchStrokeToPracticeGuides({ x: s1.x, y: s2.y }, { x: s2.x, y: s1.y }, diagGuide, cam, 800, 600);
+  assert(goodMatch.matched === true && goodMatch.score > 0.7, `Aligned diagonal trace matches practice guide (score=${goodMatch.score.toFixed(2)})`);
+  assert(badMatch.matched === false, 'Perpendicular trace is cleanly rejected by practice matcher');
+  console.log('  [OK] Share Hash/JSON, Printable SVG, Paper Patterns & Practice Mode verified');
 }
 
 console.log(`\nSUMMARY: ${passed} passed, ${failed} failed`);

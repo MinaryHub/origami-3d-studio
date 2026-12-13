@@ -46,6 +46,11 @@
       </nav>
 
       <div class="topbar-right">
+        <button id="btn-open-works" class="icon-chip menu-btn works-btn" data-i18n-title="btnWorksTitle" title="My saved origami works &amp; sharing">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2z"/></svg>
+          <span class="menu-btn-lbl" data-i18n="btnWorks">Saved</span>
+          <span id="works-count-badge" class="works-badge" style="display:none;">0</span>
+        </button>
         <div class="menu-wrap">
           <button id="btn-view-menu" class="icon-chip menu-btn" aria-haspopup="true" aria-expanded="false" data-i18n-title="viewMenuTitle" title="View &amp; sound options">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>
@@ -55,9 +60,12 @@
           <div id="view-menu" class="view-menu" role="menu" hidden>
             <button id="toggle-guides" class="menu-item active" role="menuitemcheckbox" data-i18n-title="toggleGuidesTitle" title="Show fold guides"><span class="mi-check" aria-hidden="true"></span><span data-i18n="toggleGuides">Guides</span></button>
             <button id="toggle-cp" class="menu-item active" role="menuitemcheckbox" data-i18n-title="toggleCpTitle" title="Show 2D Crease Pattern"><span class="mi-check" aria-hidden="true"></span><span data-i18n="toggleCp">CP 2D</span></button>
+            <button id="toggle-xray" class="menu-item" role="menuitemcheckbox" data-i18n-title="toggleXRayTitle" title="Translucent paper to inspect inner tucked layers"><span class="mi-check" aria-hidden="true"></span><span data-i18n="toggleXRay">X-Ray Layers</span></button>
             <button id="toggle-wire" class="menu-item" role="menuitemcheckbox" data-i18n-title="toggleWireTitle" title="Toggle wireframe"><span class="mi-check" aria-hidden="true"></span><span data-i18n="toggleWire">Wire</span></button>
             <button id="toggle-sound" class="menu-item active" role="menuitemcheckbox" data-i18n-title="toggleSoundTitle" title="Paper sound effects (rustle &amp; crease)"><span class="mi-check" aria-hidden="true"></span><span data-i18n="toggleSound">Sound</span></button>
+            <button id="toggle-dark" class="menu-item" role="menuitemcheckbox" data-i18n-title="toggleDarkTitle" title="Switch light / dark studio theme"><span class="mi-check" aria-hidden="true"></span><span data-i18n="toggleDark">Dark Mode</span></button>
             <div class="menu-sep" role="separator"></div>
+            <button id="btn-open-cp-modal" class="menu-item" role="menuitem" data-i18n-title="openCpModalTitle" title="View large 2D crease pattern &amp; export printable SVG"><span class="mi-ico" aria-hidden="true">⊞</span><span data-i18n="openCpModal">Zoom Crease 2D</span></button>
             <button id="btn-shortcuts" class="menu-item" role="menuitem" data-i18n-title="shortcutsBtnTitle" title="Keyboard Shortcuts (?)"><span class="mi-ico" aria-hidden="true">⌨</span><span data-i18n="shortcutsMenu">Keyboard Shortcuts</span></button>
           </div>
         </div>
@@ -72,8 +80,8 @@
             <polyline points="7 10 12 15 17 10"/>
             <line x1="12" y1="15" x2="12" y2="3"/>
           </svg>
-          <span class="gif-btn-label" data-i18n="btnGifLabel">Export GIF</span>
-          <span class="gif-btn-short" data-i18n="btnGifShort">GIF</span>
+          <span class="gif-btn-label" data-i18n="btnExportLabel">Export</span>
+          <span class="gif-btn-short" data-i18n="btnExportShort">Export</span>
         </button>
       </div>
     </header>
@@ -96,6 +104,10 @@
         <!-- Mode 1: Library Panel -->
         <div id="panel-library" class="sidebar-scroll">
           <div id="library-info-card" class="info-card"></div>
+
+          <div class="lib-search-wrap">
+            <input id="library-search" type="search" class="lib-search-input" data-i18n-placeholder="libSearchPlaceholder" placeholder="Search 25 models &amp; techniques..." autocomplete="off" />
+          </div>
 
           <div class="filter-bar" id="catalog-filter-bar" role="tablist" aria-label="Technique Category Filter">
             <button class="filter-chip active" data-filter="all" data-i18n="filterAll">All 25</button>
@@ -285,6 +297,15 @@
                 <button id="btn-paper-custom-apply" class="paper-custom-apply" data-i18n="psApply">Apply</button>
                 <button id="btn-paper-orient" class="paper-orient-btn" data-i18n-title="paperOrientTitle" title="Swap Portrait ↔ Landscape">⇄ <span id="paper-ratio-badge">1:1</span></button>
               </div>
+              <div class="sub-label" data-i18n="secPattern">Pattern</div>
+              <div id="paper-pattern-grid" class="pattern-grid" role="group" aria-label="Paper Pattern">
+                <button class="pattern-btn active" data-pattern="washi">Washi</button>
+                <button class="pattern-btn" data-pattern="asanoha">Asanoha</button>
+                <button class="pattern-btn" data-pattern="dots">Dots</button>
+                <button class="pattern-btn" data-pattern="stripes">Stripes</button>
+                <button class="pattern-btn" data-pattern="grid">Grid</button>
+                <button class="pattern-btn" data-pattern="gradient">Ombré</button>
+              </div>
             </div>
           </details>
         </div>
@@ -378,6 +399,13 @@
           <!-- Free Studio Contextual Quick Bar (Shown on-demand when line drawn or angle editable) -->
           <div id="free-context-bar" class="free-context-bar" style="display:none;" role="toolbar" aria-label="Fold Quick Options"></div>
 
+          <!-- Library Follow-Along Practice Mode Control Bar -->
+          <div id="practice-hud-bar" class="practice-hud-bar" style="display:none;" role="toolbar" aria-label="Practice Mode Controls">
+            <span id="practice-progress-lbl" class="practice-badge">Practice 1/10</span>
+            <button id="btn-practice-auto" class="ctx-chip" data-i18n="practiceAutoStep">Auto-fold step</button>
+            <button id="btn-practice-exit" class="ctx-chip ctx-cancel" data-i18n="btnPracticeExit">Exit Practice</button>
+          </div>
+
           <!-- Free Studio Floating Guide Pill -->
           <div id="free-guide-banner" class="free-banner">
             <span class="free-dot"></span>
@@ -394,7 +422,7 @@
               </span>
               <button id="btn-cp-close" class="cp-close-btn" data-i18n-title="cpCloseTitle" title="Hide 2D Crease Pattern" aria-label="Hide 2D Crease Pattern">×</button>
             </div>
-            <canvas id="cp-canvas" width="120" height="120"></canvas>
+            <canvas id="cp-canvas" width="120" height="120" data-i18n-title="openCpModalTitle" title="Click to zoom 2D crease pattern &amp; download SVG"></canvas>
           </div>
         </div>
 
@@ -443,15 +471,21 @@
     </main>
   </div>
 
-  <!-- Full-Process GIF Export Studio Modal -->
+  <!-- Unified Export Studio Modal (GIF · 3D PNG · Printable 2D SVG) -->
   <div id="gif-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="gif-modal-title">
     <div class="modal-card">
       <div class="modal-header">
         <div>
-          <h2 id="gif-modal-title" class="modal-title" data-i18n="gifModalTitle">Export Full-Process GIF</h2>
+          <h2 id="gif-modal-title" class="modal-title" data-i18n="exportModalTitle">Export Studio</h2>
           <div id="gif-work-name" class="modal-sub">Traditional Paper Crane (10-step full process)</div>
         </div>
         <button id="gif-close-btn" class="modal-close" aria-label="Close">×</button>
+      </div>
+
+      <div class="export-tabs" role="tablist" aria-label="Export Format">
+        <button class="export-tab active" data-export-tab="gif" role="tab" aria-selected="true" data-i18n="exportTabGif">GIF Video</button>
+        <button class="export-tab" data-export-tab="png" role="tab" aria-selected="false" data-i18n="exportTabPng">3D PNG</button>
+        <button class="export-tab" data-export-tab="svg" role="tab" aria-selected="false" data-i18n="exportTabSvg">Crease SVG</button>
       </div>
 
       <div id="gif-title-field" class="form-field gif-title-field">
@@ -459,67 +493,145 @@
         <input id="free-title-input" type="text" class="text-input" value="My 3D Origami" />
       </div>
 
-      <div class="gif-form-grid">
-        <div class="form-field">
-          <label for="gif-resolution" data-i18n="gifResLabel">Resolution</label>
-          <select id="gif-resolution">
-            <option value="480x360" data-i18n="gifResLow">480 × 360 (Fast)</option>
-            <option value="640x480" selected data-i18n="gifResMid">640 × 480 (Recommended)</option>
-            <option value="800x600" data-i18n="gifResHigh">800 × 600 (High Quality)</option>
-          </select>
+      <!-- Tab 1: Full-Process GIF -->
+      <div id="export-pane-gif" class="export-pane">
+        <div class="gif-form-grid">
+          <div class="form-field">
+            <label for="gif-resolution" data-i18n="gifResLabel">Resolution</label>
+            <select id="gif-resolution">
+              <option value="480x360" data-i18n="gifResLow">480 × 360 (Fast)</option>
+              <option value="640x480" selected data-i18n="gifResMid">640 × 480 (Recommended)</option>
+              <option value="800x600" data-i18n="gifResHigh">800 × 600 (High Quality)</option>
+            </select>
+          </div>
+
+          <div class="form-field">
+            <label for="gif-fps" data-i18n="gifFpsLabel">Frame Rate (FPS)</label>
+            <select id="gif-fps">
+              <option value="12" data-i18n="gifFps12">12 fps (Compact)</option>
+              <option value="16" selected data-i18n="gifFps16">16 fps (Smooth)</option>
+              <option value="20" data-i18n="gifFps20">20 fps (Ultra Smooth)</option>
+            </select>
+          </div>
+
+          <div class="form-field">
+            <label for="gif-speed" data-i18n="gifSpeedLabel">Time per Step</label>
+            <select id="gif-speed">
+              <option value="0.6" data-i18n="gifSpeedFast">Fast (0.6s / step)</option>
+              <option value="0.95" selected data-i18n="gifSpeedMid">Normal (0.95s / step)</option>
+              <option value="1.35" data-i18n="gifSpeedSlow">Slow (1.35s / step)</option>
+            </select>
+          </div>
+
+          <div class="form-field">
+            <label for="gif-camera-mode" data-i18n="gifCamLabel">3D Camera Motion</label>
+            <select id="gif-camera-mode">
+              <option value="orbit-spin" selected data-i18n="gifCamOrbitSpin">Smooth Orbit + 360° Finale Spin</option>
+              <option value="fixed-spin" data-i18n="gifCamFixedSpin">Current Angle + 360° Finale Spin</option>
+              <option value="fixed" data-i18n="gifCamFixed">Lock Current Camera Angle</option>
+            </select>
+          </div>
         </div>
 
-        <div class="form-field">
-          <label for="gif-fps" data-i18n="gifFpsLabel">Frame Rate (FPS)</label>
-          <select id="gif-fps">
-            <option value="12" data-i18n="gifFps12">12 fps (Compact)</option>
-            <option value="16" selected data-i18n="gifFps16">16 fps (Smooth)</option>
-            <option value="20" data-i18n="gifFps20">20 fps (Ultra Smooth)</option>
-          </select>
+        <label class="check-row">
+          <input id="gif-show-hud" type="checkbox" checked style="accent-color:#cf4436;" />
+          <span data-i18n="gifShowHud">Include work title, step captions &amp; progress bar in GIF</span>
+        </label>
+
+        <button id="gif-start-btn" class="btn-primary full-w" style="padding:11px 16px;font-size:13.5px;" data-i18n="gifStartBtn">
+          Generate Full-Process GIF
+        </button>
+
+        <div id="gif-progress-wrap" class="progress-wrap" style="display:none;">
+          <div class="progress-track">
+            <div id="gif-progress-bar" class="progress-fill"></div>
+          </div>
+          <div id="gif-progress-text" class="progress-text">Preparing...</div>
         </div>
 
-        <div class="form-field">
-          <label for="gif-speed" data-i18n="gifSpeedLabel">Time per Step</label>
-          <select id="gif-speed">
-            <option value="0.6" data-i18n="gifSpeedFast">Fast (0.6s / step)</option>
-            <option value="0.95" selected data-i18n="gifSpeedMid">Normal (0.95s / step)</option>
-            <option value="1.35" data-i18n="gifSpeedSlow">Slow (1.35s / step)</option>
-          </select>
-        </div>
-
-        <div class="form-field">
-          <label for="gif-camera-mode" data-i18n="gifCamLabel">3D Camera Motion</label>
-          <select id="gif-camera-mode">
-            <option value="orbit-spin" selected data-i18n="gifCamOrbitSpin">Smooth Orbit + 360° Finale Spin</option>
-            <option value="fixed-spin" data-i18n="gifCamFixedSpin">Current Angle + 360° Finale Spin</option>
-            <option value="fixed" data-i18n="gifCamFixed">Lock Current Camera Angle</option>
-          </select>
+        <div id="gif-result-wrap" class="gif-result-wrap" style="display:none;">
+          <img id="gif-preview-img" class="gif-preview-img" alt="Generated Origami Process GIF Preview" />
+          <div class="gif-result-footer">
+            <span id="gif-meta-info" class="gif-meta-info"></span>
+            <a id="gif-download-link" class="btn-primary" style="text-decoration:none;" data-i18n="gifDownload">Download GIF (.gif)</a>
+          </div>
         </div>
       </div>
 
-      <label class="check-row">
-        <input id="gif-show-hud" type="checkbox" checked style="accent-color:#cf4436;" />
-        <span data-i18n="gifShowHud">Include work title, step captions &amp; progress bar in GIF</span>
-      </label>
+      <!-- Tab 2: High-Res 3D PNG Snapshot -->
+      <div id="export-pane-png" class="export-pane" style="display:none;">
+        <div class="form-field" style="margin-bottom:10px;">
+          <label for="png-resolution" data-i18n="pngResLabel">Image Size</label>
+          <select id="png-resolution">
+            <option value="1080x1080">1080 × 1080 (Square)</option>
+            <option value="1280x960" selected>1280 × 960 (4:3 HD)</option>
+            <option value="1920x1080">1920 × 1080 (Full HD)</option>
+          </select>
+        </div>
+        <label class="check-row">
+          <input id="png-transparent" type="checkbox" checked style="accent-color:#cf4436;" />
+          <span data-i18n="pngTransparent">Transparent background (great for stickers &amp; slides)</span>
+        </label>
+        <div class="png-preview-box">
+          <img id="png-preview-img" class="png-preview-img" alt="3D PNG Snapshot Preview" />
+        </div>
+        <button id="btn-download-png" class="btn-primary full-w" style="padding:11px 16px;font-size:13.5px;" data-i18n="pngDownloadBtn">
+          Download PNG Snapshot
+        </button>
+      </div>
 
-      <button id="gif-start-btn" class="btn-primary full-w" style="padding:11px 16px;font-size:13.5px;" data-i18n="gifStartBtn">
-        Generate Full-Process GIF
+      <!-- Tab 3: Printable 2D Crease Pattern SVG -->
+      <div id="export-pane-svg" class="export-pane" style="display:none;">
+        <p class="svg-hint" data-i18n="svgModalHint">Vector crease pattern mapped to your paper aspect ratio — print &amp; fold on real paper.</p>
+        <div class="cp-preview-stage">
+          <canvas id="export-svg-canvas" width="280" height="280"></canvas>
+          <div id="export-svg-stats" class="cp-stats-lbl"></div>
+        </div>
+        <button id="btn-download-svg" class="btn-primary full-w" style="padding:11px 16px;font-size:13.5px;" data-i18n="svgDownloadBtn">
+          Download Printable SVG (.svg)
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- My Origami Works Gallery & Sharing Modal -->
+  <div id="works-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="works-modal-title">
+    <div class="modal-card works-card">
+      <div class="modal-header">
+        <div>
+          <h2 id="works-modal-title" class="modal-title" data-i18n="worksModalTitle">My Origami Works &amp; Share</h2>
+          <div class="modal-sub" data-i18n="worksModalSub">Save multiple creations locally or share via link / JSON file</div>
+        </div>
+        <button id="works-close-btn" class="modal-close" aria-label="Close">×</button>
+      </div>
+      <div class="works-toolbar">
+        <button id="btn-works-save" class="btn-primary" data-i18n="btnSaveCurrent">Save Current Work</button>
+        <button id="btn-works-share" class="btn-secondary" data-i18n="btnShareLink">Copy Share Link</button>
+        <button id="btn-works-export-json" class="btn-secondary" data-i18n="btnExportJson">Save JSON</button>
+        <button id="btn-works-import-json" class="btn-secondary" data-i18n="btnImportJson">Import JSON</button>
+        <input id="works-import-file" type="file" accept=".json,application/json" style="display:none;" />
+      </div>
+      <div id="works-list" class="works-list"></div>
+    </div>
+  </div>
+
+  <!-- 2D Crease Pattern Zoom Modal (Desktop & Mobile) -->
+  <div id="cp-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="cp-modal-title">
+    <div class="modal-card cp-modal-card">
+      <div class="modal-header">
+        <div>
+          <h2 id="cp-modal-title" class="modal-title" data-i18n="cpModalTitle">2D Crease Pattern</h2>
+          <div class="modal-sub" data-i18n="cpModalSub">Blue dashed = Valley · Red dash-dot = Mountain</div>
+        </div>
+        <button id="cp-modal-close-btn" class="modal-close" aria-label="Close">×</button>
+      </div>
+      <div class="cp-preview-stage cp-preview-lg">
+        <canvas id="cp-modal-canvas" width="380" height="380"></canvas>
+        <div id="cp-modal-stats" class="cp-stats-lbl"></div>
+      </div>
+      <button id="cp-modal-svg-btn" class="btn-primary full-w" style="padding:10px 16px;font-size:13px;" data-i18n="cpDownloadSvg">
+        Download Printable SVG
       </button>
-
-      <div id="gif-progress-wrap" class="progress-wrap" style="display:none;">
-        <div class="progress-track">
-          <div id="gif-progress-bar" class="progress-fill"></div>
-        </div>
-        <div id="gif-progress-text" class="progress-text">Preparing...</div>
-      </div>
-
-      <div id="gif-result-wrap" class="gif-result-wrap" style="display:none;">
-        <img id="gif-preview-img" class="gif-preview-img" alt="Generated Origami Process GIF Preview" />
-        <div class="gif-result-footer">
-          <span id="gif-meta-info" class="gif-meta-info"></span>
-          <a id="gif-download-link" class="btn-primary" style="text-decoration:none;" data-i18n="gifDownload">Download GIF (.gif)</a>
-        </div>
-      </div>
     </div>
   </div>
 
