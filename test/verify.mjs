@@ -1132,7 +1132,17 @@ console.log('\n=== 22. Share Hash/JSON, Printable SVG Crease Pattern, Paper Patt
   assert(decoded.paperPattern === 'asanoha' && decoded.steps.length === 2, 'decodeWorkShareHash preserves pattern & steps');
   assert(parseWorkJsonText('not-json') === null, 'parseWorkJsonText safely rejects malformed JSON');
 
-  // 2. Printable vector SVG 2D Crease Pattern generation
+  // Regression: kinematic Library model share round-trip & invalid pattern sanitization
+  const libShare = decodeWorkShareHash(encodeWorkShareHash({
+    title: 'Traditional Paper Crane',
+    libraryModelId: 'model-crane',
+    paperPattern: 'evil-unknown-pattern',
+    steps: [],
+  }));
+  assert(libShare && libShare.libraryModelId === 'model-crane', 'Share hash preserves libraryModelId for kinematic models');
+  assert(libShare.paperPattern === 'washi', 'validateWorkPayload sanitizes unknown paperPattern to washi');
+
+  // 2. Printable vector SVG 2D Crease Pattern generation (including cut-paper outer perimeter)
   const svg = buildCreasePatternSvg(
     [
       { u1: 0, v1: 0, u2: 1, v2: 1, type: 'valley' },
@@ -1144,17 +1154,28 @@ console.log('\n=== 22. Share Hash/JSON, Printable SVG Crease Pattern, Paper Patt
   assert(svg.includes('Valley (1)') && svg.includes('Mountain (1)'), 'SVG renders Valley & Mountain counts');
   assert(svg.includes('#2563eb') && svg.includes('#dc2626'), 'SVG includes Yoshizawa-Randlett Valley & Mountain colors');
 
+  const cutSvg = buildCreasePatternSvg([], {
+    title: 'Cut Test',
+    faces: [{ uvs: [{ u: 0, v: 0 }, { u: 1, v: 0 }, { u: 0, v: 1 }] }],
+    cuts: [{ u1: 1, v1: 0, u2: 0, v2: 1 }],
+  });
+  assert((cutSvg.match(/<line /g) || []).length >= 5, 'Cut-paper SVG strokes all surviving perimeter edges (3 triangle sides + legend lines)');
+
   // 3. Paper patterns catalog
   assert(Array.isArray(PAPER_PATTERNS) && PAPER_PATTERNS.length >= 6, `At least 6 paper patterns registered (got ${PAPER_PATTERNS.length})`);
 
-  // 4. Interactive Practice Mode guide extraction & stroke matching across catalog
-  let modelsWithGuides = 0;
+  // 4. Interactive Practice Mode guide extraction across ALL steps of ALL 25 catalog models (zero dead-ends!)
+  let totalPracticeSteps = 0;
+  let guidedPracticeSteps = 0;
   for (const item of ORIGAMI_CATALOG) {
     const tl = typeof item.evaluate === 'function' ? null : compilePlanarTimeline(item.paper || { width: 2, height: 2 }, item.steps);
-    const guides = extractStepPracticeGuides(item, 0, tl);
-    if (guides.length > 0) modelsWithGuides++;
+    for (let s = 0; s < item.steps.length; s++) {
+      totalPracticeSteps++;
+      const guides = extractStepPracticeGuides(item, s, tl);
+      if (guides.length > 0) guidedPracticeSteps++;
+    }
   }
-  assert(modelsWithGuides >= 20, `Practice Mode extracts interactive guides for catalog models (${modelsWithGuides}/25)`);
+  assert(guidedPracticeSteps === totalPracticeSteps, `Practice Mode provides guides for 100% of steps across all 25 models (${guidedPracticeSteps}/${totalPracticeSteps})`);
 
   const cam = buildCamera(0.0, 0.05, 4.4, { x: 0, y: 0, z: 0 });
   const diagGuide = [{ p1: { x: -1, y: -1, z: 0 }, p2: { x: 1, y: 1, z: 0 }, type: 'valley' }];

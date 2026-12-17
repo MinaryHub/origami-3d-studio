@@ -40,7 +40,7 @@ export function extractStepPracticeGuides(model, stepIdx, compiledPlanar) {
     }
   }
 
-  // Fallback for planar steps that might not emit explicit guides (e.g., flip/rotate/unfold)
+  // Fallback for planar/kinematic steps that don't emit explicit crease guides (e.g., flip, rotate, compact stow)
   if (guides.length === 0) {
     const st = model.steps[stepIdx];
     if (st && Array.isArray(st.p1) && Array.isArray(st.p2)) {
@@ -58,6 +58,30 @@ export function extractStepPracticeGuides(model, stepIdx, compiledPlanar) {
             type: f.foldType === 'mountain' ? 'mountain' : 'valley',
           });
         }
+      }
+    } else if (frame && Array.isArray(frame.faces) && frame.faces.length > 0) {
+      // Compute live 3D bounds of the current sheet and emit an intuitive swipe-across action guide
+      let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity, sumZ = 0, cnt = 0;
+      for (const f of frame.faces) {
+        for (const p of (f.pts || [])) {
+          if (p.x < minX) minX = p.x;
+          if (p.x > maxX) maxX = p.x;
+          if (p.y < minY) minY = p.y;
+          if (p.y > maxY) maxY = p.y;
+          sumZ += (p.z || 0);
+          cnt++;
+        }
+      }
+      if (Number.isFinite(minX) && cnt > 0) {
+        const cx = (minX + maxX) * 0.5;
+        const cy = (minY + maxY) * 0.5;
+        const cz = sumZ / cnt;
+        const spanX = Math.max(0.45, (maxX - minX) * 0.36);
+        guides.push({
+          p1: v3(cx - spanX, cy, cz),
+          p2: v3(cx + spanX, cy, cz),
+          type: 'action',
+        });
       }
     }
   }

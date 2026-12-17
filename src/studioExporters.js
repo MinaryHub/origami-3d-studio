@@ -129,20 +129,41 @@ export function buildCreasePatternSvg(creases, options = {}) {
   let cutLinesSvg = '';
 
   if (hasCuts) {
-    const polyPaths = faces
-      .filter(f => f.uvs && f.uvs.length >= 3)
-      .map(f => {
-        const pts = f.uvs.map(uv => `${toX(uv.u)},${toY(uv.v)}`).join(' ');
-        return `    <polygon points="${pts}" />`;
-      }).join('\n');
+    const uvFaces = faces.filter(f => f.uvs && f.uvs.length >= 3);
+    const polyPaths = uvFaces.map(f => {
+      const pts = f.uvs.map(uv => `${toX(uv.u)},${toY(uv.v)}`).join(' ');
+      return `    <polygon points="${pts}" />`;
+    }).join('\n');
+    // Find surviving outer perimeter edges (edges appearing once across UV polygons)
+    const edgeMap = new Map();
+    const q = (n) => Math.round(n * 1000);
+    for (const f of uvFaces) {
+      const uvs = f.uvs;
+      for (let i = 0; i < uvs.length; i++) {
+        const a = uvs[i], b = uvs[(i + 1) % uvs.length];
+        const ka = `${q(a.u)},${q(a.v)}`, kb = `${q(b.u)},${q(b.v)}`;
+        if (ka === kb) continue;
+        const key = ka < kb ? `${ka}|${kb}` : `${kb}|${ka}`;
+        const prev = edgeMap.get(key);
+        if (prev) prev.count++;
+        else edgeMap.set(key, { a, b, count: 1 });
+      }
+    }
+    const borderLines = [];
+    for (const e of edgeMap.values()) {
+      if (e.count === 1) {
+        borderLines.push(`    <line x1="${toX(e.a.u)}" y1="${toY(e.a.v)}" x2="${toX(e.b.u)}" y2="${toY(e.b.v)}" />`);
+      }
+    }
     clipDef = `  <defs>\n    <clipPath id="paperClip">\n${polyPaths}\n    </clipPath>\n  </defs>\n`;
     paperBoundarySvg = [
       `  <rect x="${ox.toFixed(2)}" y="${oy.toFixed(2)}" width="${drawW.toFixed(2)}" height="${drawH.toFixed(2)}" fill="none" stroke="#a8a29e" stroke-width="1.4" stroke-dasharray="6 6" />`,
       `  <g fill="#fffdf9" stroke="none">\n${polyPaths}\n  </g>`,
     ].join('\n');
-    cutLinesSvg = `  <g stroke="#1c1917" stroke-width="2.6" stroke-linecap="round">\n` +
-      cuts.map(c => `    <line x1="${toX(c.u1)}" y1="${toY(c.v1)}" x2="${toX(c.u2)}" y2="${toY(c.v2)}" />`).join('\n') +
-      `\n  </g>`;
+    const allCutAndPerimeter = borderLines.length > 0
+      ? borderLines
+      : cuts.map(c => `    <line x1="${toX(c.u1)}" y1="${toY(c.v1)}" x2="${toX(c.u2)}" y2="${toY(c.v2)}" />`);
+    cutLinesSvg = `  <g stroke="#292524" stroke-width="2.6" stroke-linecap="round">\n${allCutAndPerimeter.join('\n')}\n  </g>`;
   }
 
   const footerY = svgH - 36;

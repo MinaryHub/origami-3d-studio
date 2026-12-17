@@ -1734,7 +1734,7 @@ export function renderOrigami3D(ctx, width, height, frameData, options = {}) {
   }
 
   // 4c'. Heavy models: a single fibre-texture pass over the whole visible paper silhouette
-  if (heavyModel && paperPattern && !showWireframe) {
+  if (heavyModel && paperPattern && !showWireframe && !showXRay) {
     try {
       paperPattern.setTransform(new (typeof DOMMatrix !== 'undefined' ? DOMMatrix : Object)([1.6, 0, 0, 1.6, 0, 0]));
     } catch { /* ignore */ }
@@ -1972,12 +1972,14 @@ function drawPracticeOverlay(ctx, width, height, cam, practice, isDark) {
 }
 
 function drawCoachMarkOverlay(ctx, width, height, cam, coach, isDark) {
-  const { phase = 0, labelDraw = '1. Draw a line', labelTap = '2. Tap to fold' } = coach;
+  const { phase = 0, labelDraw = '1. Draw a line', labelTap = '2. Tap to fold', halfW = 1, halfH = 1 } = coach;
   // 3.6s calm repeating cycle: 0..0.55 draw diagonal line -> 0.55..0.88 pulse tap on side -> 0.88..1.0 fade out
   const t = phase % 1;
-  const pA = projectPoint(worldToCamera(v3(-0.78, -0.78, 0.01), cam), width, height);
-  const pB = projectPoint(worldToCamera(v3(0.78, 0.78, 0.01), cam), width, height);
-  const pTap = projectPoint(worldToCamera(v3(0.42, -0.36, 0.01), cam), width, height);
+  const rx = Math.max(0.32, halfW * 0.72);
+  const ry = Math.max(0.32, halfH * 0.72);
+  const pA = projectPoint(worldToCamera(v3(-rx, -ry, 0.01), cam), width, height);
+  const pB = projectPoint(worldToCamera(v3(rx, ry, 0.01), cam), width, height);
+  const pTap = projectPoint(worldToCamera(v3(rx * 0.52, -ry * 0.48, 0.01), cam), width, height);
 
   const fade = t < 0.08 ? t / 0.08 : (t > 0.88 ? Math.max(0, (1 - t) / 0.12) : 1);
   if (fade <= 0.02) return;

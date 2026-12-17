@@ -74,6 +74,12 @@ function persistGalleryWorks(list) {
   }
 }
 
+const VALID_PATTERNS = new Set(['washi', 'asanoha', 'dots', 'stripes', 'grid', 'gradient']);
+
+function sanitizePattern(pat) {
+  return (typeof pat === 'string' && VALID_PATTERNS.has(pat)) ? pat : 'washi';
+}
+
 export function saveWorkToGallery(work) {
   const list = loadGalleryWorks();
   const id = work.id || `w_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
@@ -81,11 +87,13 @@ export function saveWorkToGallery(work) {
     id,
     v: 2,
     title: (work.title || 'My 3D Origami').trim(),
+    libraryModelId: typeof work.libraryModelId === 'string' ? work.libraryModelId : null,
+    stepCount: Number.isFinite(work.stepCount) ? work.stepCount : (Array.isArray(work.steps) ? work.steps.length : 0),
     paper: work.paper || { presetId: 'square', width: 2, height: 2, rotationDeg: 0, cmW: 15, cmH: 15 },
     steps: JSON.parse(JSON.stringify(work.steps || [])),
     frontColor: work.frontColor || '#cf4436',
     backColor: work.backColor || '#f7f1e3',
-    paperPattern: work.paperPattern || 'washi',
+    paperPattern: sanitizePattern(work.paperPattern),
     thumb: work.thumb || '',
     updatedAt: Date.now(),
   };
@@ -122,16 +130,20 @@ function fromBase64Url(b64) {
 }
 
 export function buildPortableWorkPayload(work) {
-  return {
+  const payload = {
     app: 'origami-3d-studio',
     v: 2,
     title: work.title || 'My 3D Origami',
     paper: work.paper || { presetId: 'square', width: 2, height: 2, rotationDeg: 0, cmW: 15, cmH: 15 },
     frontColor: work.frontColor || '#cf4436',
     backColor: work.backColor || '#f7f1e3',
-    paperPattern: work.paperPattern || 'washi',
+    paperPattern: sanitizePattern(work.paperPattern),
     steps: work.steps || [],
   };
+  if (typeof work.libraryModelId === 'string' && work.libraryModelId) {
+    payload.libraryModelId = work.libraryModelId;
+  }
+  return payload;
 }
 
 export function encodeWorkShareHash(work) {
@@ -168,10 +180,11 @@ export function validateWorkPayload(data) {
 
   return {
     title: typeof data.title === 'string' && data.title.trim() ? data.title.trim().slice(0, 80) : 'Shared Origami',
+    libraryModelId: typeof data.libraryModelId === 'string' && /^[a-z0-9-]+$/i.test(data.libraryModelId) ? data.libraryModelId : null,
     paper,
     frontColor: typeof data.frontColor === 'string' && /^#[0-9a-fA-F]{3,8}$/.test(data.frontColor) ? data.frontColor : '#cf4436',
     backColor: typeof data.backColor === 'string' && /^#[0-9a-fA-F]{3,8}$/.test(data.backColor) ? data.backColor : '#f7f1e3',
-    paperPattern: typeof data.paperPattern === 'string' ? data.paperPattern : 'washi',
+    paperPattern: sanitizePattern(data.paperPattern),
     steps: safeSteps,
   };
 }
