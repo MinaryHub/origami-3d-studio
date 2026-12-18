@@ -3,7 +3,8 @@
 //                      Printable 2D Crease Pattern SVG, & JSON File Export
 // ============================================================================
 
-import { renderOrigami3D, isBoundaryUVEdge, isOnCutUV } from './renderer3d.js';
+import { renderOrigami3D, renderCreasePattern2D, isBoundaryUVEdge, isOnCutUV } from './renderer3d.js';
+import { buildFoldFileObject } from './origamiAnalysis.js';
 
 function escapeXml(str) {
   return String(str || '')
@@ -45,6 +46,8 @@ export function renderSnapshotPng(frameData, options = {}) {
     frontColor = '#cf4436',
     backColor = '#f7f1e3',
     paperPattern = 'washi',
+    customFrontTex = null,
+    customBackTex = null,
     isDark = false,
     showGuides = false,
     showWireframe = false,
@@ -61,6 +64,8 @@ export function renderSnapshotPng(frameData, options = {}) {
     frontColor,
     backColor,
     paperPattern,
+    customFrontTex,
+    customBackTex,
     isDark,
     showGuides,
     showWireframe,
@@ -194,4 +199,330 @@ export function downloadWorkJson(payload, title) {
   const json = JSON.stringify(payload, null, 2);
   const fname = `${slugifyFilename(title, 'origami')}.origami.json`;
   triggerBlobDownload(new Blob([json], { type: 'application/json;charset=utf-8' }), fname);
+}
+
+export function downloadFoldFile(frameData, options = {}) {
+  const foldObj = buildFoldFileObject(frameData, options);
+  const json = JSON.stringify(foldObj, null, 2);
+  const fname = `${slugifyFilename(options.title, 'origami')}.fold`;
+  triggerBlobDownload(new Blob([json], { type: 'application/json;charset=utf-8' }), fname);
+}
+
+/**
+ * Probe the browser's MediaRecorder MIME support for crisp MP4/WebM export.
+ */
+export function pickBestVideoMimeType() {
+  if (typeof MediaRecorder === 'undefined' || typeof MediaRecorder.isTypeSupported !== 'function') {
+    return '';
+  }
+  const candidates = [
+    'video/mp4;codecs=avc1.42E01E',
+    'video/mp4',
+    'video/webm;codecs=vp9',
+    'video/webm;codecs=vp8',
+    'video/webm',
+  ];
+  for (const mime of candidates) {
+    try {
+      if (MediaRecorder.isTypeSupported(mime)) return mime;
+    } catch { /* ignore */ }
+  }
+  return '';
+}
+
+export function downloadVideoBlob(blob, title, mimeType = '') {
+  const isMp4 = String(mimeType || blob?.type || '').toLowerCase().includes('mp4');
+  const ext = isMp4 ? 'mp4' : 'webm';
+  const fname = `${slugifyFilename(title, 'origami')}-3d-60fps.${ext}`;
+  triggerBlobDownload(blob, fname);
+}
+
+function drawWrappedSheetText(ctx, text, x, y, maxWidth, lineHeight, maxLines = 2) {
+  const raw = String(text || '').trim();
+  if (!raw) return;
+  const words = raw.split(/\s+/);
+  const lines = [];
+  let line = '';
+  for (let i = 0; i < words.length; i++) {
+    const test = line ? `${line} ${words[i]}` : words[i];
+    if (ctx.measureText(test).width > maxWidth && line) {
+      lines.push(line);
+      line = words[i];
+      if (lines.length === maxLines - 1) break;
+    } else {
+      line = test;
+    }
+  }
+  if (line) lines.push(line);
+  if (lines.length > maxLines) lines.length = maxLines;
+  for (let i = 0; i < lines.length; i++) {
+    let str = lines[i];
+    while (str.length > 3 && ctx.measureText(str).width > maxWidth) {
+      str = `${str.slice(0, -2)}…`;
+    }
+    ctx.fillText(str, x, y + i * lineHeight);
+  }
+}
+
+/**
+ * Render a print-ready grid instruction sheet (CP + step-by-step mid-fold
+ * thumbnails with Yoshizawa-Randlett guides & notes + final finished model).
+ */
+export function renderInstructionSheetCanvas(model, evaluateAtPos, options = {}) {
+  const {
+    camera = { yaw: 0.35, pitch: 0.42, distance: 4.5, target: { x: 0, y: 0, z: 0 } },
+    frontColor = '#cf4436',
+    backColor = '#f7f1e3',
+    paperPattern = 'washi',
+    customFrontTex = null,
+    customBackTex = null,
+    paperAspect = 1,
+    ratioLabel = '1:1',
+    valleyLabel = 'Valley',
+    mountainLabel = 'Mountain',
+    cpCellLabel = 'Crease Pattern',
+    finalCellLabel = 'Finished Model',
+    stepLabelPrefix = 'STEP',
+  } = options;
+
+  const steps = Array.isArray(model?.displaySteps) ? model.displaySteps : [];
+  const totalCells = steps.length + 2; // Cell 0: CP, Cells 1..N: steps, Last: Finished
+  const cols = totalCells <= 4 ? 2 : totalCells <= 9 ? 3 : 4;
+  const rows = Math.ceil(totalCells / cols);
+
+  const sheetW = 1240;
+  const padX = 48;
+  const headerH = 104;
+  const footerH = 58;
+  const gap = 22;
+  const cellW = Math.floor((sheetW - padX * 2 - gap * (cols - 1)) / cols);
+  const imgH = Math.round(cellW * 0.68);
+  const cellH = imgH + 74;
+  const sheetH = headerH + rows * cellH + Math.max(0, rows - 1) * gap + footerH;
+
+  const sheet = document.createElement('canvas');
+  sheet.width = sheetW;
+  sheet.height = sheetH;
+  const ctx = sheet.getContext('2d');
+
+  // Clean printable white page
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, sheetW, sheetH);
+
+  // Header
+  ctx.fillStyle = '#1c1917';
+  ctx.font = '700 30px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+  ctx.textBaseline = 'top';
+  ctx.fillText(String(model?.displayName || 'Origami 3D Model'), padX, 34);
+  ctx.fillStyle = '#78716c';
+  ctx.font = '500 14px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+  ctx.fillText(`${model?.displaySub || ''} · ${steps.length} steps · ${ratioLabel}`.replace(/^\s*·\s*/, ''), padX, 72);
+
+  ctx.strokeStyle = '#e7e5e4';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.moveTo(padX, headerH - 12);
+  ctx.lineTo(sheetW - padX, headerH - 12);
+  ctx.stroke();
+
+  const thumbCanvas = document.createElement('canvas');
+  thumbCanvas.width = cellW - 20;
+  thumbCanvas.height = imgH - 12;
+  const thumbCtx = thumbCanvas.getContext('2d');
+
+  const cpSize = Math.min(thumbCanvas.width, thumbCanvas.height);
+  const cpTemp = document.createElement('canvas');
+  cpTemp.width = cpSize;
+  cpTemp.height = cpSize;
+  const cpTempCtx = cpTemp.getContext('2d');
+
+  const finalFrame = evaluateAtPos(steps.length);
+  const creases = finalFrame?.creases || [];
+  let vCount = 0, mCount = 0;
+  for (const c of creases) {
+    if (c.type === 'mountain') mCount++;
+    else vCount++;
+  }
+
+  for (let i = 0; i < totalCells; i++) {
+    const col = i % cols;
+    const row = Math.floor(i / cols);
+    const x = padX + col * (cellW + gap);
+    const y = headerH + row * (cellH + gap);
+
+    // Card frame
+    ctx.fillStyle = '#faf8f4';
+    ctx.strokeStyle = '#e7e2d9';
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    if (ctx.roundRect) ctx.roundRect(x, y, cellW, cellH, 12);
+    else ctx.rect(x, y, cellW, cellH);
+    ctx.fill();
+    ctx.stroke();
+
+    const ix = x + 10;
+    const iy = y + 10;
+
+    if (i === 0) {
+      // Cell 0: 2D Crease Pattern
+      ctx.fillStyle = '#fffdf9';
+      ctx.fillRect(ix, iy, thumbCanvas.width, thumbCanvas.height);
+      renderCreasePattern2D(cpTempCtx, cpSize, creases, false, paperAspect, finalFrame?.faces, finalFrame?.cuts);
+      ctx.drawImage(cpTemp, ix + (thumbCanvas.width - cpSize) * 0.5, iy + (thumbCanvas.height - cpSize) * 0.5);
+
+      ctx.fillStyle = '#0d9488';
+      ctx.font = '700 11px ui-monospace, SFMono-Regular, Menlo, monospace';
+      ctx.fillText('CP 2D', x + 12, y + imgH + 8);
+      ctx.fillStyle = '#1c1917';
+      ctx.font = '700 13px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+      ctx.fillText(cpCellLabel, x + 12, y + imgH + 26);
+      ctx.fillStyle = '#57534e';
+      ctx.font = '500 11.5px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+      ctx.fillText(`${valleyLabel} (${vCount}) · ${mountainLabel} (${mCount})`, x + 12, y + imgH + 46);
+    } else if (i === totalCells - 1) {
+      // Last cell: Finished Model
+      renderOrigami3D(thumbCtx, thumbCanvas.width, thumbCanvas.height, finalFrame, {
+        camera,
+        frontColor,
+        backColor,
+        paperPattern,
+        customFrontTex,
+        customBackTex,
+        isDark: false,
+        showGuides: false,
+        showShadow: true,
+      });
+      ctx.drawImage(thumbCanvas, ix, iy);
+      ctx.fillStyle = '#cf4436';
+      ctx.font = '700 11px ui-monospace, SFMono-Regular, Menlo, monospace';
+      ctx.fillText('★ DONE', x + 12, y + imgH + 8);
+      ctx.fillStyle = '#1c1917';
+      ctx.font = '700 13.5px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+      ctx.fillText(finalCellLabel, x + 12, y + imgH + 26);
+    } else {
+      // Step cell (mid-fold snapshot with guides!)
+      const sIdx = i - 1;
+      const stepMeta = steps[sIdx];
+      const frame = evaluateAtPos(sIdx + 0.35);
+      renderOrigami3D(thumbCtx, thumbCanvas.width, thumbCanvas.height, frame, {
+        camera,
+        frontColor,
+        backColor,
+        paperPattern,
+        customFrontTex,
+        customBackTex,
+        isDark: false,
+        showGuides: true,
+        showShadow: true,
+      });
+      ctx.drawImage(thumbCanvas, ix, iy);
+
+      ctx.fillStyle = '#cf4436';
+      ctx.font = '700 11px ui-monospace, SFMono-Regular, Menlo, monospace';
+      ctx.fillText(`${stepLabelPrefix} ${sIdx + 1}`, x + 12, y + imgH + 8);
+      ctx.fillStyle = '#1c1917';
+      ctx.font = '700 12.5px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+      ctx.fillText(String(stepMeta?.displayLabel || stepMeta?.displayTech || '').slice(0, 32), x + 12, y + imgH + 24);
+      const desc = stepMeta?.displayNote || stepMeta?.displayDesc || '';
+      if (desc) {
+        ctx.fillStyle = '#57534e';
+        ctx.font = '400 11px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+        drawWrappedSheetText(ctx, desc, x + 12, y + imgH + 42, cellW - 24, 14, 2);
+      }
+    }
+  }
+
+  // Footer legend
+  const fy = sheetH - 30;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.setLineDash([8, 5]);
+  ctx.strokeStyle = '#2563eb';
+  ctx.lineWidth = 2.4;
+  ctx.moveTo(padX, fy + 6);
+  ctx.lineTo(padX + 34, fy + 6);
+  ctx.stroke();
+  ctx.setLineDash([]);
+  ctx.fillStyle = '#2563eb';
+  ctx.font = '600 13px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+  ctx.fillText(`${valleyLabel} (${vCount})`, padX + 42, fy - 1);
+
+  ctx.beginPath();
+  ctx.setLineDash([12, 5, 3, 5]);
+  ctx.strokeStyle = '#dc2626';
+  ctx.lineWidth = 2.4;
+  ctx.moveTo(padX + 190, fy + 6);
+  ctx.lineTo(padX + 224, fy + 6);
+  ctx.stroke();
+  ctx.setLineDash([]);
+  ctx.fillStyle = '#dc2626';
+  ctx.fillText(`${mountainLabel} (${mCount})`, padX + 232, fy - 1);
+
+  ctx.fillStyle = '#a8a29e';
+  ctx.textAlign = 'right';
+  ctx.font = '500 12px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+  ctx.fillText('Origami 3D Studio · Printable Guide Sheet', sheetW - padX, fy);
+  ctx.textAlign = 'left';
+
+  return sheet;
+}
+
+export function downloadInstructionSheetPng(sheetCanvas, title) {
+  if (!sheetCanvas) return;
+  const dataUrl = sheetCanvas.toDataURL('image/png');
+  const fname = `${slugifyFilename(title, 'origami')}-instruction-sheet.png`;
+  downloadDataUrl(dataUrl, fname);
+}
+
+/**
+ * Open a clean print preview for saving the instruction sheet as PDF / printing.
+ * Falls back to a hidden iframe if popups are blocked.
+ */
+export function printInstructionSheetPdf(sheetCanvas, title) {
+  if (!sheetCanvas) return;
+  const dataUrl = sheetCanvas.toDataURL('image/png');
+  const safeTitle = escapeXml(title || 'Origami Instruction Sheet');
+  const html = `<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="UTF-8" />
+  <title>${safeTitle}</title>
+  <style>
+    @page { size: A4; margin: 8mm; }
+    html, body { margin: 0; padding: 0; background: #fff; }
+    img { width: 100%; height: auto; display: block; }
+  </style>
+</head>
+<body>
+  <img src="${dataUrl}" alt="${safeTitle}" />
+  <script>window.onload = function(){ setTimeout(function(){ window.print(); }, 180); };<\/script>
+</body>
+</html>`;
+
+  const win = window.open('', '_blank');
+  if (win && win.document) {
+    win.document.open();
+    win.document.write(html);
+    win.document.close();
+    return;
+  }
+
+  // Fallback hidden iframe when popup blocker rejects window.open
+  const iframe = document.createElement('iframe');
+  iframe.style.position = 'fixed';
+  iframe.style.right = '0';
+  iframe.style.bottom = '0';
+  iframe.style.width = '0';
+  iframe.style.height = '0';
+  iframe.style.border = '0';
+  document.body.appendChild(iframe);
+  const doc = iframe.contentWindow?.document;
+  if (doc) {
+    doc.open();
+    doc.write(html);
+    doc.close();
+  }
+  setTimeout(() => {
+    try { document.body.removeChild(iframe); } catch { /* ignore */ }
+  }, 60000);
 }

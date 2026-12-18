@@ -400,3 +400,78 @@ export class GifEncoder {
     return this.out.toUint8Array();
   }
 }
+
+/**
+ * Build self-contained JavaScript source for an inline Blob Web Worker that runs
+ * GifEncoder off the main UI thread (works in single-file HTML builds and offline).
+ */
+export function buildGifWorkerSource() {
+  return [
+    ByteBuffer.toString(),
+    quantizeFrameRGBA.toString(),
+    writeLZW.toString(),
+    GifEncoder.toString(),
+    `
+let encoder = null;
+let encodedCount = 0;
+let totalExpected = 0;
+self.onmessage = function (ev) {
+  const msg = ev.data;
+  if (!msg || !msg.type) return;
+  try {
+    if (msg.type === 'init') {
+      encoder = new GifEncoder(msg.width, msg.height, msg.repeat ?? 0);
+      encodedCount = 0;
+      totalExpected = msg.totalFrames || 0;
+    } else if (msg.type === 'frame') {
+      if (!encoder) return;
+      const rgba = new Uint8ClampedArray(msg.buffer);
+      encoder.addFrame(rgba, msg.delay || 60);
+      encodedCount++;
+      self.postMessage({ type: 'progress', encoded: encodedCount, total: totalExpected });
+    } else if (msg.type === 'finish') {
+      if (!encoder) throw new Error('Encoder not initialized');
+      const bytes = encoder.finish();
+      const buf = bytes.buffer;
+      self.postMessage({ type: 'done', buffer: buf, byteLength: bytes.byteLength, frames: encoder.frameCount }, [buf]);
+      encoder = null;
+    }
+  } catch (err) {
+    self.postMessage({ type: 'error', message: String(err && err.message || err) });
+  }
+};
+`,
+  ].join('\n');
+}
+
+/**
+ * Spawn an inline Blob Web Worker for off-thread GIF89a encoding.
+ * Returns { worker, terminate } or null if Workers / Blob URLs are unavailable.
+ */
+export function createGifWorker() {
+  if (typeof Worker === 'undefined' || typeof Blob === 'undefined' || typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') {
+    return null;
+  }
+  let url = null;
+  try {
+    const src = buildGifWorkerSource();
+    const blob = new Blob([src], { type: 'application/javascript' });
+    url = URL.createObjectURL(blob);
+    const worker = new Worker(url);
+    return {
+      worker,
+      terminate() {
+        try { worker.terminate(); } catch { /* ignore */ }
+        if (url) {
+          try { URL.revokeObjectURL(url); } catch { /* ignore */ }
+          url = null;
+        }
+      },
+    };
+  } catch {
+    if (url) {
+      try { URL.revokeObjectURL(url); } catch { /* ignore */ }
+    }
+    return null;
+  }
+}

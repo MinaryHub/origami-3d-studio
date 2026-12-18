@@ -1,7 +1,8 @@
 import fs from 'fs';
 import { ORIGAMI_CATALOG } from '../src/kinematicModels.js';
 import { compilePlanarTimeline, computeSnapPoints, computeAngleBisectorTargets, getScaleTicks, analyzeLineFoldSides, compilePlanarStep, createInitialPaper, estimateBendRadius, bendTipOffset, paperAreaBySide, suggestGrabLayer, analyzeGrabPoint, findUnfoldTargetForUV } from '../src/planarEngine.js';
-import { GifEncoder } from '../src/gifEncoder.js';
+import { GifEncoder, buildGifWorkerSource } from '../src/gifEncoder.js';
+import { analyzeCreasePatternKawasaki, buildFoldFileObject, parseFoldFileText, hitTestCrease2D } from '../src/origamiAnalysis.js';
 import { dist, polyNormal, dot, sub, cross, buildCamera, worldToCamera, projectPoint } from '../src/math3d.js';
 import { encodeWorkShareHash, decodeWorkShareHash, parseWorkJsonText } from '../src/studioStorage.js';
 import { buildCreasePatternSvg } from '../src/studioExporters.js';
@@ -1270,6 +1271,90 @@ console.log('\n=== 23. Stale unfoldTarget, Mirrored Pre-crease, Cut-SVG T-Juncti
   }]);
   assert(!sKite.compiledSteps[0].blocked && sKite.finalState.creases.length === 2, 'Square 22.5° Kite Base produces 2 exact creases unblocked');
   console.log('  [OK] Stale unfoldTarget, mirrored precrease, cut-SVG T-junctions & Diamond/Kite macros verified');
+}
+
+console.log('\n=== 24. v2.1.0: Kawasaki 180°, FOLD v1.1, Step Notes, Texture Stripping, stepIdx & GIF Worker ===');
+{
+  // 24a. Kawasaki's Theorem (valid orthogonal cross vs invalid asymmetric vertex + A4 aspect)
+  const crossCreases = [
+    { u1: 0, v1: 0.5, u2: 1, v2: 0.5, type: 'valley' },
+    { u1: 0.5, v1: 0, u2: 0.5, v2: 1, type: 'valley' },
+  ];
+  const kValid = analyzeCreasePatternKawasaki(crossCreases, 1.0);
+  assert(kValid.totalInterior === 1 && kValid.allValid && kValid.vertices[0].evenSumDeg === 180, 'Cross crease passes Kawasaki 180°');
+
+  // Non-flat-foldable 3-ray interior vertex
+  const bad3 = [
+    { u1: 0.5, v1: 0.5, u2: 1, v2: 0.5, type: 'valley' },
+    { u1: 0.5, v1: 0.5, u2: 0.1, v2: 0.9, type: 'mountain' },
+    { u1: 0.5, v1: 0.5, u2: 0.1, v2: 0.1, type: 'valley' },
+  ];
+  const kBad = analyzeCreasePatternKawasaki(bad3, 1.0);
+  assert(kBad.totalInterior === 1 && !kBad.allValid && kBad.invalidCount === 1, 'Odd-degree interior vertex fails Kawasaki check');
+
+  // A4 aspect (1:sqrt(2)) diagonal + cross check in metric space
+  const kA4 = analyzeCreasePatternKawasaki(crossCreases, Math.SQRT1_2);
+  assert(kA4.totalInterior === 1 && kA4.allValid, 'A4 orthogonal cross remains Kawasaki flat-foldable in metric space');
+
+  // Asymmetric 4-ray vertex fails 180° alternating sum (rays at 0°, ~21.8°, 135°, 270°)
+  const asym4 = [
+    { u1: 0.5, v1: 0.5, u2: 1.0, v2: 0.5, type: 'valley' },    // 0°
+    { u1: 0.5, v1: 0.5, u2: 0.95, v2: 0.68, type: 'mountain' }, // ~21.8°
+    { u1: 0.5, v1: 0.5, u2: 0.2, v2: 0.8, type: 'valley' },    // 135°
+    { u1: 0.5, v1: 0.5, u2: 0.5, v2: 0.0, type: 'valley' },    // 270°
+  ];
+  const kAsym = analyzeCreasePatternKawasaki(asym4, 1.0);
+  assert(kAsym.totalInterior === 1 && !kAsym.allValid && kAsym.vertices[0].errorDeg > 10, 'Asymmetric 4-ray vertex reports nonzero Kawasaki error');
+
+  // 24b. stepIdx crease tagging & creasePattern step support
+  const tl2 = compilePlanarTimeline({ width: 2, height: 2 }, [
+    { type: 'valley', p1: [-1, 0], p2: [1, 0], side: 1, angleDeg: 180 },
+    { type: 'valley', p1: [0, -1], p2: [0, 1], side: 1, angleDeg: 180 },
+  ]);
+  const s0Creases = tl2.evaluate(0, 1.0).creases;
+  const s1Creases = tl2.evaluate(1, 1.0).creases;
+  assert(s0Creases.length >= 1 && s0Creases.every(c => c.stepIdx === 0), 'Step 0 creases tagged with stepIdx=0');
+  assert(s1Creases.some(c => c.stepIdx === 1) && s1Creases.some(c => c.stepIdx === 0), 'Step 1 adds stepIdx=1 without mutating step 0');
+
+  // 24c. Standard FOLD v1.1 export + round-trip import (both native & generic external FOLD CP)
+  const foldObj = buildFoldFileObject(tl2.evaluate(1, 1.0), {
+    title: 'Test Cross Fold',
+    paper: { presetId: 'square', width: 2, height: 2, rotationDeg: 0, cmW: 15, cmH: 15 },
+    appVersion: '2.1.0',
+  });
+  assert(foldObj.file_spec === 1.1 && Array.isArray(foldObj.file_frames) && foldObj.file_frames[0].frame_classes[0] === 'creasePattern', 'FOLD v1.1 exports 3D mesh + 2D creasePattern frame');
+  const parsedFold = parseFoldFileText(JSON.stringify(foldObj));
+  assert(parsedFold && parsedFold.steps.length === 1 && parsedFold.steps[0].type === 'creasePattern' && parsedFold.steps[0].creases.length >= 2, 'Generic FOLD v1.1 imports as creasePattern step');
+  const cpTl = compilePlanarTimeline(parsedFold.paper, parsedFold.steps);
+  assert(cpTl.finalState.creases.length >= 2 && cpTl.activeFoldCount === 0, 'creasePattern step compiles cleanly without pushing onto activeFoldStack');
+
+  // 24d. Hit-test 2D crease
+  const hit = hitTestCrease2D(190, 190, 380, crossCreases, 1.0, 12);
+  assert(hit && hit.crease && (hit.index === 0 || hit.index === 1), 'hitTestCrease2D locates crease near center');
+  assert(hitTestCrease2D(5, 5, 380, crossCreases, 1.0, 10) === null, 'hitTestCrease2D returns null away from creases');
+
+  // 24e. Step notes preserved in share hash & custom textures excluded from share hash
+  const fakeTex = 'data:image/jpeg;base64,' + 'A'.repeat(200);
+  const workHash = encodeWorkShareHash({
+    title: 'Note Test',
+    paper: { presetId: 'square', width: 2, height: 2, rotationDeg: 0, cmW: 15, cmH: 15 },
+    frontColor: '#cf4436',
+    backColor: '#f7f1e3',
+    paperPattern: 'asanoha',
+    customFrontTexUrl: fakeTex,
+    steps: [{ type: 'valley', p1: [-1, 0], p2: [1, 0], side: 1, angleDeg: 180, note: 'Fold sharply!' }],
+  });
+  const decoded = decodeWorkShareHash(workHash);
+  assert(decoded && decoded.steps[0].note === 'Fold sharply!', 'Step note round-trips through share URL hash');
+  assert(!decoded.customFrontTexUrl, 'Base64 custom photo texture is stripped from share URL hash');
+
+  // 24f. Inline GIF Web Worker source compiles cleanly
+  const workerSrc = buildGifWorkerSource();
+  assert(typeof workerSrc === 'string' && workerSrc.includes('GifEncoder') && workerSrc.includes('self.onmessage'), 'buildGifWorkerSource produces valid worker code');
+  new Function('self', workerSrc);
+  assert(true, 'buildGifWorkerSource passes JS syntax check');
+
+  console.log('  [OK] Kawasaki 180°, FOLD v1.1, stepIdx, step notes, texture stripping & GIF worker verified');
 }
 
 console.log(`\nSUMMARY: ${passed} passed, ${failed} failed`);

@@ -1074,6 +1074,31 @@ function compilePlanarStepRaw(baseState, step) {
     ? Math.max(0, Math.min(1, opts.progress))
     : easeInOutCubic(t));
 
+  // 0. IMPORTED CREASE PATTERN (.fold 2D crease lines without cutting/folding)
+  if (type === 'creasePattern') {
+    const imported = Array.isArray(step.creases)
+      ? step.creases
+          .filter(c => c && [c.u1, c.v1, c.u2, c.v2].every(Number.isFinite))
+          .map(c => ({
+            u1: Math.max(0, Math.min(1, c.u1)),
+            v1: Math.max(0, Math.min(1, c.v1)),
+            u2: Math.max(0, Math.min(1, c.u2)),
+            v2: Math.max(0, Math.min(1, c.v2)),
+            type: c.type === 'mountain' ? 'mountain' : 'valley',
+            imported: true,
+          }))
+      : [];
+    const endState = clonePaperState(baseState);
+    endState.creases = [...endState.creases, ...imported];
+    const frozenFaces = baseState.faces;
+    const frozenCreases = endState.creases;
+    const frozenCuts = baseState.cuts || [];
+    return {
+      evaluate: () => ({ faces: frozenFaces, creases: frozenCreases, cuts: frozenCuts, guides: [] }),
+      endState,
+    };
+  }
+
   // 1. FLIP (Turn paper over 180 deg around Y or X axis)
   if (type === 'flip') {
     const axis = step.axis === 'x' ? v3(1, 0, 0) : v3(0, 1, 0);
@@ -2673,12 +2698,35 @@ export function compilePlanarTimeline(initialConfig, steps) {
       activeFoldStack.length = 0;
     } else {
       compiled = compilePlanarStep(cur, step);
+      const prevCreaseLen = cur.creases.length;
+      if (compiled.endState && Array.isArray(compiled.endState.creases) && compiled.endState.creases.length > prevCreaseLen) {
+        const taggedEnd = compiled.endState.creases.map((c, idx) =>
+          (idx >= prevCreaseLen && c.stepIdx === undefined) ? { ...c, stepIdx: sIdx } : c
+        );
+        compiled.endState.creases = taggedEnd;
+        const origEval = compiled.evaluate;
+        compiled = {
+          ...compiled,
+          evaluate: (t, opts) => {
+            const res = origEval(t, opts);
+            if (!res || !Array.isArray(res.creases) || res.creases.length <= prevCreaseLen) return res;
+            const hasUntagged = res.creases.some((c, idx) => idx >= prevCreaseLen && c.stepIdx === undefined);
+            if (!hasUntagged) return res;
+            return {
+              ...res,
+              creases: res.creases.map((c, idx) =>
+                (idx >= prevCreaseLen && c.stepIdx === undefined) ? { ...c, stepIdx: sIdx } : c
+              ),
+            };
+          },
+        };
+      }
       if (step.type === 'flip' || step.type === 'rotate') {
         const op = { type: step.type, axis: step.axis, angleDeg: step.angleDeg };
         for (const entry of activeFoldStack) {
           entry.postRigids.push(op);
         }
-      } else if (step.type !== 'precrease' && !step.isPrecrease && step.type !== 'cut') {
+      } else if (step.type !== 'precrease' && !step.isPrecrease && step.type !== 'cut' && step.type !== 'creasePattern') {
         activeFoldStack.push({
           foldId: sIdx,
           step,

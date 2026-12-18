@@ -1,11 +1,27 @@
 {
+  "id": "/",
   "name": "Origami 3D Studio",
   "short_name": "Origami 3D",
-  "description": "3D origami simulator with 25 models & techniques, direct touch drag-to-fold, and full-process GIF export.",
+  "description": "3D origami simulator with 25 models & techniques, direct touch drag-to-fold, Kawasaki crease analysis, FOLD v1.1 support, 60fps video, printable guides & GIF export.",
   "start_url": "/",
+  "scope": "/",
   "display": "standalone",
+  "orientation": "any",
   "background_color": "#f6f2eb",
   "theme_color": "#cf4436",
+  "categories": ["education", "graphics", "utilities"],
+  "shortcuts": [
+    {
+      "name": "Free Fold Studio",
+      "short_name": "Free Fold",
+      "url": "/?mode=free"
+    },
+    {
+      "name": "Model Library",
+      "short_name": "Library",
+      "url": "/?mode=library"
+    }
+  ],
   "icons": [
     {
       "src": "/icon-192.png",

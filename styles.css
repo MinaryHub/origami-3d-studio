@@ -3168,4 +3168,327 @@ details.panel-fold > summary .fold-summary { margin-left: 0; }
   }
 }
 
+/* ==========================================================================
+   v2.1.0 Additions — Offline Badge, Inline Title & Step Notes, Custom Photo
+   Textures, Video/Sheet Export Tabs, Kawasaki Status & CP Inspector Bar
+   ========================================================================== */
+
+.offline-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  color: #9a3412;
+  background: #ffedd5;
+  border: 1px solid #fdba74;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+
+/* Inline work title & step notes inside HUD work-card */
+#work-title-badge {
+  pointer-events: auto;
+  cursor: pointer;
+}
+.inline-edit-btn {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted-foreground, #78716c);
+  font-size: 12px;
+  cursor: pointer;
+  padding: 0;
+  margin-left: 2px;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+.inline-edit-btn:hover {
+  background: rgba(207, 68, 54, 0.1);
+  color: #cf4436;
+}
+.inline-title-input {
+  pointer-events: auto;
+  flex: 1;
+  min-width: 110px;
+  max-width: 220px;
+  font-size: 13px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 6px;
+  border: 1.5px solid #cf4436;
+  background: var(--card, #ffffff);
+  color: var(--foreground, #1c1917);
+  outline: none;
+}
+
+.hud-step-note-row {
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
+  flex-wrap: wrap;
+}
+.hud-step-note-text {
+  font-size: 11.5px;
+  color: #57534e;
+  font-style: italic;
+  max-width: 250px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.hud-note-btn {
+  pointer-events: auto;
+  border: 1px dashed rgba(120, 100, 80, 0.35);
+  background: rgba(255, 255, 255, 0.65);
+  color: #57534e;
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+.hud-note-btn:hover {
+  border-color: #cf4436;
+  color: #cf4436;
+}
+.hud-note-input {
+  pointer-events: auto;
+  flex: 1;
+  min-width: 150px;
+  font-size: 11.5px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  border: 1.5px solid #cf4436;
+  background: var(--card, #ffffff);
+  color: var(--foreground, #1c1917);
+  outline: none;
+}
+
+.step-pill-note-dot {
+  display: inline-block;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: #f59e0b;
+  margin-left: 3px;
+  vertical-align: middle;
+  flex-shrink: 0;
+}
+
+/* Custom Front/Back Photo Paper Textures */
+.custom-tex-row {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 6px;
+  margin-top: 4px;
+}
+.tex-slot {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+.tex-upload-btn {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 6px 8px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--foreground, #292524);
+  background: var(--card, #ffffff);
+  border: 1px dashed rgba(120, 100, 80, 0.35);
+  border-radius: 8px;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+.tex-upload-btn:hover {
+  border-color: #cf4436;
+  background: rgba(207, 68, 54, 0.05);
+}
+.tex-upload-btn.has-tex {
+  border-style: solid;
+  border-color: #cf4436;
+  padding-right: 22px;
+}
+.tex-thumb {
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  background-size: cover;
+  background-position: center;
+  border: 1px solid rgba(120, 100, 80, 0.25);
+  background-color: rgba(120, 100, 80, 0.1);
+  flex-shrink: 0;
+}
+.tex-clear-btn {
+  position: absolute;
+  right: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 17px;
+  height: 17px;
+  border-radius: 50%;
+  border: none;
+  background: rgba(41, 37, 36, 0.72);
+  color: #fff;
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+  padding: 0;
+}
+.tex-clear-btn:hover { background: #dc2626; }
+
+/* Export Studio: 5 compact tabs, Video, Guide Sheet, Progress Cancel */
+.export-tabs {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 4px;
+}
+.export-tabs .export-tab {
+  font-size: 11.5px;
+  padding: 7px 4px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.export-btn-row {
+  display: flex;
+  gap: 8px;
+  align-items: stretch;
+  margin-top: 8px;
+}
+.progress-meta-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 6px;
+}
+.progress-meta-row .progress-text {
+  margin-top: 0;
+  text-align: left;
+  flex: 1;
+}
+.btn-xs {
+  padding: 4px 10px;
+  font-size: 11px;
+  border-radius: 6px;
+  white-space: nowrap;
+}
+.video-warn {
+  margin-bottom: 10px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  font-size: 12px;
+  color: #9a3412;
+  background: #ffedd5;
+  border: 1px solid #fdba74;
+}
+.sheet-preview-box {
+  border: 1px solid var(--border, rgba(120, 100, 80, 0.2));
+  border-radius: 10px;
+  background: #faf8f4;
+  padding: 8px;
+  max-height: 300px;
+  overflow: auto;
+  margin-bottom: 4px;
+}
+.sheet-preview-img {
+  width: 100%;
+  height: auto;
+  display: block;
+  border-radius: 6px;
+}
+
+/* CP Zoom Modal: Kawasaki toggle & Crease Inspector */
+.cp-modal-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+  flex-wrap: wrap;
+}
+.cp-kawa-status {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--muted-foreground, #78716c);
+}
+.cp-kawa-status.ok { color: #16a34a; }
+.cp-kawa-status.bad { color: #dc2626; }
+
+.cp-inspector-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  margin: 8px 0 2px;
+  border-radius: 8px;
+  background: var(--background, #f6f1ea);
+  border: 1px solid var(--border, rgba(120, 100, 80, 0.2));
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--foreground, #292524);
+  min-height: 34px;
+}
+
+/* Dark mode overrides */
+:root.dark .offline-badge {
+  color: #fed7aa;
+  background: rgba(154, 52, 18, 0.45);
+  border-color: rgba(251, 146, 60, 0.5);
+}
+:root.dark .hud-step-note-text { color: #d6d3d1; }
+:root.dark .hud-note-btn {
+  background: rgba(38, 36, 44, 0.8);
+  color: #d6d3d1;
+  border-color: rgba(255, 255, 255, 0.24);
+}
+:root.dark .tex-upload-btn {
+  background: #27252d;
+  color: #e7e5e4;
+  border-color: rgba(255, 255, 255, 0.22);
+}
+:root.dark .video-warn {
+  color: #fed7aa;
+  background: rgba(124, 45, 18, 0.4);
+  border-color: rgba(251, 146, 60, 0.45);
+}
+:root.dark .sheet-preview-box {
+  background: #1f1d24;
+  border-color: rgba(255, 255, 255, 0.14);
+}
+:root.dark .cp-inspector-bar {
+  background: #232129;
+  border-color: rgba(255, 255, 255, 0.16);
+  color: #f5f5f4;
+}
+:root.dark .cp-kawa-status.ok { color: #4ade80; }
+:root.dark .cp-kawa-status.bad { color: #f87171; }
+
+@media (max-width: 540px) {
+  .export-tabs .export-tab {
+    font-size: 10.5px;
+    padding: 6px 2px;
+  }
+  .export-btn-row {
+    flex-direction: column;
+  }
+}
+
 

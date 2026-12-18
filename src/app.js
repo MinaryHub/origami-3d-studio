@@ -8,8 +8,9 @@
 import { v3, sub, dot, cross, norm, polyNormal, screenToPlane, worldToCamera, projectPoint, splitPolygonByPlane } from './math3d.js';
 import { compilePlanarTimeline, compilePlanarStep, computeSnapPoints, computeAngleBisectorTargets, getScaleTicks, analyzeLineFoldSides, createInitialPaper, estimateBendRadius, bendTipOffset, paperAreaBySide, suggestGrabLayer, findUnfoldTargetForUV, uvPolyCentroid } from './planarEngine.js';
 import { ORIGAMI_CATALOG, PAPER_PRESETS } from './kinematicModels.js';
-import { renderOrigami3D, renderCreasePattern2D, computeLayerThick, isScreenPointOccluded, PAPER_PATTERNS } from './renderer3d.js';
-import { GifEncoder } from './gifEncoder.js';
+import { renderOrigami3D, renderCreasePattern2D, computeLayerThick, isScreenPointOccluded, pick3DCreaseAtPoint, PAPER_PATTERNS } from './renderer3d.js';
+import { GifEncoder, createGifWorker } from './gifEncoder.js';
+import { analyzeCreasePatternKawasaki, hitTestCrease2D, parseFoldFileText } from './origamiAnalysis.js';
 import { UI_STRINGS, getInitialLang, saveLang, localizeModel } from './i18n.js';
 import { createPaperAudio } from './paperAudio.js';
 import {
@@ -19,7 +20,9 @@ import {
   getSavedThemePref, saveThemePref, hasSeenCoachmark, markCoachmarkSeen,
 } from './studioStorage.js';
 import {
-  renderSnapshotPng, downloadDataUrl, downloadCreasePatternSvg, downloadWorkJson, slugifyFilename,
+  renderSnapshotPng, downloadDataUrl, downloadCreasePatternSvg, downloadWorkJson, downloadFoldFile,
+  pickBestVideoMimeType, downloadVideoBlob, renderInstructionSheetCanvas, downloadInstructionSheetPng,
+  printInstructionSheetPdf, slugifyFilename,
 } from './studioExporters.js';
 import {
   extractStepPracticeGuides, matchStrokeToPracticeGuides,
@@ -172,6 +175,24 @@ export function initOrigamiStudio() {
     gifCancel: false,
     gifBlobUrl: null,
     gifFileName: 'origami-3d.gif',
+    activeGifWorker: null,
+
+    // v2.1.0 features state
+    showKawasaki: false,
+    highlightedCrease: null,
+    selectedCrease: null,
+    last3DCreaseHoverMs: 0,
+    customFrontTexUrl: '',
+    customBackTexUrl: '',
+    customFrontTexCanvas: null,
+    customBackTexCanvas: null,
+    videoBusy: false,
+    videoCancel: false,
+    videoBlob: null,
+    videoMime: '',
+    videoBlobUrl: null,
+    sheetCanvas: null,
+    deferredInstallPrompt: null,
   };
 
   // ---- Localization Helpers ----
@@ -338,6 +359,85 @@ export function initOrigamiStudio() {
     }
   }
 
+  function syncCustomTexUI() {
+    const fBtn = $('btn-tex-front');
+    const fThumb = $('tex-front-thumb');
+    const fClr = $('btn-tex-front-clear');
+    if (fBtn) fBtn.classList.toggle('has-tex', !!state.customFrontTexUrl);
+    if (fThumb) fThumb.style.backgroundImage = state.customFrontTexUrl ? `url("${state.customFrontTexUrl}")` : '';
+    if (fClr) fClr.style.display = state.customFrontTexUrl ? 'grid' : 'none';
+
+    const bBtn = $('btn-tex-back');
+    const bThumb = $('tex-back-thumb');
+    const bClr = $('btn-tex-back-clear');
+    if (bBtn) bBtn.classList.toggle('has-tex', !!state.customBackTexUrl);
+    if (bThumb) bThumb.style.backgroundImage = state.customBackTexUrl ? `url("${state.customBackTexUrl}")` : '';
+    if (bClr) bClr.style.display = state.customBackTexUrl ? 'grid' : 'none';
+  }
+
+  function hydrateCustomTexture(side, dataUrl) {
+    const isFront = side === 'front';
+    if (!dataUrl || typeof dataUrl !== 'string' || !dataUrl.startsWith('data:image/')) {
+      if (isFront) { state.customFrontTexUrl = ''; state.customFrontTexCanvas = null; }
+      else { state.customBackTexUrl = ''; state.customBackTexCanvas = null; }
+      syncCustomTexUI();
+      return;
+    }
+    if (isFront) state.customFrontTexUrl = dataUrl;
+    else state.customBackTexUrl = dataUrl;
+    syncCustomTexUI();
+    const img = new Image();
+    img.onload = () => {
+      const c = document.createElement('canvas');
+      const sz = 512;
+      c.width = sz; c.height = sz;
+      const g = c.getContext('2d');
+      const iw = img.naturalWidth || sz, ih = img.naturalHeight || sz;
+      const sc = Math.max(sz / iw, sz / ih);
+      const dw = iw * sc, dh = ih * sc;
+      g.drawImage(img, (sz - dw) * 0.5, (sz - dh) * 0.5, dw, dh);
+      if (isFront) state.customFrontTexCanvas = c;
+      else state.customBackTexCanvas = c;
+      renderAll();
+    };
+    img.src = dataUrl;
+  }
+
+  function loadImageFileToTexture(side, file) {
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const img = new Image();
+      img.onload = () => {
+        const c = document.createElement('canvas');
+        const sz = 512;
+        c.width = sz; c.height = sz;
+        const g = c.getContext('2d');
+        const iw = img.naturalWidth || sz, ih = img.naturalHeight || sz;
+        const sc = Math.max(sz / iw, sz / ih);
+        const dw = iw * sc, dh = ih * sc;
+        g.drawImage(img, (sz - dw) * 0.5, (sz - dh) * 0.5, dw, dh);
+        const dataUrl = c.toDataURL('image/jpeg', 0.82);
+        if (side === 'front') {
+          state.customFrontTexUrl = dataUrl;
+          state.customFrontTexCanvas = c;
+        } else {
+          state.customBackTexUrl = dataUrl;
+          state.customBackTexCanvas = c;
+        }
+        syncCustomTexUI();
+        saveFreeDraft();
+        renderAll();
+        const sideLabel = side === 'front' ? (state.lang === 'ko' ? '앞면' : 'front') : (state.lang === 'ko' ? '뒷면' : 'back');
+        showToast(t('toastTexLoaded', sideLabel), 2000);
+      };
+      img.onerror = () => showToast(t('toastTexInvalid'), 2200);
+      img.src = String(reader.result || '');
+    };
+    reader.onerror = () => showToast(t('toastTexInvalid'), 2200);
+    reader.readAsDataURL(file);
+  }
+
   function saveFreeDraft() {
     saveDraftToStorage({
       title: state.freeTitle,
@@ -346,6 +446,8 @@ export function initOrigamiStudio() {
       frontColor: state.frontColor,
       backColor: state.backColor,
       paperPattern: state.paperPattern,
+      customFrontTexUrl: state.customFrontTexUrl,
+      customBackTexUrl: state.customBackTexUrl,
       mirror: state.freeMirror,
       foldDir: state.freeFoldDir,
     });
@@ -364,6 +466,8 @@ export function initOrigamiStudio() {
     if (typeof data.paperPattern === 'string') {
       state.paperPattern = data.paperPattern;
     }
+    hydrateCustomTexture('front', data.customFrontTexUrl || '');
+    hydrateCustomTexture('back', data.customBackTexUrl || '');
     // If this saved/shared work references a kinematic Library model, open it directly in Library mode!
     if (switchToFree && typeof data.libraryModelId === 'string' && data.libraryModelId) {
       const match = ORIGAMI_CATALOG.find(m => m.id === data.libraryModelId);
@@ -1033,6 +1137,8 @@ export function initOrigamiStudio() {
       state.frontColor = snap.frontColor;
       state.backColor = snap.backColor;
       state.paperPattern = snap.paperPattern || 'washi';
+      hydrateCustomTexture('front', snap.customFrontTexUrl || '');
+      hydrateCustomTexture('back', snap.customBackTexUrl || '');
       state.activeWorkId = snap.activeWorkId || null;
       if ($('color-front')) $('color-front').value = state.frontColor;
       if ($('color-back')) $('color-back').value = state.backColor;
@@ -1134,6 +1240,8 @@ export function initOrigamiStudio() {
         frontColor: state.frontColor,
         backColor: state.backColor,
         paperPattern: state.paperPattern,
+        customFrontTexUrl: state.customFrontTexUrl,
+        customBackTexUrl: state.customBackTexUrl,
         activeWorkId: state.activeWorkId,
       };
     }
@@ -1191,6 +1299,8 @@ export function initOrigamiStudio() {
         frontColor: state.frontColor,
         backColor: state.backColor,
         paperPattern: state.paperPattern,
+        customFrontTexUrl: state.customFrontTexUrl,
+        customBackTexUrl: state.customBackTexUrl,
         activeWorkId: state.activeWorkId,
       };
     }
@@ -1219,6 +1329,8 @@ export function initOrigamiStudio() {
       frontColor: state.frontColor,
       backColor: state.backColor,
       paperPattern: state.paperPattern,
+      customFrontTexUrl: state.customFrontTexUrl,
+      customBackTexUrl: state.customBackTexUrl,
       activeWorkId: state.activeWorkId,
     };
     const surviving = [];
@@ -3321,6 +3433,16 @@ export function initOrigamiStudio() {
         state.hoverSide = 0;
       }
     }
+
+    // Bidirectional 3D -> 2D CP crease highlight when browsing/orbiting
+    if ((state.mode === 'library' || state.freeInteractMode === 'orbit') && !gestureMode && state.showCP && lastCam && !isMobileViewport()) {
+      const nowMs = performance.now();
+      if (nowMs - state.last3DCreaseHoverMs > 60) {
+        state.last3DCreaseHoverMs = nowMs;
+        const hit = pick3DCreaseAtPoint(x, y, evaluateAtPos(state.playPos), lastCam, w, h, 11);
+        state.highlightedCrease = hit ? hit.crease : null;
+      }
+    }
   });
 
   function handleLineTapAt(x, y, w, h) {
@@ -3838,9 +3960,11 @@ export function initOrigamiStudio() {
     model.displaySteps.forEach((s, idx) => {
       const pill = document.createElement('div');
       pill.className = `step-pill ${idx === activeIdx ? 'active' : idx < activeIdx ? 'done' : ''}`;
+      const hasNote = !!(s.displayNote && s.displayNote.trim());
       pill.innerHTML = `
         <span class="step-num">${idx + 1}</span>
         <span class="step-txt">${s.displayLabel || s.displayTech}</span>
+        ${hasNote ? `<span class="step-pill-note-dot" title="${s.displayNote.replace(/"/g, '&quot;')}"></span>` : ''}
         ${state.mode === 'free' ? `<button class="step-del" title="${t('stepDeleteTitle')}" data-del="${idx}">×</button>` : ''}
       `;
       pill.addEventListener('click', (ev) => {
@@ -4213,6 +4337,23 @@ export function initOrigamiStudio() {
     if ($('hud-step-row')) {
       $('hud-step-row').style.display = (state.mode === 'free' && total === 0) ? 'none' : 'flex';
     }
+    const noteRow = $('hud-step-note-row');
+    if (noteRow) {
+      const showNoteRow = state.mode === 'free' && total > 0 && curIdx >= 0;
+      noteRow.style.display = showNoteRow ? 'flex' : 'none';
+      if (showNoteRow && document.activeElement !== $('hud-step-note-input')) {
+        const noteText = (stepObj?.displayNote || '').trim();
+        if ($('hud-step-note-text')) {
+          $('hud-step-note-text').textContent = noteText;
+          $('hud-step-note-text').style.display = noteText ? 'inline' : 'none';
+        }
+        if ($('btn-edit-step-note')) {
+          $('btn-edit-step-note').textContent = noteText ? '✎' : t('stepNoteAdd');
+          $('btn-edit-step-note').style.display = 'inline-flex';
+        }
+        if ($('hud-step-note-input')) $('hud-step-note-input').style.display = 'none';
+      }
+    }
 
     const pills = $('step-pills').children;
     for (let i = 0; i < pills.length; i++) {
@@ -4306,6 +4447,19 @@ export function initOrigamiStudio() {
     const model = getLocalizedActiveModel();
     $('work-title-badge').textContent = model.displayName;
     $('work-subtitle').textContent = model.displaySub;
+    if ($('btn-edit-title')) {
+      $('btn-edit-title').style.display = state.mode === 'free' ? 'inline-flex' : 'none';
+    }
+    if (document.activeElement !== $('work-title-inline-input')) {
+      if ($('work-title-inline-input')) $('work-title-inline-input').style.display = 'none';
+      $('work-title-badge').style.display = '';
+    }
+    if ($('toggle-kawasaki')) $('toggle-kawasaki').classList.toggle('active', state.showKawasaki);
+    if ($('cp-kawasaki-toggle')) {
+      $('cp-kawasaki-toggle').classList.toggle('active', state.showKawasaki);
+      $('cp-kawasaki-toggle').setAttribute('aria-pressed', String(state.showKawasaki));
+    }
+    syncCustomTexUI();
 
     const infoCard = $('library-info-card');
     if (state.mode === 'library') {
@@ -4535,6 +4689,7 @@ export function initOrigamiStudio() {
           cutPointer: state.cutPointer,
           cutLabel: state.cutDiscardSide ? t('cutScrapLabel') : '',
           cutReach: state.compiledPlanar ? computePaperBounds(state.compiledPlanar.finalState.faces).radius * 1.25 : 1.5,
+          cmPerUnit: (state.freePaper?.cmW || 15) / (state.freePaper?.width || 2),
         }
       : null;
 
@@ -4564,11 +4719,18 @@ export function initOrigamiStudio() {
         }
       : null;
 
+    const pSpecCur = state.mode === 'free' ? state.freePaper : (getActiveModel().paper || { width: 2, height: 2 });
+    const pAspectCur = (pSpecCur?.width || 2) / (pSpecCur?.height || 2);
+    const activeHLCrease = state.highlightedCrease || state.selectedCrease || null;
+    const activeKawasaki = state.showKawasaki ? analyzeCreasePatternKawasaki(frame.creases, pAspectCur) : null;
+
     lastCam = renderOrigami3D(ctx, w, h, frame, {
       camera: state.camera,
       frontColor: state.frontColor,
       backColor: state.backColor,
       paperPattern: state.paperPattern,
+      customFrontTex: state.customFrontTexCanvas,
+      customBackTex: state.customBackTexCanvas,
       isDark: state.isDark,
       showGuides: state.showGuides && !practiceOverlay && !isFinishedFinal && !state.dragFoldActive && !state.angleScrubActive,
       showWireframe: state.showWireframe,
@@ -4578,18 +4740,29 @@ export function initOrigamiStudio() {
       practiceOverlay,
       coachMark,
       creaseFlash,
+      highlightedCrease: activeHLCrease,
+      showKawasaki: state.showKawasaki,
+      kawasakiData: activeKawasaki,
     });
 
     if (state.showCP && !isMobileViewport()) {
-      const pSpec = state.mode === 'free' ? state.freePaper : (getActiveModel().paper || { width: 2, height: 2 });
-      const pAspect = (pSpec?.width || 2) / (pSpec?.height || 2);
-      renderCreasePattern2D(cpCtx, cpCanvas.width, frame.creases, state.isDark, pAspect, frame.faces, frame.cuts);
+      renderCreasePattern2D(cpCtx, cpCanvas.width, frame.creases, state.isDark, pAspectCur, frame.faces, frame.cuts, {
+        highlightedCrease: activeHLCrease,
+        kawasaki: activeKawasaki,
+      });
     }
 
     if ($('cp-modal')?.classList.contains('open')) {
-      if (Math.abs(state.playPos - lastCpModalPos) > 1e-3 || state.isDark !== lastCpModalDark) {
+      if (
+        Math.abs(state.playPos - lastCpModalPos) > 1e-3 ||
+        state.isDark !== lastCpModalDark ||
+        state.showKawasaki !== lastCpModalKawa ||
+        activeHLCrease !== lastCpModalHL
+      ) {
         lastCpModalPos = state.playPos;
         lastCpModalDark = state.isDark;
+        lastCpModalKawa = state.showKawasaki;
+        lastCpModalHL = activeHLCrease;
         renderCreaseStatsAndCanvas($('cp-modal-canvas'), $('cp-modal-stats'));
       }
     }
@@ -4736,8 +4909,13 @@ export function initOrigamiStudio() {
     const frame = evaluateAtPos(state.playPos);
     const creases = frame?.creases || [];
     const aspect = getActivePaperAspect();
+    const kawa = analyzeCreasePatternKawasaki(creases, aspect);
+    const activeHL = state.highlightedCrease || state.selectedCrease || null;
     const cctx = targetCanvas.getContext('2d');
-    renderCreasePattern2D(cctx, targetCanvas.width, creases, state.isDark, aspect, frame.faces, frame.cuts);
+    renderCreasePattern2D(cctx, targetCanvas.width, creases, state.isDark, aspect, frame.faces, frame.cuts, {
+      highlightedCrease: activeHL,
+      kawasaki: state.showKawasaki ? kawa : null,
+    });
     if (targetStatsEl) {
       let vCount = 0, mCount = 0;
       for (const c of creases) {
@@ -4745,6 +4923,42 @@ export function initOrigamiStudio() {
         else vCount++;
       }
       targetStatsEl.textContent = t('cpStats', vCount, mCount);
+    }
+    if (targetCanvas === $('cp-modal-canvas')) {
+      const statusEl = $('cp-kawasaki-status');
+      if (statusEl) {
+        statusEl.classList.remove('ok', 'bad');
+        if (kawa.totalInterior === 0) {
+          statusEl.textContent = t('kawasakiNone');
+        } else if (kawa.allValid) {
+          statusEl.textContent = t('kawasakiValid', kawa.totalInterior);
+          statusEl.classList.add('ok');
+        } else {
+          statusEl.textContent = t('kawasakiInvalid', kawa.invalidCount, kawa.totalInterior);
+          statusEl.classList.add('bad');
+        }
+      }
+      updateCpInspector();
+    }
+  }
+
+  function updateCpInspector() {
+    const txtEl = $('cp-inspector-text');
+    const jumpBtn = $('cp-jump-step-btn');
+    if (!txtEl) return;
+    const cr = state.highlightedCrease || state.selectedCrease || null;
+    if (!cr) {
+      txtEl.textContent = t('cpInspectorEmpty');
+      if (jumpBtn) jumpBtn.style.display = 'none';
+      return;
+    }
+    const typeLbl = cr.type === 'mountain' ? t('cpMountain') : t('cpValley');
+    const hasStep = Number.isInteger(cr.stepIdx) && cr.stepIdx >= 0;
+    const stepLbl = hasStep ? t('cpStepNum', cr.stepIdx + 1) : t('cpStepUnknown');
+    txtEl.textContent = t('cpInspectorInfo', typeLbl, stepLbl);
+    if (jumpBtn) {
+      jumpBtn.style.display = hasStep ? 'inline-flex' : 'none';
+      jumpBtn.dataset.stepIdx = hasStep ? String(cr.stepIdx) : '';
     }
   }
 
@@ -4764,6 +4978,8 @@ export function initOrigamiStudio() {
       frontColor: state.frontColor,
       backColor: state.backColor,
       paperPattern: state.paperPattern,
+      customFrontTex: state.customFrontTexCanvas,
+      customBackTex: state.customBackTexCanvas,
       isDark: state.isDark,
       showGuides: false,
       showWireframe: state.showWireframe,
@@ -4771,6 +4987,28 @@ export function initOrigamiStudio() {
       showShadow: !transparentBg,
     });
     img.src = snap.dataUrl;
+  }
+
+  function refreshSheetExportPreview() {
+    const img = $('sheet-preview-img');
+    if (!img) return;
+    const model = getLocalizedActiveModel();
+    const pSpec = state.mode === 'free' ? state.freePaper : (getActiveModel().paper || { width: 2, height: 2 });
+    state.sheetCanvas = renderInstructionSheetCanvas(model, evaluateAtPos, {
+      camera: state.camera,
+      frontColor: state.frontColor,
+      backColor: state.backColor,
+      paperPattern: state.paperPattern,
+      customFrontTex: state.customFrontTexCanvas,
+      customBackTex: state.customBackTexCanvas,
+      paperAspect: getActivePaperAspect(),
+      ratioLabel: formatRatioLabel(pSpec),
+      valleyLabel: t('cpValley'),
+      mountainLabel: t('cpMountain'),
+      cpCellLabel: t('sheetCpCell'),
+      finalCellLabel: t('sheetFinalCell'),
+    });
+    img.src = state.sheetCanvas.toDataURL('image/png');
   }
 
   function switchExportTab(tabId) {
@@ -4781,10 +5019,18 @@ export function initOrigamiStudio() {
       btn.setAttribute('aria-selected', String(act));
     });
     if ($('export-pane-gif')) $('export-pane-gif').style.display = tabId === 'gif' ? 'block' : 'none';
+    if ($('export-pane-video')) $('export-pane-video').style.display = tabId === 'video' ? 'block' : 'none';
     if ($('export-pane-png')) $('export-pane-png').style.display = tabId === 'png' ? 'block' : 'none';
     if ($('export-pane-svg')) $('export-pane-svg').style.display = tabId === 'svg' ? 'block' : 'none';
+    if ($('export-pane-sheet')) $('export-pane-sheet').style.display = tabId === 'sheet' ? 'block' : 'none';
     if (tabId === 'png') refreshPngExportPreview();
     if (tabId === 'svg') renderCreaseStatsAndCanvas($('export-svg-canvas'), $('export-svg-stats'));
+    if (tabId === 'sheet') refreshSheetExportPreview();
+    if (tabId === 'video') {
+      const supported = !!pickBestVideoMimeType() && typeof HTMLCanvasElement !== 'undefined' && typeof HTMLCanvasElement.prototype.captureStream === 'function';
+      if ($('video-unsupported-msg')) $('video-unsupported-msg').style.display = supported ? 'none' : 'block';
+      if ($('video-start-btn')) $('video-start-btn').disabled = !supported || state.videoBusy;
+    }
   }
 
   function openGifModal(defaultTab = 'gif') {
@@ -4800,12 +5046,35 @@ export function initOrigamiStudio() {
     $('gif-result-wrap').style.display = 'none';
     $('gif-start-btn').disabled = false;
     $('gif-start-btn').textContent = t('gifStartBtn');
+    if ($('video-progress-wrap')) $('video-progress-wrap').style.display = 'none';
+    if ($('video-result-wrap')) $('video-result-wrap').style.display = 'none';
+    if ($('video-start-btn')) {
+      $('video-start-btn').textContent = t('videoStartBtn');
+    }
     if ($('gif-title-field')) $('gif-title-field').style.display = state.mode === 'free' ? '' : 'none';
     switchExportTab(defaultTab);
   }
 
+  function cancelGifExport() {
+    if (!state.gifBusy) return;
+    state.gifCancel = true;
+    if (state.activeGifWorker) {
+      state.activeGifWorker.terminate();
+      state.activeGifWorker = null;
+    }
+    state.gifBusy = false;
+    $('gif-start-btn').disabled = false;
+    $('gif-progress-wrap').style.display = 'none';
+  }
+
+  function cancelVideoExport() {
+    if (!state.videoBusy) return;
+    state.videoCancel = true;
+  }
+
   function closeGifModal() {
-    if (state.gifBusy) state.gifCancel = true;
+    if (state.gifBusy) cancelGifExport();
+    if (state.videoBusy) cancelVideoExport();
     $('gif-modal').classList.remove('open');
   }
 
@@ -4824,20 +5093,41 @@ export function initOrigamiStudio() {
     });
   }
 
+  function exportCurrentFoldFile() {
+    const model = getLocalizedActiveModel();
+    const frame = evaluateAtPos(state.playPos);
+    const pSpec = state.mode === 'free' ? state.freePaper : (getActiveModel().paper || { width: 2, height: 2 });
+    const appVer = $('app-version-badge')?.textContent?.replace(/^v/i, '') || '2.1.0';
+    downloadFoldFile(frame, {
+      title: model.displayName,
+      paper: pSpec,
+      appVersion: appVer,
+      workPayload: state.mode === 'free'
+        ? buildPortableWorkPayload(getCurrentPortableWork(), { includeTextures: false })
+        : null,
+    });
+  }
+
   // ---- 2D CREASE PATTERN ZOOM MODAL (Desktop & Mobile) ----
   let lastCpModalPos = -1;
   let lastCpModalDark = null;
+  let lastCpModalKawa = null;
+  let lastCpModalHL = null;
 
   function openCpModal() {
     closeViewMenu();
     closeSheet();
     lastCpModalPos = state.playPos;
     lastCpModalDark = state.isDark;
+    lastCpModalKawa = state.showKawasaki;
+    lastCpModalHL = state.highlightedCrease || state.selectedCrease || null;
     $('cp-modal')?.classList.add('open');
     renderCreaseStatsAndCanvas($('cp-modal-canvas'), $('cp-modal-stats'));
   }
 
   function closeCpModal() {
+    state.selectedCrease = null;
+    state.highlightedCrease = null;
     $('cp-modal')?.classList.remove('open');
   }
 
@@ -4853,6 +5143,8 @@ export function initOrigamiStudio() {
         frontColor: state.frontColor,
         backColor: state.backColor,
         paperPattern: state.paperPattern,
+        customFrontTex: state.customFrontTexCanvas,
+        customBackTex: state.customBackTexCanvas,
         isDark: state.isDark,
         showGuides: false,
         showShadow: true,
@@ -4874,6 +5166,8 @@ export function initOrigamiStudio() {
         frontColor: state.frontColor,
         backColor: state.backColor,
         paperPattern: state.paperPattern,
+        customFrontTexUrl: state.customFrontTexUrl,
+        customBackTexUrl: state.customBackTexUrl,
         steps: state.freeSteps,
       };
     }
@@ -4889,6 +5183,8 @@ export function initOrigamiStudio() {
       frontColor: state.frontColor,
       backColor: state.backColor,
       paperPattern: state.paperPattern,
+      customFrontTexUrl: state.customFrontTexUrl,
+      customBackTexUrl: state.customBackTexUrl,
       steps: isKinematic ? [] : (model.steps || []),
     };
   }
@@ -5031,20 +5327,34 @@ export function initOrigamiStudio() {
     offCanvas.height = gh;
     const offCtx = offCanvas.getContext('2d', { willReadFrequently: true });
 
-    const encoder = new GifEncoder(gw, gh, 0);
     const totalFrames = schedule.length;
     const initBounds = computePaperBounds(evaluateAtPos(0).faces);
     const gifTarget = { x: initBounds.center.x, y: initBounds.center.y, z: initBounds.center.z };
     let gifDist = state.mode === 'free' ? idealDistanceForRadius(initBounds.radius) : baseDist;
 
-    for (let i = 0; i < totalFrames; i++) {
-      if (state.gifCancel) {
-        state.gifBusy = false;
-        $('gif-start-btn').disabled = false;
-        return;
-      }
+    const finalizeGifBytes = (bytes) => {
+      if (state.gifCancel) return;
+      if (state.gifBlobUrl) URL.revokeObjectURL(state.gifBlobUrl);
+      state.gifBlobUrl = URL.createObjectURL(new Blob([bytes], { type: 'image/gif' }));
+      state.gifFileName = `${slugifyFilename(model.enName || model.id || 'origami')}-3d-process.gif`;
 
-      const item = schedule[i];
+      $('gif-preview-img').src = state.gifBlobUrl;
+      $('gif-meta-info').textContent = t(
+        'gifMeta',
+        gw, gh, totalFrames,
+        (schedule.reduce((a, b) => a + b.delay, 0) / 1000).toFixed(1),
+        (bytes.length / 1024).toFixed(1)
+      );
+      $('gif-download-link').href = state.gifBlobUrl;
+      $('gif-download-link').download = state.gifFileName;
+      $('gif-progress-wrap').style.display = 'none';
+      $('gif-result-wrap').style.display = 'block';
+      $('gif-start-btn').disabled = false;
+      $('gif-start-btn').textContent = t('gifRetryBtn');
+      state.gifBusy = false;
+    };
+
+    const renderGifFrame = (item) => {
       const frameData = evaluateAtPos(item.pos);
       const fb = computePaperBounds(frameData.faces);
       gifTarget.x += (fb.center.x - gifTarget.x) * 0.28;
@@ -5056,44 +5366,277 @@ export function initOrigamiStudio() {
       } else {
         gifDist = item.dist;
       }
-
       renderOrigami3D(offCtx, gw, gh, frameData, {
         camera: { yaw: item.yaw, pitch: item.pitch, distance: gifDist, target: { ...gifTarget } },
-        frontColor: state.frontColor, backColor: state.backColor, paperPattern: state.paperPattern, isDark: state.isDark,
+        frontColor: state.frontColor,
+        backColor: state.backColor,
+        paperPattern: state.paperPattern,
+        customFrontTex: state.customFrontTexCanvas,
+        customBackTex: state.customBackTexCanvas,
+        isDark: state.isDark,
         showGuides: state.showGuides && item.progress < 1.0,
-        showWireframe: state.showWireframe, showXRay: state.showXRay, showShadow: true,
+        showWireframe: state.showWireframe,
+        showXRay: state.showXRay,
+        showShadow: true,
         hudOverlay: includeHud
           ? { title: model.displayName, stepLabel: item.label, technique: item.technique, stepNum: item.stepNum, totalSteps, progress: item.progress }
           : null,
       });
+    };
 
+    // Prefer off-thread Inline Blob Web Worker so UI stays responsive during high-res GIF encoding
+    const workerHandle = createGifWorker();
+    if (workerHandle) {
+      state.activeGifWorker = workerHandle;
+      let inFlight = 0;
+      let workerFailed = false;
+      let resolveDone;
+      const donePromise = new Promise((res) => { resolveDone = res; });
+
+      workerHandle.worker.onmessage = (ev) => {
+        const msg = ev.data;
+        if (!msg) return;
+        if (msg.type === 'progress') {
+          inFlight = Math.max(0, inFlight - 1);
+          const pct = Math.round((msg.encoded / Math.max(1, totalFrames)) * 100);
+          $('gif-progress-bar').style.width = `${pct}%`;
+          $('gif-progress-text').textContent = t('gifEncodingWorker', msg.encoded, totalFrames, pct);
+        } else if (msg.type === 'done') {
+          resolveDone({ bytes: new Uint8Array(msg.buffer) });
+        } else if (msg.type === 'error') {
+          workerFailed = true;
+          resolveDone({ error: msg.message || 'Worker error' });
+        }
+      };
+      workerHandle.worker.onerror = () => {
+        workerFailed = true;
+        resolveDone({ error: 'Worker runtime error' });
+      };
+
+      workerHandle.worker.postMessage({ type: 'init', width: gw, height: gh, repeat: 0, totalFrames });
+      for (let i = 0; i < totalFrames; i++) {
+        if (state.gifCancel || workerFailed) break;
+        while (inFlight >= 4 && !state.gifCancel && !workerFailed) {
+          await new Promise(r => setTimeout(r, 4));
+        }
+        if (state.gifCancel || workerFailed) break;
+        const item = schedule[i];
+        renderGifFrame(item);
+        const imgData = offCtx.getImageData(0, 0, gw, gh);
+        const buf = imgData.data.buffer;
+        inFlight++;
+        workerHandle.worker.postMessage({ type: 'frame', buffer: buf, delay: item.delay }, [buf]);
+        if (i % 2 === 0) await new Promise(r => setTimeout(r, 0));
+      }
+
+      if (state.gifCancel) {
+        workerHandle.terminate();
+        state.activeGifWorker = null;
+        return;
+      }
+
+      if (!workerFailed) {
+        workerHandle.worker.postMessage({ type: 'finish' });
+        const result = await donePromise;
+        workerHandle.terminate();
+        state.activeGifWorker = null;
+        if (result && result.bytes && !state.gifCancel) {
+          finalizeGifBytes(result.bytes);
+          return;
+        }
+      } else {
+        workerHandle.terminate();
+        state.activeGifWorker = null;
+      }
+      // If worker errored out, fall through to main-thread fallback below
+      gifTarget.x = initBounds.center.x;
+      gifTarget.y = initBounds.center.y;
+      gifTarget.z = initBounds.center.z;
+      gifDist = state.mode === 'free' ? idealDistanceForRadius(initBounds.radius) : baseDist;
+    }
+
+    // Main-thread fallback (e.g. strict CSP / sandbox blocking Blob Workers)
+    const encoder = new GifEncoder(gw, gh, 0);
+    for (let i = 0; i < totalFrames; i++) {
+      if (state.gifCancel) {
+        state.gifBusy = false;
+        $('gif-start-btn').disabled = false;
+        return;
+      }
+      const item = schedule[i];
+      renderGifFrame(item);
       encoder.addFrame(offCtx.getImageData(0, 0, gw, gh).data, item.delay);
-
       const pct = Math.round(((i + 1) / totalFrames) * 100);
       $('gif-progress-bar').style.width = `${pct}%`;
       $('gif-progress-text').textContent = t('gifEncoding', i + 1, totalFrames, pct);
       if (i % 3 === 0) await new Promise(r => setTimeout(r, 0));
     }
+    finalizeGifBytes(encoder.finish());
+  }
 
-    const bytes = encoder.finish();
-    if (state.gifBlobUrl) URL.revokeObjectURL(state.gifBlobUrl);
-    state.gifBlobUrl = URL.createObjectURL(new Blob([bytes], { type: 'image/gif' }));
-    state.gifFileName = `${slugifyFilename(model.enName || model.id || 'origami')}-3d-process.gif`;
+  async function runFullProcessVideoExport() {
+    if (state.videoBusy) return;
+    const mimeType = pickBestVideoMimeType();
+    if (!mimeType || typeof HTMLCanvasElement === 'undefined' || typeof HTMLCanvasElement.prototype.captureStream !== 'function') {
+      if ($('video-unsupported-msg')) $('video-unsupported-msg').style.display = 'block';
+      return;
+    }
+    const model = getLocalizedActiveModel();
+    const totalSteps = model.displaySteps.length;
+    const [vw, vh] = ($('video-resolution')?.value || '1280x720').split('x').map(Number);
+    const fps = Number($('video-fps')?.value || 60);
+    const stepDurationSec = Number($('video-speed')?.value || 0.95);
+    const camMode = $('video-camera-mode')?.value || 'orbit-spin';
+    const includeHud = !!$('video-show-hud')?.checked;
+    const includeSpin = camMode === 'orbit-spin' || camMode === 'fixed-spin';
 
-    $('gif-preview-img').src = state.gifBlobUrl;
-    $('gif-meta-info').textContent = t(
-      'gifMeta',
-      gw, gh, totalFrames,
-      (schedule.reduce((a, b) => a + b.delay, 0) / 1000).toFixed(1),
-      (bytes.length / 1024).toFixed(1)
-    );
-    $('gif-download-link').href = state.gifBlobUrl;
-    $('gif-download-link').download = state.gifFileName;
-    $('gif-progress-wrap').style.display = 'none';
-    $('gif-result-wrap').style.display = 'block';
-    $('gif-start-btn').disabled = false;
-    $('gif-start-btn').textContent = t('gifRetryBtn');
-    state.gifBusy = false;
+    const introSec = 0.45;
+    const holdPerStepSec = 0.25;
+    const spinSec = includeSpin ? 2.4 : 0.9;
+    const stepsTotalSec = totalSteps * (stepDurationSec + holdPerStepSec);
+    const totalSec = introSec + stepsTotalSec + spinSec;
+
+    state.videoBusy = true;
+    state.videoCancel = false;
+    $('video-start-btn').disabled = true;
+    $('video-progress-wrap').style.display = 'block';
+    $('video-result-wrap').style.display = 'none';
+    $('video-progress-bar').style.width = '0%';
+    $('video-progress-text').textContent = t('videoRecording', 0);
+
+    const vCanvas = document.createElement('canvas');
+    vCanvas.width = vw;
+    vCanvas.height = vh;
+    const vCtx = vCanvas.getContext('2d');
+
+    const stream = vCanvas.captureStream(fps);
+    const chunks = [];
+    let recorder;
+    try {
+      recorder = new MediaRecorder(stream, { mimeType, videoBitsPerSecond: vw >= 1920 ? 8_000_000 : 5_000_000 });
+    } catch {
+      recorder = new MediaRecorder(stream);
+    }
+    recorder.ondataavailable = (ev) => { if (ev.data && ev.data.size > 0) chunks.push(ev.data); };
+
+    const stopped = new Promise((res) => { recorder.onstop = res; });
+    recorder.start(100);
+
+    const baseYaw = state.camera.yaw;
+    const basePitch = state.camera.pitch;
+    const baseDist = state.camera.distance;
+    const initBounds = computePaperBounds(evaluateAtPos(0).faces);
+    const vidTarget = { x: initBounds.center.x, y: initBounds.center.y, z: initBounds.center.z };
+    let vidDist = state.mode === 'free' ? idealDistanceForRadius(initBounds.radius) : baseDist;
+    const totalAnimSteps = Math.max(1, totalSteps);
+    const startTs = performance.now();
+
+    const drawFrameAtSec = (elapsed) => {
+      let pos = 0, yaw = baseYaw, pitch = basePitch, dist = baseDist;
+      let stepNum = totalSteps > 0 ? 1 : 0;
+      let label = totalSteps > 0 ? t('gifIntroLabel') : model.displayName;
+      let technique = t('gifIntroTech');
+      let progress = 0;
+
+      if (elapsed <= introSec) {
+        pos = 0;
+      } else if (elapsed <= introSec + stepsTotalSec && totalSteps > 0) {
+        const st = elapsed - introSec;
+        const unit = stepDurationSec + holdPerStepSec;
+        const sIdx = Math.min(totalSteps - 1, Math.floor(st / unit));
+        const inStep = st - sIdx * unit;
+        const localT = Math.min(1, inStep / stepDurationSec);
+        const stepMeta = model.displaySteps[sIdx];
+        pos = sIdx + localT * 0.9999;
+        progress = (sIdx + localT) / totalAnimSteps;
+        const orbitOffset = camMode === 'orbit-spin' ? Math.sin(progress * Math.PI * 2) * 0.34 : 0;
+        yaw = baseYaw + orbitOffset;
+        pitch = basePitch + (camMode === 'orbit-spin' ? Math.sin(progress * Math.PI) * 0.08 : 0);
+        stepNum = sIdx + 1;
+        label = stepMeta?.displayLabel || stepMeta?.displayTech || `Step ${sIdx + 1}`;
+        technique = stepMeta?.displayTech || '';
+      } else {
+        const sp = Math.min(1, (elapsed - introSec - stepsTotalSec) / Math.max(0.1, spinSec));
+        pos = totalSteps;
+        progress = 1.0;
+        yaw = includeSpin ? baseYaw + sp * Math.PI * 2 : baseYaw;
+        pitch = basePitch + (includeSpin ? Math.sin(sp * Math.PI) * 0.14 : 0);
+        dist = baseDist * (includeSpin ? 0.96 : 1.0);
+        stepNum = totalSteps;
+        label = t('gifDoneLabel', model.displayName);
+        technique = t('gifDoneTech');
+      }
+
+      const frameData = evaluateAtPos(pos);
+      const fb = computePaperBounds(frameData.faces);
+      vidTarget.x += (fb.center.x - vidTarget.x) * 0.28;
+      vidTarget.y += (fb.center.y - vidTarget.y) * 0.28;
+      vidTarget.z += (fb.center.z - vidTarget.z) * 0.28;
+      if (state.mode === 'free') {
+        const targetD = idealDistanceForRadius(fb.radius) * (dist / Math.max(0.1, baseDist));
+        vidDist += (targetD - vidDist) * 0.24;
+      } else {
+        vidDist = dist;
+      }
+
+      renderOrigami3D(vCtx, vw, vh, frameData, {
+        camera: { yaw, pitch, distance: vidDist, target: { ...vidTarget } },
+        frontColor: state.frontColor,
+        backColor: state.backColor,
+        paperPattern: state.paperPattern,
+        customFrontTex: state.customFrontTexCanvas,
+        customBackTex: state.customBackTexCanvas,
+        isDark: state.isDark,
+        showGuides: state.showGuides && progress < 1.0,
+        showWireframe: state.showWireframe,
+        showXRay: state.showXRay,
+        showShadow: true,
+        hudOverlay: includeHud
+          ? { title: model.displayName, stepLabel: label, technique, stepNum, totalSteps, progress }
+          : null,
+      });
+    };
+
+    await new Promise((resolve) => {
+      const stepRaf = () => {
+        if (state.videoCancel) { resolve(); return; }
+        const elapsed = (performance.now() - startTs) / 1000;
+        const pct = Math.min(100, Math.round((elapsed / totalSec) * 100));
+        drawFrameAtSec(Math.min(totalSec, elapsed));
+        $('video-progress-bar').style.width = `${pct}%`;
+        $('video-progress-text').textContent = t('videoRecording', pct);
+        if (elapsed >= totalSec) { resolve(); return; }
+        requestAnimationFrame(stepRaf);
+      };
+      requestAnimationFrame(stepRaf);
+    });
+
+    if (recorder.state !== 'inactive') recorder.stop();
+    await stopped;
+    stream.getTracks().forEach(tr => tr.stop());
+
+    state.videoBusy = false;
+    $('video-start-btn').disabled = false;
+    $('video-progress-wrap').style.display = 'none';
+
+    if (state.videoCancel) return;
+
+    const blobType = recorder.mimeType || mimeType;
+    const blob = new Blob(chunks, { type: blobType });
+    if (state.videoBlobUrl) URL.revokeObjectURL(state.videoBlobUrl);
+    state.videoBlob = blob;
+    state.videoMime = blobType;
+    state.videoBlobUrl = URL.createObjectURL(blob);
+
+    const ext = blobType.toLowerCase().includes('mp4') ? 'mp4' : 'webm';
+    const previewEl = $('video-preview-el');
+    if (previewEl) {
+      previewEl.src = state.videoBlobUrl;
+      previewEl.play?.().catch(() => undefined);
+    }
+    $('video-meta-info').textContent = t('videoMeta', vw, vh, fps, totalSec.toFixed(1), (blob.size / 1024).toFixed(1), ext);
+    $('video-result-wrap').style.display = 'block';
+    $('video-start-btn').textContent = t('videoRetryBtn');
   }
 
   // ---- Wire Up Event Listeners ----
@@ -5439,6 +5982,8 @@ export function initOrigamiStudio() {
         frontColor: state.frontColor,
         backColor: state.backColor,
         paperPattern: state.paperPattern,
+        customFrontTex: state.customFrontTexCanvas,
+        customBackTex: state.customBackTexCanvas,
         isDark: state.isDark,
         showGuides: false,
         showWireframe: state.showWireframe,
@@ -5450,6 +5995,206 @@ export function initOrigamiStudio() {
     });
   }
   if ($('btn-download-svg')) $('btn-download-svg').addEventListener('click', exportCurrentCreaseSvg);
+  if ($('btn-download-fold')) $('btn-download-fold').addEventListener('click', exportCurrentFoldFile);
+  if ($('cp-modal-fold-btn')) $('cp-modal-fold-btn').addEventListener('click', exportCurrentFoldFile);
+  if ($('gif-cancel-btn')) $('gif-cancel-btn').addEventListener('click', cancelGifExport);
+  if ($('video-start-btn')) $('video-start-btn').addEventListener('click', runFullProcessVideoExport);
+  if ($('video-cancel-btn')) $('video-cancel-btn').addEventListener('click', cancelVideoExport);
+  if ($('video-download-btn')) {
+    $('video-download-btn').addEventListener('click', () => {
+      if (!state.videoBlob) return;
+      const model = getLocalizedActiveModel();
+      downloadVideoBlob(state.videoBlob, model.displayName, state.videoMime);
+    });
+  }
+  if ($('btn-download-sheet-png')) {
+    $('btn-download-sheet-png').addEventListener('click', () => {
+      if (!state.sheetCanvas) refreshSheetExportPreview();
+      downloadInstructionSheetPng(state.sheetCanvas, getLocalizedActiveModel().displayName);
+    });
+  }
+  if ($('btn-print-sheet-pdf')) {
+    $('btn-print-sheet-pdf').addEventListener('click', () => {
+      if (!state.sheetCanvas) refreshSheetExportPreview();
+      printInstructionSheetPdf(state.sheetCanvas, getLocalizedActiveModel().displayName);
+    });
+  }
+
+  // Inline Work Title Edit (Free Fold HUD)
+  const beginInlineTitleEdit = () => {
+    if (state.mode !== 'free') return;
+    const badge = $('work-title-badge');
+    const inp = $('work-title-inline-input');
+    if (!badge || !inp) return;
+    inp.value = state.freeTitle || t('defaultFreeTitle');
+    badge.style.display = 'none';
+    if ($('btn-edit-title')) $('btn-edit-title').style.display = 'none';
+    inp.style.display = 'inline-block';
+    inp.focus();
+    inp.select();
+  };
+  const finishInlineTitleEdit = (save) => {
+    const badge = $('work-title-badge');
+    const inp = $('work-title-inline-input');
+    if (!badge || !inp || inp.style.display === 'none') return;
+    if (save) {
+      const next = inp.value.trim().slice(0, 80);
+      if (next) {
+        state.freeTitle = next;
+        if ($('free-title-input')) $('free-title-input').value = next;
+        saveFreeDraft();
+      }
+    }
+    inp.style.display = 'none';
+    inp.blur();
+    badge.textContent = state.freeTitle || t('defaultFreeTitle');
+    badge.style.display = '';
+    if ($('btn-edit-title')) $('btn-edit-title').style.display = state.mode === 'free' ? 'inline-flex' : 'none';
+  };
+  if ($('btn-edit-title')) $('btn-edit-title').addEventListener('click', beginInlineTitleEdit);
+  if ($('work-title-badge')) {
+    $('work-title-badge').addEventListener('click', () => { if (state.mode === 'free') beginInlineTitleEdit(); });
+  }
+  if ($('work-title-inline-input')) {
+    $('work-title-inline-input').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') { e.preventDefault(); finishInlineTitleEdit(true); }
+      else if (e.key === 'Escape') { e.preventDefault(); finishInlineTitleEdit(false); }
+    });
+    $('work-title-inline-input').addEventListener('blur', () => finishInlineTitleEdit(true));
+  }
+
+  // Inline Per-Step Note Edit (Free Fold HUD)
+  const beginStepNoteEdit = () => {
+    if (state.mode !== 'free' || state.freeSteps.length === 0) return;
+    const curIdx = Math.min(state.freeSteps.length - 1, Math.floor(state.playPos));
+    const inp = $('hud-step-note-input');
+    if (!inp || curIdx < 0) return;
+    inp.value = state.freeSteps[curIdx]?.note || '';
+    inp.dataset.stepIdx = String(curIdx);
+    if ($('hud-step-note-text')) $('hud-step-note-text').style.display = 'none';
+    if ($('btn-edit-step-note')) $('btn-edit-step-note').style.display = 'none';
+    inp.style.display = 'inline-block';
+    inp.focus();
+  };
+  const finishStepNoteEdit = (save) => {
+    const inp = $('hud-step-note-input');
+    if (!inp || inp.style.display === 'none') return;
+    const idx = Number(inp.dataset.stepIdx);
+    if (save && Number.isInteger(idx) && idx >= 0 && idx < state.freeSteps.length) {
+      const nextNote = inp.value.trim().slice(0, 240);
+      if (nextNote) state.freeSteps[idx] = { ...state.freeSteps[idx], note: nextNote };
+      else {
+        const copy = { ...state.freeSteps[idx] };
+        delete copy.note;
+        state.freeSteps[idx] = copy;
+      }
+      saveFreeDraft();
+      renderTimelineSteps();
+    }
+    inp.style.display = 'none';
+    inp.blur();
+    syncPlaybackControls();
+  };
+  if ($('btn-edit-step-note')) $('btn-edit-step-note').addEventListener('click', beginStepNoteEdit);
+  if ($('hud-step-note-input')) {
+    $('hud-step-note-input').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') { e.preventDefault(); finishStepNoteEdit(true); }
+      else if (e.key === 'Escape') { e.preventDefault(); finishStepNoteEdit(false); }
+    });
+    $('hud-step-note-input').addEventListener('blur', () => finishStepNoteEdit(true));
+  }
+
+  // Kawasaki 180° flat-foldability checker toggles (View menu & CP modal)
+  const toggleKawasaki = () => {
+    state.showKawasaki = !state.showKawasaki;
+    if ($('toggle-kawasaki')) $('toggle-kawasaki').classList.toggle('active', state.showKawasaki);
+    if ($('cp-kawasaki-toggle')) {
+      $('cp-kawasaki-toggle').classList.toggle('active', state.showKawasaki);
+      $('cp-kawasaki-toggle').setAttribute('aria-pressed', String(state.showKawasaki));
+    }
+    if ($('cp-modal')?.classList.contains('open')) {
+      renderCreaseStatsAndCanvas($('cp-modal-canvas'), $('cp-modal-stats'));
+    }
+    renderAll();
+  };
+  if ($('toggle-kawasaki')) $('toggle-kawasaki').addEventListener('click', toggleKawasaki);
+  if ($('cp-kawasaki-toggle')) $('cp-kawasaki-toggle').addEventListener('click', toggleKawasaki);
+
+  // Custom Front/Back Photo Paper Texture uploads & clear buttons
+  if ($('btn-tex-front') && $('tex-front-input')) {
+    $('btn-tex-front').addEventListener('click', () => $('tex-front-input').click());
+    $('tex-front-input').addEventListener('change', (e) => {
+      const f = e.target.files?.[0];
+      e.target.value = '';
+      if (f) loadImageFileToTexture('front', f);
+    });
+  }
+  if ($('btn-tex-front-clear')) {
+    $('btn-tex-front-clear').addEventListener('click', () => {
+      hydrateCustomTexture('front', '');
+      saveFreeDraft();
+      renderAll();
+    });
+  }
+  if ($('btn-tex-back') && $('tex-back-input')) {
+    $('btn-tex-back').addEventListener('click', () => $('tex-back-input').click());
+    $('tex-back-input').addEventListener('change', (e) => {
+      const f = e.target.files?.[0];
+      e.target.value = '';
+      if (f) loadImageFileToTexture('back', f);
+    });
+  }
+  if ($('btn-tex-back-clear')) {
+    $('btn-tex-back-clear').addEventListener('click', () => {
+      hydrateCustomTexture('back', '');
+      saveFreeDraft();
+      renderAll();
+    });
+  }
+
+  // Bidirectional 2D CP -> 3D Crease Highlight & Inspector
+  const bindCpHover = (targetCanvas, isModal) => {
+    if (!targetCanvas) return;
+    const hitFromEv = (ev) => {
+      const rect = targetCanvas.getBoundingClientRect();
+      if (!rect.width || !rect.height) return null;
+      const px = ((ev.clientX - rect.left) / rect.width) * targetCanvas.width;
+      const py = ((ev.clientY - rect.top) / rect.height) * targetCanvas.height;
+      const frame = evaluateAtPos(state.playPos);
+      return hitTestCrease2D(px, py, targetCanvas.width, frame?.creases || [], getActivePaperAspect(), isModal ? 12 : 9);
+    };
+    targetCanvas.addEventListener('mousemove', (ev) => {
+      const hit = hitFromEv(ev);
+      state.highlightedCrease = hit ? hit.crease : null;
+      targetCanvas.style.cursor = hit ? 'pointer' : '';
+      if (isModal) updateCpInspector();
+    });
+    targetCanvas.addEventListener('mouseleave', () => {
+      state.highlightedCrease = null;
+      if (isModal) updateCpInspector();
+    });
+    if (isModal) {
+      targetCanvas.addEventListener('click', (ev) => {
+        const hit = hitFromEv(ev);
+        state.selectedCrease = hit ? hit.crease : null;
+        state.highlightedCrease = state.selectedCrease;
+        renderCreaseStatsAndCanvas(targetCanvas, $('cp-modal-stats'));
+      });
+    }
+  };
+  bindCpHover(cpCanvas, false);
+  bindCpHover($('cp-modal-canvas'), true);
+  if ($('cp-jump-step-btn')) {
+    $('cp-jump-step-btn').addEventListener('click', (e) => {
+      const sIdx = Number(e.currentTarget.dataset.stepIdx);
+      if (Number.isInteger(sIdx) && sIdx >= 0) {
+        state.playing = false;
+        state.playPos = sIdx + 1;
+        syncPlaybackControls();
+        closeCpModal();
+      }
+    });
+  }
 
   // My Works Gallery & Share Modal controls
   if ($('btn-open-works')) $('btn-open-works').addEventListener('click', openWorksModal);
@@ -5497,13 +6242,21 @@ export function initOrigamiStudio() {
       if (!file) return;
       const reader = new FileReader();
       reader.onload = () => {
-        const parsed = parseWorkJsonText(String(reader.result || ''));
-        if (!parsed) {
-          showToast(t('toastJsonInvalid'), 2400);
+        const raw = String(reader.result || '');
+        const parsedJson = parseWorkJsonText(raw);
+        if (parsedJson) {
+          applyLoadedWorkData(parsedJson, { switchToFree: true, notify: t('toastJsonImported', parsedJson.title) });
+          closeWorksModal();
           return;
         }
-        applyLoadedWorkData(parsed, { switchToFree: true, notify: t('toastJsonImported', parsed.title) });
-        closeWorksModal();
+        const parsedFold = parseFoldFileText(raw);
+        if (parsedFold) {
+          const creaseCount = parsedFold.steps?.[0]?.creases?.length || parsedFold.steps?.length || 0;
+          applyLoadedWorkData(parsedFold, { switchToFree: true, notify: t('toastFoldImported', parsedFold.title, creaseCount) });
+          closeWorksModal();
+          return;
+        }
+        showToast(t('toastFoldInvalid'), 2400);
       };
       reader.readAsText(file);
     });
@@ -5523,6 +6276,43 @@ export function initOrigamiStudio() {
     });
   }
 
+  // PWA Service Worker registration, Install Prompt & Online/Offline badge
+  const syncOnlineBadge = () => {
+    if ($('offline-badge')) {
+      $('offline-badge').style.display = navigator.onLine === false ? 'inline-flex' : 'none';
+    }
+  };
+  window.addEventListener('online', syncOnlineBadge);
+  window.addEventListener('offline', syncOnlineBadge);
+  syncOnlineBadge();
+
+  window.addEventListener('beforeinstallprompt', (e) => {
+    e.preventDefault();
+    state.deferredInstallPrompt = e;
+    if ($('btn-pwa-install')) $('btn-pwa-install').style.display = 'flex';
+  });
+  window.addEventListener('appinstalled', () => {
+    state.deferredInstallPrompt = null;
+    if ($('btn-pwa-install')) $('btn-pwa-install').style.display = 'none';
+  });
+  if ($('btn-pwa-install')) {
+    $('btn-pwa-install').addEventListener('click', async () => {
+      closeViewMenu();
+      const promptEv = state.deferredInstallPrompt;
+      if (!promptEv) return;
+      promptEv.prompt();
+      try { await promptEv.userChoice; } catch { /* ignore */ }
+      state.deferredInstallPrompt = null;
+      $('btn-pwa-install').style.display = 'none';
+    });
+  }
+  if (
+    'serviceWorker' in navigator &&
+    (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')
+  ) {
+    navigator.serviceWorker.register('/sw.js').catch(() => undefined);
+  }
+
   // ---- Bootstrap ----
   window.addEventListener('hashchange', () => {
     const shared = decodeWorkShareHash(window.location.hash || '');
@@ -5534,6 +6324,7 @@ export function initOrigamiStudio() {
   loadFreeDraft();
   applyStaticI18n();
   renderPaperSwatches();
+  syncCustomTexUI();
   if (sharedFromUrl) {
     applyLoadedWorkData(sharedFromUrl, { switchToFree: true, notify: t('toastSharedLoaded', sharedFromUrl.title) });
   } else {

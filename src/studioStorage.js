@@ -9,23 +9,56 @@ const THEME_KEY = 'origami3d_theme_v1';
 const COACH_KEY = 'origami3d_coach_seen_v1';
 const MAX_GALLERY_ITEMS = 24;
 
+const MAX_TEX_DATA_URL_LEN = 260000;
+
+function sanitizeTexDataUrl(url) {
+  if (typeof url !== 'string') return '';
+  if (!url.startsWith('data:image/')) return '';
+  return url.length <= MAX_TEX_DATA_URL_LEN ? url : '';
+}
+
+function sanitizeSteps(steps) {
+  if (!Array.isArray(steps)) return [];
+  return steps
+    .filter(s => s && typeof s === 'object' && typeof s.type === 'string')
+    .map((s) => {
+      if (typeof s.note === 'string') {
+        const cleanNote = s.note.trim().slice(0, 240);
+        return cleanNote ? { ...s, note: cleanNote } : (() => { const c = { ...s }; delete c.note; return c; })();
+      }
+      return s;
+    });
+}
+
 export function saveDraftToStorage(payload) {
   try {
     if (!payload || !Array.isArray(payload.steps) || payload.steps.length === 0) {
       window.localStorage.removeItem(DRAFT_KEY);
       return;
     }
-    window.localStorage.setItem(DRAFT_KEY, JSON.stringify({
+    const obj = {
       v: 2,
       title: payload.title,
       paper: payload.paper,
-      steps: payload.steps,
+      steps: sanitizeSteps(payload.steps),
       frontColor: payload.frontColor,
       backColor: payload.backColor,
       paperPattern: payload.paperPattern || 'washi',
       mirror: !!payload.mirror,
       foldDir: payload.foldDir || 'valley',
-    }));
+    };
+    const ft = sanitizeTexDataUrl(payload.customFrontTexUrl);
+    const bt = sanitizeTexDataUrl(payload.customBackTexUrl);
+    if (ft) obj.customFrontTexUrl = ft;
+    if (bt) obj.customBackTexUrl = bt;
+    try {
+      window.localStorage.setItem(DRAFT_KEY, JSON.stringify(obj));
+    } catch {
+      // Retry without custom textures if localStorage quota is tight
+      delete obj.customFrontTexUrl;
+      delete obj.customBackTexUrl;
+      window.localStorage.setItem(DRAFT_KEY, JSON.stringify(obj));
+    }
   } catch {
     // Ignore storage quota or restricted environments
   }
@@ -59,17 +92,37 @@ export function loadGalleryWorks() {
 }
 
 function persistGalleryWorks(list) {
+  const capped = list.slice(0, MAX_GALLERY_ITEMS);
   try {
-    window.localStorage.setItem(GALLERY_KEY, JSON.stringify(list.slice(0, MAX_GALLERY_ITEMS)));
+    window.localStorage.setItem(GALLERY_KEY, JSON.stringify(capped));
     return true;
   } catch {
-    // If thumbnail quota overflows, strip oldest thumbnails and retry once
+    // 1st fallback: strip heavy custom textures before dropping thumbnails
     try {
-      const trimmed = list.slice(0, MAX_GALLERY_ITEMS).map((item, i) => (i > 4 ? { ...item, thumb: '' } : item));
-      window.localStorage.setItem(GALLERY_KEY, JSON.stringify(trimmed));
+      const noTex = capped.map((item) => {
+        if (!item.customFrontTexUrl && !item.customBackTexUrl) return item;
+        const c = { ...item };
+        delete c.customFrontTexUrl;
+        delete c.customBackTexUrl;
+        return c;
+      });
+      window.localStorage.setItem(GALLERY_KEY, JSON.stringify(noTex));
       return true;
     } catch {
-      return false;
+      // 2nd fallback: also strip oldest thumbnails
+      try {
+        const trimmed = capped.map((item, i) => {
+          const c = { ...item };
+          delete c.customFrontTexUrl;
+          delete c.customBackTexUrl;
+          if (i > 4) c.thumb = '';
+          return c;
+        });
+        window.localStorage.setItem(GALLERY_KEY, JSON.stringify(trimmed));
+        return true;
+      } catch {
+        return false;
+      }
     }
   }
 }
@@ -90,13 +143,17 @@ export function saveWorkToGallery(work) {
     libraryModelId: typeof work.libraryModelId === 'string' ? work.libraryModelId : null,
     stepCount: Number.isFinite(work.stepCount) ? work.stepCount : (Array.isArray(work.steps) ? work.steps.length : 0),
     paper: work.paper || { presetId: 'square', width: 2, height: 2, rotationDeg: 0, cmW: 15, cmH: 15 },
-    steps: JSON.parse(JSON.stringify(work.steps || [])),
+    steps: sanitizeSteps(JSON.parse(JSON.stringify(work.steps || []))),
     frontColor: work.frontColor || '#cf4436',
     backColor: work.backColor || '#f7f1e3',
     paperPattern: sanitizePattern(work.paperPattern),
     thumb: work.thumb || '',
     updatedAt: Date.now(),
   };
+  const ft = sanitizeTexDataUrl(work.customFrontTexUrl);
+  const bt = sanitizeTexDataUrl(work.customBackTexUrl);
+  if (ft) entry.customFrontTexUrl = ft;
+  if (bt) entry.customBackTexUrl = bt;
   const existingIdx = list.findIndex(w => w.id === id);
   if (existingIdx >= 0) {
     list.splice(existingIdx, 1);
@@ -129,7 +186,8 @@ function fromBase64Url(b64) {
   return new TextDecoder().decode(bytes);
 }
 
-export function buildPortableWorkPayload(work) {
+export function buildPortableWorkPayload(work, options = {}) {
+  const includeTextures = options.includeTextures !== false;
   const payload = {
     app: 'origami-3d-studio',
     v: 2,
@@ -138,16 +196,23 @@ export function buildPortableWorkPayload(work) {
     frontColor: work.frontColor || '#cf4436',
     backColor: work.backColor || '#f7f1e3',
     paperPattern: sanitizePattern(work.paperPattern),
-    steps: work.steps || [],
+    steps: sanitizeSteps(work.steps || []),
   };
   if (typeof work.libraryModelId === 'string' && work.libraryModelId) {
     payload.libraryModelId = work.libraryModelId;
+  }
+  if (includeTextures) {
+    const ft = sanitizeTexDataUrl(work.customFrontTexUrl);
+    const bt = sanitizeTexDataUrl(work.customBackTexUrl);
+    if (ft) payload.customFrontTexUrl = ft;
+    if (bt) payload.customBackTexUrl = bt;
   }
   return payload;
 }
 
 export function encodeWorkShareHash(work) {
-  const payload = buildPortableWorkPayload(work);
+  // Always omit base64 custom photo textures from URL hash so share links stay compact
+  const payload = buildPortableWorkPayload(work, { includeTextures: false });
   const encoded = toBase64Url(JSON.stringify(payload));
   return `#work=${encoded}`;
 }
@@ -166,7 +231,7 @@ export function decodeWorkShareHash(hashStr) {
 
 export function validateWorkPayload(data) {
   if (!data || typeof data !== 'object' || !Array.isArray(data.steps)) return null;
-  const safeSteps = data.steps.filter(s => s && typeof s === 'object' && typeof s.type === 'string');
+  const safeSteps = sanitizeSteps(data.steps);
   const paper = data.paper && typeof data.paper.width === 'number' && typeof data.paper.height === 'number'
     ? {
         presetId: data.paper.presetId || 'square',
@@ -178,7 +243,7 @@ export function validateWorkPayload(data) {
       }
     : { presetId: 'square', width: 2.0, height: 2.0, rotationDeg: 0, cmW: 15, cmH: 15 };
 
-  return {
+  const out = {
     title: typeof data.title === 'string' && data.title.trim() ? data.title.trim().slice(0, 80) : 'Shared Origami',
     libraryModelId: typeof data.libraryModelId === 'string' && /^[a-z0-9-]+$/i.test(data.libraryModelId) ? data.libraryModelId : null,
     paper,
@@ -187,6 +252,11 @@ export function validateWorkPayload(data) {
     paperPattern: sanitizePattern(data.paperPattern),
     steps: safeSteps,
   };
+  const ft = sanitizeTexDataUrl(data.customFrontTexUrl);
+  const bt = sanitizeTexDataUrl(data.customBackTexUrl);
+  if (ft) out.customFrontTexUrl = ft;
+  if (bt) out.customBackTexUrl = bt;
+  return out;
 }
 
 export function parseWorkJsonText(text) {

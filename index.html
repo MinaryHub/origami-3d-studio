@@ -6,6 +6,10 @@
   <title>Origami 3D Studio · 3D Folding & Full-Process GIF Export</title>
   <meta name="description" content="3D origami simulator featuring 20 known origami techniques, 5 complete 3D models, intuitive touch drag-to-fold, and pure client-side full-process GIF export." />
   <meta name="theme-color" content="#cf4436" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="Origami 3D" />
   <meta property="og:title" content="Origami 3D Studio · 3D Folding & GIF Export" />
   <meta property="og:description" content="Interactive 3D origami simulator with 25 models & techniques, direct drag-to-fold, double-sided folding, and full-process GIF export." />
   <meta property="og:image" content="/icon-512.png" />
@@ -49,6 +53,7 @@
       </nav>
 
       <div class="topbar-right">
+        <span id="offline-badge" class="offline-badge" style="display:none;" data-i18n="offlineBadge">Offline</span>
         <button id="btn-open-works" class="icon-chip menu-btn works-btn" data-i18n-title="btnWorksTitle" title="My saved origami works &amp; sharing">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2z"/></svg>
           <span class="menu-btn-lbl" data-i18n="btnWorks">Saved</span>
@@ -63,6 +68,7 @@
           <div id="view-menu" class="view-menu" role="menu" hidden>
             <button id="toggle-guides" class="menu-item active" role="menuitemcheckbox" data-i18n-title="toggleGuidesTitle" title="Show fold guides"><span class="mi-check" aria-hidden="true"></span><span data-i18n="toggleGuides">Guides</span></button>
             <button id="toggle-cp" class="menu-item active" role="menuitemcheckbox" data-i18n-title="toggleCpTitle" title="Show 2D Crease Pattern"><span class="mi-check" aria-hidden="true"></span><span data-i18n="toggleCp">CP 2D</span></button>
+            <button id="toggle-kawasaki" class="menu-item" role="menuitemcheckbox" data-i18n-title="toggleKawasakiTitle" title="Check Kawasaki 180° flat-foldability"><span class="mi-check" aria-hidden="true"></span><span data-i18n="toggleKawasaki">Kawasaki 180°</span></button>
             <button id="toggle-xray" class="menu-item" role="menuitemcheckbox" data-i18n-title="toggleXRayTitle" title="Translucent paper to inspect inner tucked layers"><span class="mi-check" aria-hidden="true"></span><span data-i18n="toggleXRay">X-Ray Layers</span></button>
             <button id="toggle-wire" class="menu-item" role="menuitemcheckbox" data-i18n-title="toggleWireTitle" title="Toggle wireframe"><span class="mi-check" aria-hidden="true"></span><span data-i18n="toggleWire">Wire</span></button>
             <button id="toggle-sound" class="menu-item active" role="menuitemcheckbox" data-i18n-title="toggleSoundTitle" title="Paper sound effects (rustle &amp; crease)"><span class="mi-check" aria-hidden="true"></span><span data-i18n="toggleSound">Sound</span></button>
@@ -70,6 +76,7 @@
             <div class="menu-sep" role="separator"></div>
             <button id="btn-open-cp-modal" class="menu-item" role="menuitem" data-i18n-title="openCpModalTitle" title="View large 2D crease pattern &amp; export printable SVG"><span class="mi-ico" aria-hidden="true">⊞</span><span data-i18n="openCpModal">Zoom Crease 2D</span></button>
             <button id="btn-shortcuts" class="menu-item" role="menuitem" data-i18n-title="shortcutsBtnTitle" title="Keyboard Shortcuts (?)"><span class="mi-ico" aria-hidden="true">⌨</span><span data-i18n="shortcutsMenu">Keyboard Shortcuts</span></button>
+            <button id="btn-pwa-install" class="menu-item" role="menuitem" style="display:none;" data-i18n-title="pwaInstallTitle" title="Install Origami 3D Studio as an offline app"><span class="mi-ico" aria-hidden="true">⬇</span><span data-i18n="pwaInstallBtn">Install App</span></button>
             <div class="menu-sep" role="separator"></div>
             <div id="menu-version-info" class="menu-version" data-app-version-full>Origami 3D · v2.0.0</div>
           </div>
@@ -313,6 +320,25 @@
                 <button class="pattern-btn" data-pattern="grid">Grid</button>
                 <button class="pattern-btn" data-pattern="gradient">Ombré</button>
               </div>
+              <div class="sub-label" data-i18n="secCustomTex">Photo Texture</div>
+              <div class="custom-tex-row">
+                <div class="tex-slot">
+                  <button id="btn-tex-front" class="tex-upload-btn" type="button">
+                    <span id="tex-front-thumb" class="tex-thumb" aria-hidden="true"></span>
+                    <span data-i18n="texFrontBtn">Front Img</span>
+                  </button>
+                  <button id="btn-tex-front-clear" class="tex-clear-btn" type="button" style="display:none;" data-i18n-title="texClearTitle" title="Remove custom image texture">×</button>
+                  <input id="tex-front-input" type="file" accept="image/*" style="display:none;" />
+                </div>
+                <div class="tex-slot">
+                  <button id="btn-tex-back" class="tex-upload-btn" type="button">
+                    <span id="tex-back-thumb" class="tex-thumb" aria-hidden="true"></span>
+                    <span data-i18n="texBackBtn">Back Img</span>
+                  </button>
+                  <button id="btn-tex-back-clear" class="tex-clear-btn" type="button" style="display:none;" data-i18n-title="texClearTitle" title="Remove custom image texture">×</button>
+                  <input id="tex-back-input" type="file" accept="image/*" style="display:none;" />
+                </div>
+              </div>
             </div>
           </details>
         </div>
@@ -341,6 +367,8 @@
             <div id="work-card" class="work-card">
               <div class="work-card-head">
                 <span id="work-title-badge">Traditional Paper Crane</span>
+                <button id="btn-edit-title" class="inline-edit-btn" type="button" style="display:none;" data-i18n-title="editTitleBtnTitle" title="Rename work inline" aria-label="Rename work">✎</button>
+                <input id="work-title-inline-input" class="inline-title-input" type="text" maxlength="80" style="display:none;" aria-label="Work title" />
                 <span id="work-subtitle">종이학 (학접기)</span>
               </div>
               <div id="hud-step-row" class="hud-step-row">
@@ -348,6 +376,11 @@
                 <span id="hud-step-title">Diagonal Pre-creases</span>
               </div>
               <p id="hud-step-desc"></p>
+              <div id="hud-step-note-row" class="hud-step-note-row" style="display:none;">
+                <span id="hud-step-note-text" class="hud-step-note-text"></span>
+                <button id="btn-edit-step-note" class="hud-note-btn" type="button" data-i18n-title="stepNoteEditTitle" title="Edit step note">+ Add note</button>
+                <input id="hud-step-note-input" class="hud-note-input" type="text" maxlength="240" style="display:none;" data-i18n-placeholder="stepNotePlaceholder" placeholder="Short note for this step..." aria-label="Step note" />
+              </div>
             </div>
 
             <div class="cam-bar" role="toolbar" aria-label="3D Camera Presets">
@@ -478,7 +511,7 @@
     </main>
   </div>
 
-  <!-- Unified Export Studio Modal (GIF · 3D PNG · Printable 2D SVG) -->
+  <!-- Unified Export Studio Modal (GIF · Video · 3D PNG · Printable 2D SVG · Guide Sheet) -->
   <div id="gif-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="gif-modal-title">
     <div class="modal-card">
       <div class="modal-header">
@@ -490,9 +523,11 @@
       </div>
 
       <div class="export-tabs" role="tablist" aria-label="Export Format">
-        <button class="export-tab active" data-export-tab="gif" role="tab" aria-selected="true" data-i18n="exportTabGif">GIF Video</button>
+        <button class="export-tab active" data-export-tab="gif" role="tab" aria-selected="true" data-i18n="exportTabGif">GIF</button>
+        <button class="export-tab" data-export-tab="video" role="tab" aria-selected="false" data-i18n="exportTabVideo">Video</button>
         <button class="export-tab" data-export-tab="png" role="tab" aria-selected="false" data-i18n="exportTabPng">3D PNG</button>
         <button class="export-tab" data-export-tab="svg" role="tab" aria-selected="false" data-i18n="exportTabSvg">Crease SVG</button>
+        <button class="export-tab" data-export-tab="sheet" role="tab" aria-selected="false" data-i18n="exportTabSheet">Sheet</button>
       </div>
 
       <div id="gif-title-field" class="form-field gif-title-field">
@@ -500,7 +535,7 @@
         <input id="free-title-input" type="text" class="text-input" value="My 3D Origami" />
       </div>
 
-      <!-- Tab 1: Full-Process GIF -->
+      <!-- Tab 1: Full-Process GIF (Off-thread Inline Web Worker) -->
       <div id="export-pane-gif" class="export-pane">
         <div class="gif-form-grid">
           <div class="form-field">
@@ -553,7 +588,10 @@
           <div class="progress-track">
             <div id="gif-progress-bar" class="progress-fill"></div>
           </div>
-          <div id="gif-progress-text" class="progress-text">Preparing...</div>
+          <div class="progress-meta-row">
+            <div id="gif-progress-text" class="progress-text">Preparing...</div>
+            <button id="gif-cancel-btn" class="btn-secondary btn-xs" type="button" data-i18n="gifCancelBtn">Cancel</button>
+          </div>
         </div>
 
         <div id="gif-result-wrap" class="gif-result-wrap" style="display:none;">
@@ -565,7 +603,68 @@
         </div>
       </div>
 
-      <!-- Tab 2: High-Res 3D PNG Snapshot -->
+      <!-- Tab 2: 60fps WebM/MP4 Video (MediaRecorder) -->
+      <div id="export-pane-video" class="export-pane" style="display:none;">
+        <div class="gif-form-grid">
+          <div class="form-field">
+            <label for="video-resolution" data-i18n="videoResLabel">Resolution</label>
+            <select id="video-resolution">
+              <option value="1280x720" selected>1280 × 720 (HD 16:9)</option>
+              <option value="1920x1080">1920 × 1080 (Full HD)</option>
+              <option value="1080x1080">1080 × 1080 (Square)</option>
+            </select>
+          </div>
+          <div class="form-field">
+            <label for="video-fps" data-i18n="videoFpsLabel">Frame Rate</label>
+            <select id="video-fps">
+              <option value="30">30 fps</option>
+              <option value="60" selected>60 fps (Ultra Smooth)</option>
+            </select>
+          </div>
+          <div class="form-field">
+            <label for="video-speed" data-i18n="videoSpeedLabel">Time per Step</label>
+            <select id="video-speed">
+              <option value="0.6">0.6s / step</option>
+              <option value="0.95" selected>0.95s / step</option>
+              <option value="1.35">1.35s / step</option>
+            </select>
+          </div>
+          <div class="form-field">
+            <label for="video-camera-mode" data-i18n="videoCamLabel">3D Camera Motion</label>
+            <select id="video-camera-mode">
+              <option value="orbit-spin" selected data-i18n="gifCamOrbitSpin">Smooth Orbit + 360° Finale Spin</option>
+              <option value="fixed-spin" data-i18n="gifCamFixedSpin">Current Angle + 360° Finale Spin</option>
+              <option value="fixed" data-i18n="gifCamFixed">Lock Current Camera Angle</option>
+            </select>
+          </div>
+        </div>
+        <label class="check-row">
+          <input id="video-show-hud" type="checkbox" checked style="accent-color:#cf4436;" />
+          <span data-i18n="videoShowHud">Include work title, step captions &amp; progress bar</span>
+        </label>
+        <div id="video-unsupported-msg" class="video-warn" style="display:none;" data-i18n="videoUnsupported">MediaRecorder video export is not supported in this browser.</div>
+        <button id="video-start-btn" class="btn-primary full-w" style="padding:11px 16px;font-size:13.5px;" data-i18n="videoStartBtn">
+          Record 60fps Video
+        </button>
+        <div id="video-progress-wrap" class="progress-wrap" style="display:none;">
+          <div class="progress-track">
+            <div id="video-progress-bar" class="progress-fill"></div>
+          </div>
+          <div class="progress-meta-row">
+            <div id="video-progress-text" class="progress-text">Recording...</div>
+            <button id="video-cancel-btn" class="btn-secondary btn-xs" type="button" data-i18n="gifCancelBtn">Cancel</button>
+          </div>
+        </div>
+        <div id="video-result-wrap" class="gif-result-wrap" style="display:none;">
+          <video id="video-preview-el" class="gif-preview-img" controls loop playsinline muted></video>
+          <div class="gif-result-footer">
+            <span id="video-meta-info" class="gif-meta-info"></span>
+            <button id="video-download-btn" class="btn-primary" type="button" data-i18n="videoDownload">Download Video</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Tab 3: High-Res 3D PNG Snapshot -->
       <div id="export-pane-png" class="export-pane" style="display:none;">
         <div class="form-field" style="margin-bottom:10px;">
           <label for="png-resolution" data-i18n="pngResLabel">Image Size</label>
@@ -587,16 +686,37 @@
         </button>
       </div>
 
-      <!-- Tab 3: Printable 2D Crease Pattern SVG -->
+      <!-- Tab 4: Printable 2D Crease Pattern SVG & .fold -->
       <div id="export-pane-svg" class="export-pane" style="display:none;">
         <p class="svg-hint" data-i18n="svgModalHint">Vector crease pattern mapped to your paper aspect ratio — print &amp; fold on real paper.</p>
         <div class="cp-preview-stage">
           <canvas id="export-svg-canvas" width="280" height="280"></canvas>
           <div id="export-svg-stats" class="cp-stats-lbl"></div>
         </div>
-        <button id="btn-download-svg" class="btn-primary full-w" style="padding:11px 16px;font-size:13.5px;" data-i18n="svgDownloadBtn">
-          Download Printable SVG (.svg)
-        </button>
+        <div class="export-btn-row">
+          <button id="btn-download-svg" class="btn-primary full-w" style="padding:11px 16px;font-size:13.5px;" data-i18n="svgDownloadBtn">
+            Download Printable SVG (.svg)
+          </button>
+          <button id="btn-download-fold" class="btn-secondary" style="padding:11px 14px;font-size:13px;white-space:nowrap;" data-i18n="btnDownloadFold">
+            Download .fold
+          </button>
+        </div>
+      </div>
+
+      <!-- Tab 5: Printable Step-by-Step Guide Sheet (PNG / Print PDF) -->
+      <div id="export-pane-sheet" class="export-pane" style="display:none;">
+        <p class="svg-hint" data-i18n="sheetHint">Print-ready step-by-step folding guide sheet with 2D crease pattern, arrows &amp; notes.</p>
+        <div class="sheet-preview-box">
+          <img id="sheet-preview-img" class="sheet-preview-img" alt="Printable Instruction Sheet Preview" />
+        </div>
+        <div class="export-btn-row">
+          <button id="btn-download-sheet-png" class="btn-primary full-w" style="padding:11px 14px;font-size:13px;" data-i18n="sheetDownloadPng">
+            Download Sheet PNG
+          </button>
+          <button id="btn-print-sheet-pdf" class="btn-secondary full-w" style="padding:11px 14px;font-size:13px;" data-i18n="sheetPrintPdf">
+            Print / Save PDF
+          </button>
+        </div>
       </div>
     </div>
   </div>
@@ -615,8 +735,8 @@
         <button id="btn-works-save" class="btn-primary" data-i18n="btnSaveCurrent">Save Current Work</button>
         <button id="btn-works-share" class="btn-secondary" data-i18n="btnShareLink">Copy Share Link</button>
         <button id="btn-works-export-json" class="btn-secondary" data-i18n="btnExportJson">Save JSON</button>
-        <button id="btn-works-import-json" class="btn-secondary" data-i18n="btnImportJson">Import JSON</button>
-        <input id="works-import-file" type="file" accept=".json,application/json" style="display:none;" />
+        <button id="btn-works-import-json" class="btn-secondary" data-i18n="btnImportJsonFold">Import JSON / .fold</button>
+        <input id="works-import-file" type="file" accept=".json,.fold,application/json" style="display:none;" />
       </div>
       <div id="works-list" class="works-list"></div>
     </div>
@@ -632,13 +752,26 @@
         </div>
         <button id="cp-modal-close-btn" class="modal-close" aria-label="Close">×</button>
       </div>
+      <div class="cp-modal-toolbar">
+        <button id="cp-kawasaki-toggle" class="ctx-chip" type="button" aria-pressed="false" data-i18n="kawasakiBadge">Kawasaki 180°</button>
+        <span id="cp-kawasaki-status" class="cp-kawa-status"></span>
+      </div>
       <div class="cp-preview-stage cp-preview-lg">
         <canvas id="cp-modal-canvas" width="380" height="380"></canvas>
         <div id="cp-modal-stats" class="cp-stats-lbl"></div>
       </div>
-      <button id="cp-modal-svg-btn" class="btn-primary full-w" style="padding:10px 16px;font-size:13px;" data-i18n="cpDownloadSvg">
-        Download Printable SVG
-      </button>
+      <div id="cp-inspector-bar" class="cp-inspector-bar">
+        <span id="cp-inspector-text" data-i18n="cpInspectorEmpty">Hover or click a crease to inspect</span>
+        <button id="cp-jump-step-btn" class="ctx-chip" type="button" style="display:none;" data-i18n="cpJumpStep">Jump to Step</button>
+      </div>
+      <div class="export-btn-row">
+        <button id="cp-modal-svg-btn" class="btn-primary full-w" style="padding:10px 16px;font-size:13px;" data-i18n="cpDownloadSvg">
+          Download Printable SVG
+        </button>
+        <button id="cp-modal-fold-btn" class="btn-secondary" style="padding:10px 14px;font-size:13px;white-space:nowrap;" data-i18n="btnDownloadFold">
+          Download .fold
+        </button>
+      </div>
     </div>
   </div>
 

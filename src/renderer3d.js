@@ -265,6 +265,161 @@ function getMotifPattern(ctx, patternId) {
   return pat;
 }
 
+const customTexPatternCache = new WeakMap();
+
+function getCustomTexPattern(ctx, texCanvas) {
+  if (!texCanvas) return null;
+  let perCtx = customTexPatternCache.get(ctx);
+  if (!perCtx) { perCtx = new WeakMap(); customTexPatternCache.set(ctx, perCtx); }
+  if (perCtx.has(texCanvas)) return perCtx.get(texCanvas);
+  let pat = null;
+  try {
+    pat = ctx.createPattern(texCanvas, 'no-repeat');
+    if (pat && typeof pat.setTransform !== 'function') pat = null;
+  } catch {
+    pat = null;
+  }
+  perCtx.set(texCanvas, pat);
+  return pat;
+}
+
+function faceImageMatrix(face, scrPts, imgW, imgH, mirrorU = false) {
+  const uvs = face.uvs;
+  if (!uvs || uvs.length !== scrPts.length || uvs.length < 3) return null;
+  const X = (i) => (mirrorU ? (1 - uvs[i].u) : uvs[i].u) * imgW;
+  const Y = (i) => (1 - uvs[i].v) * imgH;
+  let i1 = 1, i2 = 2, best = 0;
+  for (let a = 1; a < uvs.length; a++) {
+    for (let b = a + 1; b < uvs.length; b++) {
+      const ar = Math.abs((X(a) - X(0)) * (Y(b) - Y(0)) - (X(b) - X(0)) * (Y(a) - Y(0)));
+      if (ar > best) { best = ar; i1 = a; i2 = b; }
+    }
+  }
+  if (best < 1e-3) return null;
+  const X0 = X(0), Y0 = Y(0);
+  const dX1 = X(i1) - X0, dY1 = Y(i1) - Y0, dX2 = X(i2) - X0, dY2 = Y(i2) - Y0;
+  const det = dX1 * dY2 - dX2 * dY1;
+  const s0 = scrPts[0], s1 = scrPts[i1], s2 = scrPts[i2];
+  const dx1 = s1.x - s0.x, dy1 = s1.y - s0.y, dx2 = s2.x - s0.x, dy2 = s2.y - s0.y;
+  const a = (dx1 * dY2 - dx2 * dY1) / det;
+  const c = (dX1 * dx2 - dX2 * dx1) / det;
+  const b = (dy1 * dY2 - dy2 * dY1) / det;
+  const d = (dX1 * dy2 - dX2 * dy1) / det;
+  const e = s0.x - a * X0 - c * Y0;
+  const f = s0.y - b * X0 - d * Y0;
+  if (![a, b, c, d, e, f].every(Number.isFinite)) return null;
+  if (Math.abs(a * d - b * c) < 1e-5) return null;
+  return { a, b, c, d, e, f };
+}
+
+/**
+ * Compute barycentric interpolation of UV point (u, v) on a planar face into 3D.
+ */
+function uvPointTo3DOnFace(face, u, v, layerThick = 0.0014) {
+  const uvs = face?.uvs;
+  const pts = face?.pts;
+  if (!uvs || !pts || uvs.length < 3 || uvs.length !== pts.length) return null;
+  // Find triangle inside fan (0, k, k+1) containing (u,v) with small tolerance
+  const eps = 0.004;
+  for (let k = 1; k < uvs.length - 1; k++) {
+    const a = uvs[0], b = uvs[k], c = uvs[k + 1];
+    const v0x = c.u - a.u, v0y = c.v - a.v;
+    const v1x = b.u - a.u, v1y = b.v - a.v;
+    const v2x = u - a.u, v2y = v - a.v;
+    const denom = v0x * v1y - v1x * v0y;
+    if (Math.abs(denom) < 1e-9) continue;
+    const w2 = (v2x * v1y - v1x * v2y) / denom;
+    const w1 = (v0x * v2y - v2x * v0y) / denom;
+    const w0 = 1 - w1 - w2;
+    if (w0 >= -eps && w1 >= -eps && w2 >= -eps) {
+      const p0 = pts[0], p1 = pts[k], p2 = pts[k + 1];
+      const up = face.up || Z_AXIS;
+      const off = (face.layer || 0) * layerThick;
+      return v3(
+        p0.x * w0 + p1.x * w1 + p2.x * w2 + up.x * off,
+        p0.y * w0 + p1.y * w1 + p2.y * w2 + up.y * off,
+        (p0.z || 0) * w0 + (p1.z || 0) * w1 + (p2.z || 0) * w2 + up.z * off
+      );
+    }
+  }
+  return null;
+}
+
+/**
+ * Project a UV crease segment (u1,v1)-(u2,v2) onto 3D faces, returning clipped 3D segments.
+ */
+function projectCreaseUVTo3DSegments(crease, faces, layerThick = 0.0014) {
+  if (!crease || !Array.isArray(faces) || faces.length === 0) return [];
+  const segs = [];
+  const u1 = crease.u1, v1 = crease.v1, u2 = crease.u2, v2 = crease.v2;
+  const du = u2 - u1, dv = v2 - v1;
+  const len = Math.hypot(du, dv);
+  if (len < 1e-5) return [];
+
+  for (const f of faces) {
+    const uvs = f?.uvs;
+    const pts = f?.pts;
+    if (!uvs || !pts || uvs.length < 3 || uvs.length !== pts.length) continue;
+    // Clip line segment against polygon edges in UV space using Liang-Barsky-like edge clipping
+    const ts = [0, 1];
+    for (let i = 0; i < uvs.length; i++) {
+      const a = uvs[i], b = uvs[(i + 1) % uvs.length];
+      const ex = b.u - a.u, ey = b.v - a.v;
+      const denom = du * ey - dv * ex;
+      if (Math.abs(denom) < 1e-8) continue;
+      const qx = a.u - u1, qy = a.v - v1;
+      const t = (qx * ey - qy * ex) / denom;
+      const s = (qx * dv - qy * du) / denom;
+      if (t > 1e-4 && t < 1 - 1e-4 && s >= -1e-3 && s <= 1 + 1e-3) {
+        ts.push(t);
+      }
+    }
+    ts.sort((a, b) => a - b);
+    for (let i = 0; i < ts.length - 1; i++) {
+      const t0 = ts[i], t1 = ts[i + 1];
+      if (t1 - t0 < 1e-3) continue;
+      const tm = (t0 + t1) * 0.5;
+      const pm = uvPointTo3DOnFace(f, u1 + du * tm, v1 + dv * tm, layerThick);
+      if (!pm) continue;
+      const p0 = uvPointTo3DOnFace(f, u1 + du * t0, v1 + dv * t0, layerThick);
+      const p1 = uvPointTo3DOnFace(f, u1 + du * t1, v1 + dv * t1, layerThick);
+      if (p0 && p1) segs.push({ p1: p0, p2: p1, layer: f.layer || 0 });
+    }
+  }
+  return segs;
+}
+
+/**
+ * Hit-test a 3D viewport screen point (sx, sy) against projected crease segments.
+ * Returns { crease, index, distPx } or null.
+ */
+export function pick3DCreaseAtPoint(sx, sy, frameData, cam, width, height, maxDistPx = 12) {
+  if (!frameData || !cam || !Array.isArray(frameData.creases) || frameData.creases.length === 0) return null;
+  const faces = frameData.faces || [];
+  if (faces.length === 0) return null;
+  const layerThick = computeLayerThick(faces);
+  const creases = frameData.creases;
+  let best = null;
+  let bestDistSq = maxDistPx * maxDistPx;
+  for (let i = 0; i < creases.length; i++) {
+    const cr = creases[i];
+    const segs = projectCreaseUVTo3DSegments(cr, faces, layerThick);
+    for (const seg of segs) {
+      const c1 = worldToCamera(seg.p1, cam);
+      const c2 = worldToCamera(seg.p2, cam);
+      if (c1.z <= 0.1 || c2.z <= 0.1) continue;
+      const a = projectPoint(c1, width, height);
+      const b = projectPoint(c2, width, height);
+      const d2 = distToSegmentSq2D(sx, sy, a.x, a.y, b.x, b.y);
+      if (d2 <= bestDistSq) {
+        bestDistSq = d2;
+        best = { crease: cr, index: i, distPx: Math.sqrt(d2) };
+      }
+    }
+  }
+  return best;
+}
+
 function faceTextureMatrixWithScale(face, scrPts, repeatScale = PAPER_TEX_REPEAT) {
   const uvs = face.uvs;
   if (!uvs || uvs.length !== scrPts.length || uvs.length < 3) return null;
@@ -402,6 +557,7 @@ function shadePaperColor(baseRgb, normal, viewDir, layer, isBack, isDark, lights
     foldStroke: `rgb(${fr},${fg},${fb})`,
     foldHighlight: isBack ? 'rgba(255,252,246,0.22)' : 'rgba(255,248,242,0.16)',
     creaseStroke: `rgba(${cr},${cg},${cb},${isBack ? 0.24 : 0.21})`,
+    intensity,
   };
 }
 
@@ -865,6 +1021,11 @@ export function renderOrigami3D(ctx, width, height, frameData, options = {}) {
     paperTexture = true,
     flapShadows = true,
     creaseFlash = null,
+    customFrontTex = null,
+    customBackTex = null,
+    highlightedCrease = null,
+    showKawasaki = false,
+    kawasakiData = null,
   } = options;
 
   const cam = buildCamera(camera.yaw, camera.pitch, camera.distance, camera.target || v3(0, 0, 0));
@@ -1241,6 +1402,8 @@ export function renderOrigami3D(ctx, width, height, frameData, options = {}) {
     ? getMotifPattern(ctx, paperPatternId)
     : null;
   const motifScale = paperPatternId === 'gradient' ? 1.0 : (paperPatternId === 'asanoha' ? 1.55 : 2.1);
+  const customFrontPat = (!showWireframe && !showXRay && customFrontTex) ? getCustomTexPattern(ctx, customFrontTex) : null;
+  const customBackPat = (!showWireframe && !showXRay && customBackTex) ? getCustomTexPattern(ctx, customBackTex) : null;
   // Heavily folded models (hundreds of faces) switch to a lighter material pass so orbiting
   // stays smooth: one texture pass over the whole silhouette, no per-face edge shading, and
   // a single, tighter contact shadow.
@@ -1592,8 +1755,34 @@ export function renderOrigami3D(ctx, width, height, frameData, options = {}) {
         ctx.lineWidth = it.isBendStrip ? 0.9 : 0.55;
         ctx.stroke();
 
-        // Decorative craft paper motif (applied to front colored side so back white side stays clean!)
-        if (motifPattern && it.frontFacing && MatrixCtor && (spanW > 3 || spanH > 3)) {
+        const activeCustomTex = it.frontFacing ? customFrontTex : customBackTex;
+        const activeCustomPat = it.frontFacing ? customFrontPat : customBackPat;
+        if (activeCustomPat && activeCustomTex && MatrixCtor && (spanW > 3 || spanH > 3)) {
+          const cw = activeCustomTex.width || activeCustomTex.naturalWidth || 512;
+          const ch = activeCustomTex.height || activeCustomTex.naturalHeight || 512;
+          const im = faceImageMatrix(it.origFace, it.scrPts, cw, ch, !it.frontFacing);
+          if (im) {
+            try {
+              activeCustomPat.setTransform(new MatrixCtor([im.a, im.b, im.c, im.d, im.e, im.f]));
+              ctx.save();
+              ctx.fillStyle = activeCustomPat;
+              ctx.fill();
+              // Subtle 3D diffuse lighting overlay so folds stay sculpted over photo paper
+              const lit = it.shaded.intensity ?? 1;
+              if (lit < 0.99) {
+                const shadeA = Math.min(0.46, Math.max(0, (1 - lit) * 0.62));
+                ctx.fillStyle = `rgba(28, 20, 16, ${shadeA.toFixed(3)})`;
+                ctx.fill();
+              } else if (lit > 1.02) {
+                const hlA = Math.min(0.24, Math.max(0, (lit - 1) * 0.55));
+                ctx.fillStyle = `rgba(255, 252, 246, ${hlA.toFixed(3)})`;
+                ctx.fill();
+              }
+              ctx.restore();
+            } catch { /* ignore */ }
+          }
+        } else if (motifPattern && it.frontFacing && MatrixCtor && (spanW > 3 || spanH > 3)) {
+          // Decorative craft paper motif (applied to front colored side so back white side stays clean!)
           const mm = faceTextureMatrixWithScale(it.origFace, it.scrPts, motifScale);
           if (mm) {
             try {
@@ -1842,6 +2031,91 @@ export function renderOrigami3D(ctx, width, height, frameData, options = {}) {
     ctx.restore();
   }
 
+  // 5b. Faint embossed lines for imported .fold crease patterns (so they read on flat 3D paper)
+  if (Array.isArray(frameData?.creases) && frameData.creases.some(c => c && c.imported)) {
+    ctx.save();
+    ctx.lineCap = 'round';
+    for (const cr of frameData.creases) {
+      if (!cr || !cr.imported) continue;
+      const segs = projectCreaseUVTo3DSegments(cr, faces, layerThick);
+      const isM = cr.type === 'mountain';
+      ctx.setLineDash(isM ? [8, 4, 2, 4] : [6, 5]);
+      ctx.strokeStyle = isM ? 'rgba(220, 38, 38, 0.72)' : 'rgba(37, 99, 235, 0.72)';
+      ctx.lineWidth = 1.6;
+      for (const seg of segs) {
+        const c1 = worldToCamera(seg.p1, cam);
+        const c2 = worldToCamera(seg.p2, cam);
+        if (c1.z <= 0.1 || c2.z <= 0.1) continue;
+        const s1 = projectPoint(c1, width, height);
+        const s2 = projectPoint(c2, width, height);
+        ctx.beginPath();
+        ctx.moveTo(s1.x, s1.y);
+        ctx.lineTo(s2.x, s2.y);
+        ctx.stroke();
+      }
+    }
+    ctx.restore();
+  }
+
+  // 5c. Bidirectional 2D CP <-> 3D crease highlight glow
+  if (highlightedCrease) {
+    const segs = projectCreaseUVTo3DSegments(highlightedCrease, faces, layerThick);
+    if (segs.length > 0) {
+      ctx.save();
+      ctx.lineCap = 'round';
+      for (const seg of segs) {
+        const c1 = worldToCamera(seg.p1, cam);
+        const c2 = worldToCamera(seg.p2, cam);
+        if (c1.z <= 0.1 || c2.z <= 0.1) continue;
+        const s1 = projectPoint(c1, width, height);
+        const s2 = projectPoint(c2, width, height);
+        ctx.beginPath();
+        ctx.moveTo(s1.x, s1.y);
+        ctx.lineTo(s2.x, s2.y);
+        ctx.strokeStyle = 'rgba(245, 158, 11, 0.42)';
+        ctx.lineWidth = 8.5;
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(s1.x, s1.y);
+        ctx.lineTo(s2.x, s2.y);
+        ctx.strokeStyle = '#f59e0b';
+        ctx.lineWidth = 3.2;
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+  }
+
+  // 5d. Kawasaki's Theorem 180° flat-foldability vertex markers in 3D
+  if (showKawasaki && kawasakiData && Array.isArray(kawasakiData.vertices) && kawasakiData.vertices.length > 0) {
+    ctx.save();
+    ctx.font = '700 10px ui-monospace, SFMono-Regular, Menlo, monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    for (const kv of kawasakiData.vertices) {
+      let wp = null;
+      for (const f of faces) {
+        const hit = uvPointTo3DOnFace(f, kv.u, kv.v, layerThick);
+        if (hit) { wp = hit; break; }
+      }
+      if (!wp) continue;
+      const cp = worldToCamera(wp, cam);
+      if (cp.z <= 0.1) continue;
+      const sp = projectPoint(cp, width, height);
+      const r = kv.valid ? 7.5 : 8.5;
+      ctx.beginPath();
+      ctx.arc(sp.x, sp.y, r, 0, Math.PI * 2);
+      ctx.fillStyle = kv.valid ? 'rgba(22, 163, 74, 0.90)' : 'rgba(220, 38, 38, 0.92)';
+      ctx.fill();
+      ctx.lineWidth = 1.6;
+      ctx.strokeStyle = '#ffffff';
+      ctx.stroke();
+      ctx.fillStyle = '#ffffff';
+      ctx.fillText(kv.valid ? '✓' : '!', sp.x, sp.y + 0.5);
+    }
+    ctx.restore();
+  }
+
   // Expose sorted screen-space paper faces for snap occlusion checks in app.js
   cam.paperItems = paperItems;
 
@@ -2084,6 +2358,7 @@ function drawFreeStudioOverlay(ctx, width, height, cam, overlay, isDark, layerTh
     cutStart = null, cutCurrent = null, cutPreviewFaces = null, cutPointer = null, cutLabel = '', cutReach = 1.5,
     lineBadge = '', lineReach = null, activeLineEdge = null, lineSideHints = null,
     activeBisector = null, pleatLine1 = null, angleScrub = null, unfoldHold = null,
+    cmPerUnit = 7.5,
   } = overlay;
   ctx.save();
 
@@ -2766,6 +3041,61 @@ function drawFreeStudioOverlay(ctx, width, height, cam, overlay, isDark, layerTh
       ctx.stroke();
     }
 
+    // Live angle protractor arc at p1 + physical length readout when drawing a fold line
+    const lineWorldLen = Math.hypot(lineEnd.x - p1.x, lineEnd.y - p1.y, (lineEnd.z || 0) - (p1.z || 0));
+    if (!p2 && lineWorldLen > 0.08 && Math.hypot(s2.x - s1.x, s2.y - s1.y) > 26) {
+      const angRad = Math.atan2(lineEnd.y - p1.y, lineEnd.x - p1.x);
+      let angDeg = (angRad * 180) / Math.PI;
+      if (angDeg < 0) angDeg += 180;
+      const STD_ANGLES = [0, 22.5, 30, 45, 60, 67.5, 90, 112.5, 120, 135, 150, 157.5, 180];
+      const nearStd = STD_ANGLES.find(a => Math.abs(angDeg - a) <= 1.8);
+      const isStdHit = nearStd !== undefined;
+      const pRef = projectPoint(worldToCamera(v3(p1.x + 0.35, p1.y, p1.z || 0), cam), width, height);
+      const scrRefAng = Math.atan2(pRef.y - s1.y, pRef.x - s1.x);
+      const scrLineAng = Math.atan2(s2.y - s1.y, s2.x - s1.x);
+      let deltaScr = scrLineAng - scrRefAng;
+      while (deltaScr > Math.PI) deltaScr -= Math.PI * 2;
+      while (deltaScr < -Math.PI) deltaScr += Math.PI * 2;
+      const arcR = 30;
+      ctx.save();
+      ctx.beginPath();
+      ctx.moveTo(s1.x, s1.y);
+      ctx.lineTo(s1.x + Math.cos(scrRefAng) * (arcR + 8), s1.y + Math.sin(scrRefAng) * (arcR + 8));
+      ctx.strokeStyle = isDark ? 'rgba(255,255,255,0.28)' : 'rgba(41,37,36,0.26)';
+      ctx.lineWidth = 1.2;
+      ctx.setLineDash([3, 3]);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.beginPath();
+      ctx.arc(s1.x, s1.y, arcR, scrRefAng, scrRefAng + deltaScr, deltaScr < 0);
+      ctx.strokeStyle = isStdHit ? '#0d9488' : (isDark ? 'rgba(245,158,11,0.85)' : 'rgba(217,119,6,0.85)');
+      ctx.lineWidth = isStdHit ? 2.4 : 1.7;
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(s1.x, s1.y);
+      ctx.arc(s1.x, s1.y, arcR, scrRefAng, scrRefAng + deltaScr, deltaScr < 0);
+      ctx.closePath();
+      ctx.fillStyle = isStdHit ? 'rgba(13, 148, 136, 0.14)' : 'rgba(245, 158, 11, 0.10)';
+      ctx.fill();
+      const cmLen = (lineWorldLen * cmPerUnit).toFixed(1);
+      const degTxt = isStdHit ? `${nearStd}°` : `${angDeg.toFixed(1)}°`;
+      const rulerTxt = `${degTxt} · ${cmLen}cm`;
+      ctx.font = '700 10.5px ui-monospace, SFMono-Regular, Menlo, monospace';
+      const rtw = ctx.measureText(rulerTxt).width;
+      const rbx = Math.min(width - rtw - 20, Math.max(8, (s1.x + s2.x) * 0.5 - rtw * 0.5 - 6));
+      const rby = Math.min(height - 26, Math.max(8, (s1.y + s2.y) * 0.5 + 10));
+      ctx.fillStyle = isStdHit ? 'rgba(13, 148, 136, 0.92)' : (isDark ? 'rgba(28,25,23,0.88)' : 'rgba(255,255,255,0.92)');
+      roundRect(ctx, rbx, rby, rtw + 12, 19, 9.5);
+      ctx.fill();
+      ctx.strokeStyle = isStdHit ? '#ffffff' : (isDark ? 'rgba(255,255,255,0.22)' : 'rgba(41,37,36,0.18)');
+      ctx.lineWidth = 1.1;
+      ctx.stroke();
+      ctx.fillStyle = isStdHit ? '#ffffff' : (isDark ? '#fafaf9' : '#1c1917');
+      ctx.textBaseline = 'middle';
+      ctx.fillText(rulerTxt, rbx + 6, rby + 9.8);
+      ctx.restore();
+    }
+
     // Angle / snap badge next to the moving end while drawing
     if (!p2 && lineBadge) {
       ctx.font = '600 12px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
@@ -2931,7 +3261,8 @@ function roundRect(ctx, x, y, w, h, r) {
  * Render the 2D Crease Pattern (전개도) mini-canvas showing all Valley (blue)
  * and Mountain (red) crease lines mapped onto the paper's true aspect ratio.
  */
-export function renderCreasePattern2D(ctx, size, creases, isDark = false, paperAspect = 1, faces = null, cuts = null) {
+export function renderCreasePattern2D(ctx, size, creases, isDark = false, paperAspect = 1, faces = null, cuts = null, options = {}) {
+  const { highlightedCrease = null, kawasaki = null } = options || {};
   ctx.clearRect(0, 0, size, size);
   const pad = 10;
   const maxInner = size - pad * 2;
@@ -2978,12 +3309,26 @@ export function renderCreasePattern2D(ctx, size, creases, isDark = false, paperA
 
   if (creases && creases.length > 0) {
     ctx.lineCap = 'round';
+    const isSameCrease = (a, b) => a && b && (
+      (Math.abs(a.u1 - b.u1) < 1e-4 && Math.abs(a.v1 - b.v1) < 1e-4 && Math.abs(a.u2 - b.u2) < 1e-4 && Math.abs(a.v2 - b.v2) < 1e-4) ||
+      (Math.abs(a.u1 - b.u2) < 1e-4 && Math.abs(a.v1 - b.v2) < 1e-4 && Math.abs(a.u2 - b.u1) < 1e-4 && Math.abs(a.v2 - b.v1) < 1e-4)
+    );
     for (const c of creases) {
       const isM = c.type === 'mountain';
+      const isHL = highlightedCrease && isSameCrease(c, highlightedCrease);
+      if (isHL) {
+        ctx.beginPath();
+        ctx.setLineDash([]);
+        ctx.strokeStyle = 'rgba(245, 158, 11, 0.42)';
+        ctx.lineWidth = Math.max(6, size * 0.028);
+        ctx.moveTo(toX(c.u1), toY(c.v1));
+        ctx.lineTo(toX(c.u2), toY(c.v2));
+        ctx.stroke();
+      }
       ctx.beginPath();
-      ctx.setLineDash(isM ? [5, 2.5, 1.5, 2.5] : [4, 3]);
-      ctx.strokeStyle = isM ? '#dc2626' : '#2563eb';
-      ctx.lineWidth = 1.35;
+      ctx.setLineDash(isHL ? [] : (isM ? [5, 2.5, 1.5, 2.5] : [4, 3]));
+      ctx.strokeStyle = isHL ? '#f59e0b' : (isM ? '#dc2626' : '#2563eb');
+      ctx.lineWidth = isHL ? Math.max(2.6, size * 0.011) : 1.35;
       ctx.moveTo(toX(c.u1), toY(c.v1));
       ctx.lineTo(toX(c.u2), toY(c.v2));
       ctx.stroke();
@@ -3025,6 +3370,41 @@ export function renderCreasePattern2D(ctx, size, creases, isDark = false, paperA
       }
     }
     ctx.stroke();
+    ctx.restore();
+  }
+
+  // Kawasaki 180° flat-foldability vertex markers on 2D CP
+  if (kawasaki && Array.isArray(kawasaki.vertices) && kawasaki.vertices.length > 0) {
+    const showDetails = size >= 220;
+    ctx.save();
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    const r = showDetails ? 8 : 5;
+    for (const kv of kawasaki.vertices) {
+      const px = toX(kv.u), py = toY(kv.v);
+      ctx.beginPath();
+      ctx.arc(px, py, r, 0, Math.PI * 2);
+      ctx.fillStyle = kv.valid ? 'rgba(22, 163, 74, 0.90)' : 'rgba(220, 38, 38, 0.92)';
+      ctx.fill();
+      ctx.lineWidth = showDetails ? 1.6 : 1.0;
+      ctx.strokeStyle = '#ffffff';
+      ctx.stroke();
+      if (showDetails) {
+        ctx.fillStyle = '#ffffff';
+        ctx.font = '700 9.5px ui-monospace, SFMono-Regular, Menlo, monospace';
+        ctx.fillText(kv.valid ? '✓' : '!', px, py + 0.5);
+        if (!kv.valid && Number.isFinite(kv.errorDeg)) {
+          const dLabel = `Δ${Math.round(kv.errorDeg)}°`;
+          ctx.font = '700 9px ui-monospace, SFMono-Regular, Menlo, monospace';
+          const tw = ctx.measureText(dLabel).width;
+          ctx.fillStyle = 'rgba(220, 38, 38, 0.92)';
+          roundRect(ctx, px - tw * 0.5 - 4, py + r + 2, tw + 8, 13, 6.5);
+          ctx.fill();
+          ctx.fillStyle = '#ffffff';
+          ctx.fillText(dLabel, px, py + r + 9);
+        }
+      }
+    }
     ctx.restore();
   }
 }

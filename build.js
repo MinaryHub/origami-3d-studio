@@ -13,6 +13,7 @@ const moduleOrder = [
   'src/math3d.js',
   'src/gifEncoder.js',
   'src/planarEngine.js',
+  'src/origamiAnalysis.js',
   'src/advancedTechniques.js',
   'src/kinematicModels.js',
   'src/renderer3d.js',
@@ -92,8 +93,14 @@ fs.mkdirSync(path.join(root, 'dist'), { recursive: true });
 fs.mkdirSync(path.join(root, 'public'), { recursive: true });
 if (fs.existsSync(assetsDir)) {
   for (const file of fs.readdirSync(assetsDir)) {
+    if (file === 'sw.js') continue;
     fs.copyFileSync(path.join(assetsDir, file), path.join(root, 'public', file));
   }
+}
+const swTemplatePath = path.join(assetsDir, 'sw.js');
+if (fs.existsSync(swTemplatePath)) {
+  const swContent = fs.readFileSync(swTemplatePath, 'utf8').replaceAll('{{APP_VERSION}}', appVersion);
+  fs.writeFileSync(path.join(root, 'public', 'sw.js'), swContent, 'utf8');
 }
 const outPath = path.join(root, 'dist/origami_3d_studio.html');
 const vercelOutPath = path.join(root, 'public/index.html');
