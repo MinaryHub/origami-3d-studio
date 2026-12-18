@@ -3,7 +3,7 @@
 //                      Printable 2D Crease Pattern SVG, & JSON File Export
 // ============================================================================
 
-import { renderOrigami3D } from './renderer3d.js';
+import { renderOrigami3D, isBoundaryUVEdge, isOnCutUV } from './renderer3d.js';
 
 function escapeXml(str) {
   return String(str || '')
@@ -134,25 +134,21 @@ export function buildCreasePatternSvg(creases, options = {}) {
       const pts = f.uvs.map(uv => `${toX(uv.u)},${toY(uv.v)}`).join(' ');
       return `    <polygon points="${pts}" />`;
     }).join('\n');
-    // Find surviving outer perimeter edges (edges appearing once across UV polygons)
-    const edgeMap = new Map();
+    // Collect deduplicated surviving boundary & scissor-cut edges (avoids false borders on UV T-junctions)
+    const seenEdges = new Set();
     const q = (n) => Math.round(n * 1000);
+    const borderLines = [];
     for (const f of uvFaces) {
       const uvs = f.uvs;
       for (let i = 0; i < uvs.length; i++) {
         const a = uvs[i], b = uvs[(i + 1) % uvs.length];
+        if (!isBoundaryUVEdge(a, b) && !isOnCutUV(a, b, cuts)) continue;
         const ka = `${q(a.u)},${q(a.v)}`, kb = `${q(b.u)},${q(b.v)}`;
         if (ka === kb) continue;
         const key = ka < kb ? `${ka}|${kb}` : `${kb}|${ka}`;
-        const prev = edgeMap.get(key);
-        if (prev) prev.count++;
-        else edgeMap.set(key, { a, b, count: 1 });
-      }
-    }
-    const borderLines = [];
-    for (const e of edgeMap.values()) {
-      if (e.count === 1) {
-        borderLines.push(`    <line x1="${toX(e.a.u)}" y1="${toY(e.a.v)}" x2="${toX(e.b.u)}" y2="${toY(e.b.v)}" />`);
+        if (seenEdges.has(key)) continue;
+        seenEdges.add(key);
+        borderLines.push(`    <line x1="${toX(a.u)}" y1="${toY(a.v)}" x2="${toX(b.u)}" y2="${toY(b.v)}" />`);
       }
     }
     clipDef = `  <defs>\n    <clipPath id="paperClip">\n${polyPaths}\n    </clipPath>\n  </defs>\n`;

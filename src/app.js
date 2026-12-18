@@ -56,6 +56,8 @@ export function initOrigamiStudio() {
     pauseBetweenSteps: 0.42,
     stepHoldTimer: 0,
     lastScrolledStepIdx: -1,
+    savedLibPlayPos: null,
+    savedLibPlaying: true,
 
     // 3D Orbit Camera
     camera: { yaw: 0.58, pitch: 0.34, distance: 4.8, target: v3(0, 0, 0) },
@@ -693,6 +695,8 @@ export function initOrigamiStudio() {
     state.playPos = 0;
     state.stepHoldTimer = 0;
     state.playing = autoPlay;
+    state.savedLibPlayPos = 0;
+    state.savedLibPlaying = autoPlay;
     const model = getActiveModel();
     const bounds = getCurrentPaperBounds();
     if (model.defaultCamera) {
@@ -705,6 +709,10 @@ export function initOrigamiStudio() {
   function switchMode(newMode) {
     finishSettleNow();
     if (state.mode === newMode) return;
+    if (state.mode === 'library') {
+      state.savedLibPlayPos = state.playPos;
+      state.savedLibPlaying = state.playing;
+    }
     exitPracticeMode(false);
     state.mode = newMode;
     state.userZoomScale = 1.0;
@@ -731,6 +739,10 @@ export function initOrigamiStudio() {
     } else {
       state.activeCamPreset = '3d';
       const m = getActiveModel();
+      const maxSteps = m.steps.length;
+      state.playPos = state.savedLibPlayPos !== null ? Math.max(0, Math.min(maxSteps, state.savedLibPlayPos)) : 0;
+      state.playing = state.savedLibPlaying;
+      state.stepHoldTimer = 0;
       const bounds = getCurrentPaperBounds();
       if (m.defaultCamera) state.targetCamera = { ...m.defaultCamera, target: bounds.center };
     }
@@ -919,7 +931,7 @@ export function initOrigamiStudio() {
     const activeFolds = state.compiledPlanar.activeFolds || [];
     const topStep = activeFolds.length
       ? activeFolds[activeFolds.length - 1].step
-      : state.freeSteps.slice().reverse().find(s => !['unfoldLast', 'unfoldTarget', 'unfoldAll', 'precrease', 'flip', 'rotate', 'cut'].includes(s.type));
+      : state.freeSteps.slice().reverse().find(s => !['unfoldLast', 'unfoldTarget', 'unfoldAll', 'precrease', 'flip', 'rotate', 'cut'].includes(s.type) && !s.isPrecrease);
     const enLbl = topStep?.labelEn || topStep?.label || '';
     const koLbl = topStep?.labelKo || topStep?.label || '';
     addFreeStep({
@@ -1011,7 +1023,7 @@ export function initOrigamiStudio() {
 
   function undoFreeStep() {
     finishSettleNow();
-    if (state.freeSteps.length === 0 && state.freeResetBackup) {
+    if (state.freeResetBackup) {
       const snap = state.freeResetBackup;
       state.freeResetBackup = null;
       state.freeSteps = snap.steps;
@@ -1049,6 +1061,7 @@ export function initOrigamiStudio() {
     if (state.mode !== 'free') return;
     const n = Math.max(0, Math.min(state.freeSteps.length, Math.floor(keepCount)));
     if (n >= state.freeSteps.length) return;
+    state.freeResetBackup = null;
     const removed = state.freeSteps.splice(n);
     // Push removed tail onto redo stack in reverse order so Ctrl+Y / Redo restores step-by-step!
     state.freeRedo = removed.slice().reverse();
@@ -1197,7 +1210,33 @@ export function initOrigamiStudio() {
   function deleteFreeStepAt(idx) {
     finishSettleNow();
     if (state.mode !== 'free') return;
-    state.freeSteps.splice(idx, 1);
+    if (idx < 0 || idx >= state.freeSteps.length) return;
+    state.freeResetBackup = {
+      steps: JSON.parse(JSON.stringify(state.freeSteps)),
+      redo: JSON.parse(JSON.stringify(state.freeRedo)),
+      title: state.freeTitle,
+      paper: { ...state.freePaper },
+      frontColor: state.frontColor,
+      backColor: state.backColor,
+      paperPattern: state.paperPattern,
+      activeWorkId: state.activeWorkId,
+    };
+    const surviving = [];
+    const origIndices = [];
+    for (let i = 0; i < state.freeSteps.length; i++) {
+      if (i === idx) continue;
+      const st = state.freeSteps[i];
+      if (st && st.type === 'unfoldTarget') {
+        if (st.targetFoldId === idx) continue;
+        const mapped = origIndices.indexOf(st.targetFoldId);
+        if (mapped < 0) continue;
+        surviving.push({ ...st, targetFoldId: mapped });
+      } else {
+        surviving.push(st);
+      }
+      origIndices.push(i);
+    }
+    state.freeSteps = surviving;
     state.freeRedo = [];
     clearInteractiveDraft();
     rebuildCompiledTimeline();
@@ -1238,6 +1277,9 @@ export function initOrigamiStudio() {
     const ang = state.freeAngle;
     const hw = (state.freePaper?.width || 2) * 0.5;
     const hh = (state.freePaper?.height || 2) * 0.5;
+    const rotDeg = ((state.freePaper?.rotationDeg || 0) % 360 + 360) % 360;
+    const isSquare = Math.abs(hw - hh) < 1e-3;
+    const isDiamond = isSquare && Math.abs(rotDeg - 45) < 1;
     const m = Math.min(hw, hh);
     const dirWordEn = isBack ? 'Mountain' : 'Valley';
     const dirWordKo = isBack ? '뒷면(산)' : '앞면(계곡)';
@@ -1245,18 +1287,59 @@ export function initOrigamiStudio() {
     const dirTagKo = isBack ? ` (${UI_STRINGS.ko.backDirSuffix})` : '';
     const techEn = isBack ? 'Mountain Fold' : 'Valley Fold';
     const techKo = isBack ? '뒷면(산) 접기' : '앞면(계곡) 접기';
-    const macros = {
-      diag: { type: dir, p1: [-xSign * hw, -hh], p2: [xSign * hw, hh], side: -xSign, angleDeg: ang, layerScope: scope, label: `Diagonal ${dirWordEn} Fold`, labelEn: `Diagonal ${dirWordEn} Fold`, labelKo: `대각선 ${dirWordKo} 접기`, techniqueEn: techEn, techniqueKo: techKo },
-      halfV: { type: dir, p1: [0, -hh], p2: [0, hh], side: -xSign, angleDeg: ang, layerScope: scope, label: `Vertical Half Fold${dirTagEn}`, labelEn: `Vertical Half Fold${dirTagEn}`, labelKo: `세로 반 접기${dirTagKo}`, techniqueEn: techEn, techniqueKo: techKo },
-      halfH: { type: dir, p1: [-hw, 0], p2: [hw, 0], side: 1, angleDeg: ang, layerScope: scope, label: `Horizontal Half Fold${dirTagEn}`, labelEn: `Horizontal Half Fold${dirTagEn}`, labelKo: `가로 반 접기${dirTagKo}`, techniqueEn: techEn, techniqueKo: techKo },
-      kite: {
+
+    let diagStep, halfVStep, halfHStep, kiteStep, blintzStep, gridVStep, gridHStep;
+    if (isDiamond) {
+      const R = hw * Math.SQRT2;
+      const hR = R * 0.5;
+      const xHit = R * (2 - Math.SQRT2);
+      const yHit = R * (Math.SQRT2 - 1);
+      diagStep = { type: dir, p1: [-xSign * hR, -hR], p2: [xSign * hR, hR], side: -xSign, angleDeg: ang, layerScope: scope, label: `Diagonal ${dirWordEn} Fold`, labelEn: `Diagonal ${dirWordEn} Fold`, labelKo: `대각선 ${dirWordKo} 접기`, techniqueEn: techEn, techniqueKo: techKo };
+      halfVStep = { type: dir, p1: [0, -R], p2: [0, R], side: -xSign, angleDeg: ang, layerScope: scope, label: `Vertical Half Fold${dirTagEn}`, labelEn: `Vertical Half Fold${dirTagEn}`, labelKo: `세로 반 접기${dirTagKo}`, techniqueEn: techEn, techniqueKo: techKo };
+      halfHStep = { type: dir, p1: [-R, 0], p2: [R, 0], side: 1, angleDeg: ang, layerScope: scope, label: `Horizontal Half Fold${dirTagEn}`, labelEn: `Horizontal Half Fold${dirTagEn}`, labelKo: `가로 반 접기${dirTagKo}`, techniqueEn: techEn, techniqueKo: techKo };
+      gridVStep = { type: 'precrease', foldDir: dir, creaseType: dir, p1: [0, -R], p2: [0, R], side: -xSign, label: `Vertical Center Pre-crease${dirTagEn}`, labelEn: `Vertical Center Pre-crease${dirTagEn}`, labelKo: `세로 중심 예비선${dirTagKo}`, techniqueEn: 'Pre-crease', techniqueKo: '접었다 펴기' };
+      gridHStep = { type: 'precrease', foldDir: dir, creaseType: dir, p1: [-R, 0], p2: [R, 0], side: 1, label: `Horizontal Center Pre-crease${dirTagEn}`, labelEn: `Horizontal Center Pre-crease${dirTagEn}`, labelKo: `가로 중심 예비선${dirTagKo}`, techniqueEn: 'Pre-crease', techniqueKo: '접었다 펴기' };
+      kiteStep = {
         type: 'multiFold', label: `Kite Fold${dirTagEn}`, labelEn: `Kite Fold${dirTagEn}`, labelKo: `아이스크림 접기${dirTagKo}`, techniqueEn: 'Kite Fold', techniqueKo: '아이스크림 접기',
         folds: [
-          { p1: [hw - m, hh], p2: [hw, hh - m], side: 1, foldType: dir, angleDeg: ang, layerScope: scope },
-          { p1: [-hw, hh - m], p2: [-hw + m, hh], side: 1, foldType: dir, angleDeg: ang, layerScope: scope },
+          { p1: [0, -R], p2: [xHit, yHit], side: -1, foldType: dir, angleDeg: ang, layerScope: scope },
+          { p1: [0, -R], p2: [-xHit, yHit], side: 1, foldType: dir, angleDeg: ang, layerScope: scope },
         ],
-      },
-      blintz: {
+      };
+      blintzStep = {
+        type: 'multiFold', label: `Blintz Fold${dirTagEn}`, labelEn: `Blintz Fold (4 Corners)${dirTagEn}`, labelKo: `방석 접기 (4모서리)${dirTagKo}`, techniqueEn: 'Blintz Fold', techniqueKo: '방석 접기',
+        folds: [
+          { p1: [-hR, hR], p2: [hR, hR], side: 1, foldType: dir, angleDeg: ang, layerScope: scope },
+          { p1: [-hR, -hR], p2: [hR, -hR], side: -1, foldType: dir, angleDeg: ang, layerScope: scope },
+          { p1: [hR, -hR], p2: [hR, hR], side: -1, foldType: dir, angleDeg: ang, layerScope: scope },
+          { p1: [-hR, -hR], p2: [-hR, hR], side: 1, foldType: dir, angleDeg: ang, layerScope: scope },
+        ],
+      };
+    } else {
+      diagStep = { type: dir, p1: [-xSign * hw, -hh], p2: [xSign * hw, hh], side: -xSign, angleDeg: ang, layerScope: scope, label: `Diagonal ${dirWordEn} Fold`, labelEn: `Diagonal ${dirWordEn} Fold`, labelKo: `대각선 ${dirWordKo} 접기`, techniqueEn: techEn, techniqueKo: techKo };
+      halfVStep = { type: dir, p1: [0, -hh], p2: [0, hh], side: -xSign, angleDeg: ang, layerScope: scope, label: `Vertical Half Fold${dirTagEn}`, labelEn: `Vertical Half Fold${dirTagEn}`, labelKo: `세로 반 접기${dirTagKo}`, techniqueEn: techEn, techniqueKo: techKo };
+      halfHStep = { type: dir, p1: [-hw, 0], p2: [hw, 0], side: 1, angleDeg: ang, layerScope: scope, label: `Horizontal Half Fold${dirTagEn}`, labelEn: `Horizontal Half Fold${dirTagEn}`, labelKo: `가로 반 접기${dirTagKo}`, techniqueEn: techEn, techniqueKo: techKo };
+      gridVStep = { type: 'precrease', foldDir: dir, creaseType: dir, p1: [0, -hh], p2: [0, hh], side: -xSign, label: `Vertical Center Pre-crease${dirTagEn}`, labelEn: `Vertical Center Pre-crease${dirTagEn}`, labelKo: `세로 중심 예비선${dirTagKo}`, techniqueEn: 'Pre-crease', techniqueKo: '접었다 펴기' };
+      gridHStep = { type: 'precrease', foldDir: dir, creaseType: dir, p1: [-hw, 0], p2: [hw, 0], side: 1, label: `Horizontal Center Pre-crease${dirTagEn}`, labelEn: `Horizontal Center Pre-crease${dirTagEn}`, labelKo: `가로 중심 예비선${dirTagKo}`, techniqueEn: 'Pre-crease', techniqueKo: '접었다 펴기' };
+      if (isSquare) {
+        const k = 2 * hw * (Math.SQRT2 - 1);
+        kiteStep = {
+          type: 'multiFold', label: `Kite Fold${dirTagEn}`, labelEn: `Kite Fold${dirTagEn}`, labelKo: `아이스크림 접기${dirTagKo}`, techniqueEn: 'Kite Fold', techniqueKo: '아이스크림 접기',
+          folds: [
+            { p1: [-xSign * hw, -hh], p2: [xSign * hw, -hh + k], side: -xSign, foldType: dir, angleDeg: ang, layerScope: scope },
+            { p1: [-xSign * hw, -hh], p2: [-xSign * hw + xSign * k, hh], side: xSign, foldType: dir, angleDeg: ang, layerScope: scope },
+          ],
+        };
+      } else {
+        kiteStep = {
+          type: 'multiFold', label: `Kite Fold${dirTagEn}`, labelEn: `Kite Fold${dirTagEn}`, labelKo: `아이스크림 접기${dirTagKo}`, techniqueEn: 'Kite Fold', techniqueKo: '아이스크림 접기',
+          folds: [
+            { p1: [hw - m, hh], p2: [hw, hh - m], side: 1, foldType: dir, angleDeg: ang, layerScope: scope },
+            { p1: [-hw, hh - m], p2: [-hw + m, hh], side: 1, foldType: dir, angleDeg: ang, layerScope: scope },
+          ],
+        };
+      }
+      blintzStep = {
         type: 'multiFold', label: `Blintz Fold${dirTagEn}`, labelEn: `Blintz Fold (4 Corners)${dirTagEn}`, labelKo: `방석 접기 (4모서리)${dirTagKo}`, techniqueEn: 'Blintz Fold', techniqueKo: '방석 접기',
         folds: [
           { p1: [hw - m, hh], p2: [hw, hh - m], side: 1, foldType: dir, angleDeg: ang, layerScope: scope },
@@ -1264,7 +1347,15 @@ export function initOrigamiStudio() {
           { p1: [-hw, -hh + m], p2: [-hw + m, -hh], side: -1, foldType: dir, angleDeg: ang, layerScope: scope },
           { p1: [hw - m, -hh], p2: [hw, -hh + m], side: -1, foldType: dir, angleDeg: ang, layerScope: scope },
         ],
-      },
+      };
+    }
+
+    const macros = {
+      diag: diagStep,
+      halfV: halfVStep,
+      halfH: halfHStep,
+      kite: kiteStep,
+      blintz: blintzStep,
       pleat: { type: 'pleat', foldDir: dir, p1: [-0.25 * hw * xSign, -hh], p2: [-0.25 * hw * xSign, hh], side: -xSign, offset: state.freePleatOffset * hw, angleDeg: ang, layerScope: scope, label: `Pleat Fold${dirTagEn}`, labelEn: `Pleat Fold${dirTagEn}`, labelKo: `계단 접기${dirTagKo}`, techniqueEn: 'Pleat Fold', techniqueKo: '계단 접기' },
       flip: { type: 'flip', axis: 'y', label: 'Flip Paper', labelEn: 'Flip Paper', labelKo: '종이 뒤집기', techniqueEn: 'Flip', techniqueKo: '뒤집기' },
       rot90: { type: 'rotate', angleDeg: 90 * xSign, label: 'Rotate 90°', labelEn: 'Rotate 90°', labelKo: '90° 회전', techniqueEn: 'Rotate', techniqueKo: '회전' },
@@ -1277,8 +1368,8 @@ export function initOrigamiStudio() {
       return;
     }
     if (macroId === 'grid') {
-      addFreeStep({ type: 'precrease', foldDir: dir, creaseType: dir, p1: [0, -hh], p2: [0, hh], side: -xSign, label: `Vertical Center Pre-crease${dirTagEn}`, labelEn: `Vertical Center Pre-crease${dirTagEn}`, labelKo: `세로 중심 예비선${dirTagKo}`, techniqueEn: 'Pre-crease', techniqueKo: '접었다 펴기' });
-      addFreeStep({ type: 'precrease', foldDir: dir, creaseType: dir, p1: [-hw, 0], p2: [hw, 0], side: 1, label: `Horizontal Center Pre-crease${dirTagEn}`, labelEn: `Horizontal Center Pre-crease${dirTagEn}`, labelKo: `가로 중심 예비선${dirTagKo}`, techniqueEn: 'Pre-crease', techniqueKo: '접었다 펴기' });
+      addFreeStep(gridVStep);
+      addFreeStep(gridHStep);
       return;
     }
     const step = macros[macroId];
@@ -1475,7 +1566,7 @@ export function initOrigamiStudio() {
       techniqueKo,
     };
 
-    if (!state.freeMirror || (toolType !== 'valley' && toolType !== 'mountain')) {
+    if (!state.freeMirror || (toolType !== 'valley' && toolType !== 'mountain' && toolType !== 'precrease')) {
       return { step: singleStep, mirrorCrease: null };
     }
 
@@ -1499,9 +1590,13 @@ export function initOrigamiStudio() {
       return { step: singleStep, mirrorCrease: null };
     }
 
+    const isPre = toolType === 'precrease';
+    const subFoldType = isPre ? foldDir : toolType;
+    const subAngle = isPre ? 155 : angleDeg;
     const mSeed = seedPoint ? [2 * mx - seedPoint[0], seedPoint[1]] : null;
     const mirrorStep = {
       type: 'multiFold',
+      ...(isPre ? { isPrecrease: true } : {}),
       label: `${labelEn} (${UI_STRINGS.en.mirrorSuffix})`,
       labelEn: `${labelEn} (${UI_STRINGS.en.mirrorSuffix})`,
       labelKo: `${labelKo} (${UI_STRINGS.ko.mirrorSuffix})`,
@@ -1509,8 +1604,8 @@ export function initOrigamiStudio() {
       techniqueEn: `${techniqueEn} (${UI_STRINGS.en.mirrorSuffix})`,
       techniqueKo: `${techniqueKo} (${UI_STRINGS.ko.mirrorSuffix})`,
       folds: [
-        { p1, p2, side, foldType: toolType, angleDeg, layerScope, ...(Number.isFinite(targetLayer) ? { targetLayer } : {}), ...(seedPoint ? { seedPoint } : {}) },
-        { p1: mp1, p2: mp2, side: mSide, foldType: toolType, angleDeg, layerScope, ...(Number.isFinite(targetLayer) ? { targetLayer } : {}), ...(mSeed ? { seedPoint: mSeed } : {}) },
+        { p1, p2, side, foldType: subFoldType, angleDeg: subAngle, layerScope, ...(Number.isFinite(targetLayer) ? { targetLayer } : {}), ...(seedPoint ? { seedPoint } : {}) },
+        { p1: mp1, p2: mp2, side: mSide, foldType: subFoldType, angleDeg: subAngle, layerScope, ...(Number.isFinite(targetLayer) ? { targetLayer } : {}), ...(mSeed ? { seedPoint: mSeed } : {}) },
       ],
     };
 
@@ -1922,7 +2017,10 @@ export function initOrigamiStudio() {
           } else if (!snapped && state.lastSnapId === 'unfold-origin') {
             state.lastSnapId = '';
           }
-          const topStep = state.freeSteps.slice().reverse().find(s => !['unfoldLast', 'unfoldAll', 'precrease', 'flip', 'rotate', 'cut'].includes(s.type));
+          const activeFolds = state.compiledPlanar.activeFolds || [];
+          const topStep = activeFolds.length
+            ? activeFolds[activeFolds.length - 1].step
+            : state.freeSteps.slice().reverse().find(s => !['unfoldLast', 'unfoldTarget', 'unfoldAll', 'precrease', 'flip', 'rotate', 'cut'].includes(s.type) && !s.isPrecrease);
           const enLbl = topStep?.labelEn || '';
           const koLbl = topStep?.labelKo || topStep?.label || '';
           state.dragCancelZone = false;
@@ -2133,7 +2231,7 @@ export function initOrigamiStudio() {
       layerScope: worldScope,
       targetLayer: effUiScope === 'top' ? state.dragPickedLayer : null,
       seedPoint: effUiScope !== 'all' ? [S.x, S.y] : null,
-      offset: state.freePleatOffset,
+      offset: state.freePleatOffset * ((state.freePaper?.width || 2) * 0.5),
       labelEn: `${toolNamesEn[uiTool]}${sufEn}`,
       labelKo: `${toolNamesKo[uiTool]}${sufKo}`,
       techniqueEn: toolNamesEn[uiTool],
@@ -2144,7 +2242,7 @@ export function initOrigamiStudio() {
     state.dragMirrorCrease = built.mirrorCrease;
     state.dragLiveStep = built.step;
     // Recompile only when the crease actually moved (lift easing re-runs this every frame)
-    const key = `${built.step.type}|${p1.x.toFixed(4)},${p1.y.toFixed(4)},${p2.x.toFixed(4)},${p2.y.toFixed(4)}|${side}|${worldDir}|${worldScope}|${state.freeMirror}`;
+    const key = `${built.step.type}|${p1.x.toFixed(4)},${p1.y.toFixed(4)},${p2.x.toFixed(4)},${p2.y.toFixed(4)}|${side}|${worldDir}|${worldScope}|${state.freeMirror}|${state.freeAngle}|${state.freePleatOffset}|${state.dragPickedLayer ?? ''}`;
     if (!state.dragLiveCompiled || state.dragLiveKey !== key) {
       const wasBlocked = !!state.dragLiveCompiled?.blocked;
       state.dragLiveCompiled = compilePlanarStep(state.compiledPlanar.finalState, built.step);
@@ -2340,7 +2438,7 @@ export function initOrigamiStudio() {
     state.dragLiveStep = step;
     state.dragLiveKey = keepDrag.dragLiveKey;
     state.dragProgress = p0;
-    const isPrecrease = step.type === 'precrease';
+    const isPrecrease = step.type === 'precrease' || !!step.isPrecrease;
     const pressNow = () => {
       paperAudio.crease(1);
       triggerHaptic([6, 28, 14]);
@@ -2604,6 +2702,9 @@ export function initOrigamiStudio() {
 
     const nrm = sides.planeNormal || computeLinePlaneNormal(p1, p2, surfNormal);
     const needs3DPlane = Math.abs(nrm.z) > 1e-3 || Math.abs(p1.z || 0) > 1e-3 || Math.abs(p2.z || 0) > 1e-3;
+    const isPreTool = uiTool === 'precrease';
+    const effAngleDeg = isPreTool ? 155 : angleDeg;
+    const angSuffix = isPreTool ? '' : ` (${effAngleDeg}°)`;
     const paperBounds = computePaperBounds(state.compiledPlanar.finalState.faces);
     const built = buildFoldStepWithMirror({
       toolType: worldTool,
@@ -2611,13 +2712,13 @@ export function initOrigamiStudio() {
       p1: needs3DPlane ? [p1.x, p1.y, p1.z || 0] : [p1.x, p1.y],
       p2: needs3DPlane ? [p2.x, p2.y, p2.z || 0] : [p2.x, p2.y],
       side,
-      angleDeg,
+      angleDeg: effAngleDeg,
       layerScope: worldScope,
       targetLayer,
       seedPoint,
-      offset: state.freePleatOffset,
-      labelEn: `${toolNamesEn[uiTool]}${layerTagEn} (${angleDeg}°)`,
-      labelKo: `${toolNamesKo[uiTool]}${layerTagKo} (${angleDeg}°)`,
+      offset: state.freePleatOffset * ((state.freePaper?.width || 2) * 0.5),
+      labelEn: `${toolNamesEn[uiTool]}${layerTagEn}${angSuffix}`,
+      labelKo: `${toolNamesKo[uiTool]}${layerTagKo}${angSuffix}`,
       techniqueEn: toolNamesEn[uiTool],
       techniqueKo: toolNamesKo[uiTool],
     }, paperBounds);
@@ -3765,7 +3866,7 @@ export function initOrigamiStudio() {
     if (state.mode !== 'free' || state.freeSteps.length === 0) return null;
     const index = state.freeSteps.length - 1;
     const step = state.freeSteps[index];
-    if (!step || !EDITABLE_ANGLE_STEP_TYPES.has(step.type)) return null;
+    if (!step || step.isPrecrease || !EDITABLE_ANGLE_STEP_TYPES.has(step.type)) return null;
     const deg = step.type === 'multiFold'
       ? Math.round(Math.abs(step.folds?.[0]?.angleDeg ?? step.angleDeg ?? 180))
       : Math.round(Math.abs(step.angleDeg ?? 180));
@@ -4459,6 +4560,7 @@ export function initOrigamiStudio() {
           labelTap: t('coachTap'),
           halfW: (state.freePaper?.width || 2) * 0.5,
           halfH: (state.freePaper?.height || 2) * 0.5,
+          rotationDeg: state.freePaper?.rotationDeg || 0,
         }
       : null;
 
@@ -4482,6 +4584,14 @@ export function initOrigamiStudio() {
       const pSpec = state.mode === 'free' ? state.freePaper : (getActiveModel().paper || { width: 2, height: 2 });
       const pAspect = (pSpec?.width || 2) / (pSpec?.height || 2);
       renderCreasePattern2D(cpCtx, cpCanvas.width, frame.creases, state.isDark, pAspect, frame.faces, frame.cuts);
+    }
+
+    if ($('cp-modal')?.classList.contains('open')) {
+      if (Math.abs(state.playPos - lastCpModalPos) > 1e-3 || state.isDark !== lastCpModalDark) {
+        lastCpModalPos = state.playPos;
+        lastCpModalDark = state.isDark;
+        renderCreaseStatsAndCanvas($('cp-modal-canvas'), $('cp-modal-stats'));
+      }
     }
   }
 
@@ -4679,6 +4789,10 @@ export function initOrigamiStudio() {
 
   function openGifModal(defaultTab = 'gif') {
     closeSheet();
+    if (state.playing) {
+      state.playing = false;
+      syncPlaybackControls();
+    }
     const model = getLocalizedActiveModel();
     $('gif-modal').classList.add('open');
     $('gif-work-name').textContent = t('gifWorkSub', model.displayName, model.displaySteps.length);
@@ -4711,9 +4825,14 @@ export function initOrigamiStudio() {
   }
 
   // ---- 2D CREASE PATTERN ZOOM MODAL (Desktop & Mobile) ----
+  let lastCpModalPos = -1;
+  let lastCpModalDark = null;
+
   function openCpModal() {
     closeViewMenu();
     closeSheet();
+    lastCpModalPos = state.playPos;
+    lastCpModalDark = state.isDark;
     $('cp-modal')?.classList.add('open');
     renderCreaseStatsAndCanvas($('cp-modal-canvas'), $('cp-modal-stats'));
   }
@@ -5405,6 +5524,12 @@ export function initOrigamiStudio() {
   }
 
   // ---- Bootstrap ----
+  window.addEventListener('hashchange', () => {
+    const shared = decodeWorkShareHash(window.location.hash || '');
+    if (shared) {
+      applyLoadedWorkData(shared, { switchToFree: true, notify: t('toastSharedLoaded', shared.title) });
+    }
+  });
   const sharedFromUrl = decodeWorkShareHash(window.location.hash || '');
   loadFreeDraft();
   applyStaticI18n();

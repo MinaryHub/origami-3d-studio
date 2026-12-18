@@ -1188,5 +1188,89 @@ console.log('\n=== 22. Share Hash/JSON, Printable SVG Crease Pattern, Paper Patt
   console.log('  [OK] Share Hash/JSON, Printable SVG, Paper Patterns & Practice Mode verified');
 }
 
+console.log('\n=== 23. Stale unfoldTarget, Mirrored Pre-crease, Cut-SVG T-Junctions & Diamond/Kite Macros ===');
+{
+  // 1. Stale unfoldTarget.targetFoldId must be a safe no-op (never pop an unrelated fold!)
+  const staleTl = compilePlanarTimeline({ width: 2, height: 2 }, [
+    { type: 'valley', p1: [-1, 0], p2: [1, 0], side: 1, angleDeg: 180 },
+    { type: 'unfoldTarget', targetFoldId: 99 },
+  ]);
+  assert(staleTl.activeFoldCount === 1, `stale unfoldTarget is a safe no-op (activeFoldCount=${staleTl.activeFoldCount})`);
+
+  // 2. Mirrored pre-crease (multiFold with isPrecrease: true) adds 2 creases, stays flat, and keeps activeFoldCount === 0
+  const mpTl = compilePlanarTimeline({ width: 2, height: 2 }, [
+    {
+      type: 'multiFold',
+      isPrecrease: true,
+      folds: [
+        { p1: [-0.5, -1], p2: [-0.5, 1], side: 1, foldType: 'valley', angleDeg: 155 },
+        { p1: [0.5, -1], p2: [0.5, 1], side: -1, foldType: 'valley', angleDeg: 155 },
+      ],
+    },
+  ]);
+  assert(mpTl.activeFoldCount === 0, 'mirrored precrease is never pushed onto activeFoldStack');
+  assert(mpTl.finalState.creases.length === 2, `mirrored precrease records 2 symmetric creases (got ${mpTl.finalState.creases.length})`);
+  const flatZMax = Math.max(...mpTl.finalState.faces.flatMap(f => f.pts.map(p => Math.abs(p.z || 0))));
+  assert(flatZMax < 1e-4, `mirrored precrease leaves paper flat (max |z|=${flatZMax})`);
+
+  // 3. Cut-paper SVG with UV T-junction on diagonal crease draws ONLY true boundary/cut edges (no internal seam borders)
+  const tjTl = compilePlanarTimeline({ width: 2, height: 2 }, [
+    { type: 'valley', p1: [0, 1], p2: [1, 0], side: 1, angleDeg: 180 },
+    { type: 'valley', p1: [-1, -1], p2: [1, 1], side: 1, angleDeg: 180, layerScope: 'top' },
+    { type: 'cut', p1: [-1.0, -0.7], p2: [-0.7, -1.0], side: -1 },
+  ]);
+  const tjSvg = buildCreasePatternSvg(tjTl.finalState.creases, {
+    faces: tjTl.finalState.faces,
+    cuts: tjTl.finalState.cuts,
+  });
+  const borderGroup = tjSvg.split('<g stroke="#292524"')[1]?.split('</g>')[0] || '';
+  const borderSegs = [...borderGroup.matchAll(/x1="([^"]+)" y1="([^"]+)" x2="([^"]+)" y2="([^"]+)"/g)]
+    .map(m => [Number(m[1]), Number(m[2]), Number(m[3]), Number(m[4])]);
+  // Every surviving border line must lie either on the outer square (x=76,724 or y=96,744) OR on the cut diagonal
+  const badInternal = borderSegs.filter(([x1, y1, x2, y2]) => {
+    const onOuter = (Math.abs(x1 - 76) < 1 && Math.abs(x2 - 76) < 1)
+      || (Math.abs(x1 - 724) < 1 && Math.abs(x2 - 724) < 1)
+      || (Math.abs(y1 - 96) < 1 && Math.abs(y2 - 96) < 1)
+      || (Math.abs(y1 - 744) < 1 && Math.abs(y2 - 744) < 1);
+    const onCut = Math.abs((x1 - 76) - (y1 - 646.8)) < 3 && Math.abs((x2 - 76) - (y2 - 646.8)) < 3;
+    return !onOuter && !onCut;
+  });
+  assert(borderSegs.length >= 5 && badInternal.length === 0,
+    `cut-paper SVG excludes UV T-junction internal seams (borderSegs=${borderSegs.length}, badInternal=${badInternal.length})`);
+
+  // 4. Diamond (45°) Blintz & Kite Base + Square 22.5° Kite Base execute cleanly with zero blocking
+  const R = Math.SQRT2, hR = R * 0.5, xHit = R * (2 - Math.SQRT2), yHit = R * (Math.SQRT2 - 1);
+  const dBlintz = compilePlanarTimeline({ width: 2, height: 2, rotationDeg: 45 }, [{
+    type: 'multiFold',
+    folds: [
+      { p1: [-hR, hR], p2: [hR, hR], side: 1, foldType: 'valley', angleDeg: 180 },
+      { p1: [-hR, -hR], p2: [hR, -hR], side: -1, foldType: 'valley', angleDeg: 180 },
+      { p1: [hR, -hR], p2: [hR, hR], side: -1, foldType: 'valley', angleDeg: 180 },
+      { p1: [-hR, -hR], p2: [-hR, hR], side: 1, foldType: 'valley', angleDeg: 180 },
+    ],
+  }]);
+  assert(!dBlintz.compiledSteps[0].blocked && dBlintz.finalState.creases.length === 4, 'Diamond Blintz produces 4 exact creases unblocked');
+
+  const dKite = compilePlanarTimeline({ width: 2, height: 2, rotationDeg: 45 }, [{
+    type: 'multiFold',
+    folds: [
+      { p1: [0, -R], p2: [xHit, yHit], side: -1, foldType: 'valley', angleDeg: 180 },
+      { p1: [0, -R], p2: [-xHit, yHit], side: 1, foldType: 'valley', angleDeg: 180 },
+    ],
+  }]);
+  assert(!dKite.compiledSteps[0].blocked && dKite.finalState.creases.length === 2, 'Diamond 22.5° Kite Base produces 2 exact creases unblocked');
+
+  const k = 2 * (Math.SQRT2 - 1);
+  const sKite = compilePlanarTimeline({ width: 2, height: 2, rotationDeg: 0 }, [{
+    type: 'multiFold',
+    folds: [
+      { p1: [-1, -1], p2: [1, -1 + k], side: -1, foldType: 'valley', angleDeg: 180 },
+      { p1: [-1, -1], p2: [-1 + k, 1], side: 1, foldType: 'valley', angleDeg: 180 },
+    ],
+  }]);
+  assert(!sKite.compiledSteps[0].blocked && sKite.finalState.creases.length === 2, 'Square 22.5° Kite Base produces 2 exact creases unblocked');
+  console.log('  [OK] Stale unfoldTarget, mirrored precrease, cut-SVG T-junctions & Diamond/Kite macros verified');
+}
+
 console.log(`\nSUMMARY: ${passed} passed, ${failed} failed`);
 if (failed > 0) process.exit(1);

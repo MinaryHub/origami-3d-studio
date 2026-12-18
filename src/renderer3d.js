@@ -452,7 +452,7 @@ export function isScreenPointOccluded(px, py, spLayerKey, paperItems, edgeMargin
   return false;
 }
 
-function isBoundaryUVEdge(u1, u2) {
+export function isBoundaryUVEdge(u1, u2) {
   const eps = 3.5e-3;
   return (u1.u <= eps && u2.u <= eps) ||
          (u1.u >= 1 - eps && u2.u >= 1 - eps) ||
@@ -461,7 +461,7 @@ function isBoundaryUVEdge(u1, u2) {
 }
 
 /** Does a UV edge lie on one of the scissor-cut segments (so it is a raw paper edge)? */
-function isOnCutUV(u1, u2, cuts) {
+export function isOnCutUV(u1, u2, cuts) {
   if (!cuts || cuts.length === 0) return false;
   const eps = 3.5e-3;
   for (const c of cuts) {
@@ -1972,14 +1972,17 @@ function drawPracticeOverlay(ctx, width, height, cam, practice, isDark) {
 }
 
 function drawCoachMarkOverlay(ctx, width, height, cam, coach, isDark) {
-  const { phase = 0, labelDraw = '1. Draw a line', labelTap = '2. Tap to fold', halfW = 1, halfH = 1 } = coach;
+  const { phase = 0, labelDraw = '1. Draw a line', labelTap = '2. Tap to fold', halfW = 1, halfH = 1, rotationDeg = 0 } = coach;
   // 3.6s calm repeating cycle: 0..0.55 draw diagonal line -> 0.55..0.88 pulse tap on side -> 0.88..1.0 fade out
   const t = phase % 1;
   const rx = Math.max(0.32, halfW * 0.72);
   const ry = Math.max(0.32, halfH * 0.72);
-  const pA = projectPoint(worldToCamera(v3(-rx, -ry, 0.01), cam), width, height);
-  const pB = projectPoint(worldToCamera(v3(rx, ry, 0.01), cam), width, height);
-  const pTap = projectPoint(worldToCamera(v3(rx * 0.52, -ry * 0.48, 0.01), cam), width, height);
+  const rad = (rotationDeg * Math.PI) / 180;
+  const cosR = Math.cos(rad), sinR = Math.sin(rad);
+  const rotZ = (lx, ly) => v3(lx * cosR - ly * sinR, lx * sinR + ly * cosR, 0.01);
+  const pA = projectPoint(worldToCamera(rotZ(-rx, -ry), cam), width, height);
+  const pB = projectPoint(worldToCamera(rotZ(rx, ry), cam), width, height);
+  const pTap = projectPoint(worldToCamera(rotZ(rx * 0.52, -ry * 0.48), cam), width, height);
 
   const fade = t < 0.08 ? t / 0.08 : (t > 0.88 ? Math.max(0, (1 - t) / 0.12) : 1);
   if (fade <= 0.02) return;
@@ -2989,16 +2992,37 @@ export function renderCreasePattern2D(ctx, size, creases, isDark = false, paperA
   ctx.restore();
 
   if (hasCuts) {
-    // Scissor cuts: solid dark lines
+    // Surviving outer paper perimeter + scissor-cut edges (avoids unclipped tails & missing uncut borders)
     ctx.save();
     ctx.setLineDash([]);
     ctx.lineCap = 'round';
     ctx.strokeStyle = isDark ? 'rgba(255,255,255,0.75)' : 'rgba(41,37,36,0.85)';
     ctx.lineWidth = 1.4;
+    const seenEdges = new Set();
+    const q = (n) => Math.round(n * 1000);
     ctx.beginPath();
-    for (const c of cuts) {
-      ctx.moveTo(toX(c.u1), toY(c.v1));
-      ctx.lineTo(toX(c.u2), toY(c.v2));
+    let drewEdge = false;
+    for (const f of faces) {
+      if (!f.uvs || f.uvs.length < 3) continue;
+      const uvs = f.uvs;
+      for (let i = 0; i < uvs.length; i++) {
+        const a = uvs[i], b = uvs[(i + 1) % uvs.length];
+        if (!isBoundaryUVEdge(a, b) && !isOnCutUV(a, b, cuts)) continue;
+        const ka = `${q(a.u)},${q(a.v)}`, kb = `${q(b.u)},${q(b.v)}`;
+        if (ka === kb) continue;
+        const key = ka < kb ? `${ka}|${kb}` : `${kb}|${ka}`;
+        if (seenEdges.has(key)) continue;
+        seenEdges.add(key);
+        ctx.moveTo(toX(a.u), toY(a.v));
+        ctx.lineTo(toX(b.u), toY(b.v));
+        drewEdge = true;
+      }
+    }
+    if (!drewEdge) {
+      for (const c of cuts) {
+        ctx.moveTo(toX(c.u1), toY(c.v1));
+        ctx.lineTo(toX(c.u2), toY(c.v2));
+      }
     }
     ctx.stroke();
     ctx.restore();

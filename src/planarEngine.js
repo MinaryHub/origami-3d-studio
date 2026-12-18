@@ -1140,6 +1140,7 @@ function compilePlanarStepRaw(baseState, step) {
 
   // 3. MULTI-FOLD (Simultaneous independent folds, e.g. symmetric wings or corners)
   if (type === 'multiFold') {
+    const isPrecrease = !!step.isPrecrease;
     const subFolds = step.folds || [];
     // Apply splits sequentially on a working list, tagging each face with its fold group index (-1 = stationary)
     let workFaces = baseState.faces.map((f, i) => ({
@@ -1165,7 +1166,7 @@ function compilePlanarStepRaw(baseState, step) {
         : norm(cross(v3(0, 0, 1), axis)); // (-dy, dx, 0)
       const side = sf.side >= 0 ? 1 : -1;
       const fType = sf.foldType || 'valley';
-      const angleDeg = Math.abs(sf.angleDeg ?? 180);
+      const angleDeg = Math.abs(sf.angleDeg ?? (isPrecrease ? 155 : 180));
       const targetAngle = sf.rawAngleDeg !== undefined
         ? (sf.rawAngleDeg * Math.PI) / 180
         : ((fType === 'mountain' ? -1 : 1) * side) * (angleDeg * Math.PI) / 180;
@@ -1253,7 +1254,16 @@ function compilePlanarStepRaw(baseState, step) {
     const mfAbsTarget = Math.max(0, ...foldInfos.map(info => Math.abs(info.targetAngle)));
 
     const evaluate = (t, opts) => {
-      const e = progressOf(t, opts);
+      let e;
+      if (opts && Number.isFinite(opts.progress)) {
+        e = Math.max(0, Math.min(1, opts.progress));
+      } else if (isPrecrease) {
+        if (t < 0.48) e = easeInOutCubic(t / 0.48);
+        else if (t < 0.58) e = 1.0;
+        else e = 1.0 - easeInOutCubic((t - 0.58) / 0.42);
+      } else {
+        e = easeInOutCubic(t);
+      }
       const bend = resolveBend(opts, e, mfAbsTarget, { maxS: mfMaxS }, workFaces.length, mfMoving.length, paperHalf);
       const faces = [];
       for (const f of workFaces) {
@@ -1264,7 +1274,7 @@ function compilePlanarStepRaw(baseState, step) {
         const info = foldInfos[f.foldIdx];
         const ang = info.targetAngle * e;
         let layer = f.layer;
-        const restacked = e > 0.51 && info.angleDeg >= 165;
+        const restacked = !isPrecrease && e > 0.51 && info.angleDeg >= 165;
         if (restacked) {
           layer = info.fType === 'valley'
             ? maxAll + 1 + (maxAll - f.layer)
@@ -1298,26 +1308,44 @@ function compilePlanarStepRaw(baseState, step) {
       };
     };
 
-    const finalEval = evaluate(1.0, { progress: 1, bend: false });
-    const endState = {
-      faces: finalEval.faces.map(f => ({
-        pts: f.pts.map(p => ({
-          x: p.x,
-          y: p.y,
-          z: Math.abs(p.z) < 1e-4 ? 0 : p.z,
+    let endState;
+    if (isPrecrease) {
+      endState = {
+        faces: workFaces.map(f => ({
+          pts: f.pts.map(p => ({ ...p })),
+          uvs: f.uvs.map(u => ({ ...u })),
+          layer: f.layer,
+          ...(f.up ? { up: f.up } : {}),
         })),
-        uvs: f.uvs.map(u => ({ ...u })),
-        layer: f.layer,
-        ...(f.up ? { up: f.up } : {}),
-      })),
-      creases: [...baseState.creases, ...addedCreases],
-      width: baseState.width,
-      height: baseState.height,
-      rotationDeg: baseState.rotationDeg,
-    };
-    compactLayers(endState.faces);
-    if (!mfBlocked && foldTears(evaluate)) mfBlocked = 'cross';
-    if (!mfBlocked && !isFlatPaper(baseState.faces) && foldCollides(evaluate)) mfBlocked = 'collide';
+        creases: [...baseState.creases, ...addedCreases],
+        width: baseState.width,
+        height: baseState.height,
+        rotationDeg: baseState.rotationDeg,
+      };
+    } else {
+      const finalEval = evaluate(1.0, { progress: 1, bend: false });
+      endState = {
+        faces: finalEval.faces.map(f => ({
+          pts: f.pts.map(p => ({
+            x: p.x,
+            y: p.y,
+            z: Math.abs(p.z) < 1e-4 ? 0 : p.z,
+          })),
+          uvs: f.uvs.map(u => ({ ...u })),
+          layer: f.layer,
+          ...(f.up ? { up: f.up } : {}),
+        })),
+        creases: [...baseState.creases, ...addedCreases],
+        width: baseState.width,
+        height: baseState.height,
+        rotationDeg: baseState.rotationDeg,
+      };
+      compactLayers(endState.faces);
+    }
+    if (!isPrecrease) {
+      if (!mfBlocked && foldTears(evaluate)) mfBlocked = 'cross';
+      if (!mfBlocked && !isFlatPaper(baseState.faces) && foldCollides(evaluate)) mfBlocked = 'collide';
+    }
     return { evaluate, endState, physicsNote: mfNote, blocked: mfBlocked };
   }
 
@@ -2632,9 +2660,6 @@ export function compilePlanarTimeline(initialConfig, steps) {
         } else {
           compiled = compileUnfoldEntry(cur, target);
         }
-      } else if (activeFoldStack.length > 0) {
-        const target = activeFoldStack.pop();
-        compiled = compileUnfoldEntry(cur, target);
       } else {
         const endState = clonePaperState(cur);
         const frozen = cur;
@@ -2653,7 +2678,7 @@ export function compilePlanarTimeline(initialConfig, steps) {
         for (const entry of activeFoldStack) {
           entry.postRigids.push(op);
         }
-      } else if (step.type !== 'precrease' && step.type !== 'cut') {
+      } else if (step.type !== 'precrease' && !step.isPrecrease && step.type !== 'cut') {
         activeFoldStack.push({
           foldId: sIdx,
           step,
