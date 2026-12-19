@@ -467,6 +467,8 @@ html, body {
   padding: 10px 11px;
   font-size: 12px;
   line-height: 1.5;
+  word-break: keep-all;
+  overflow-wrap: break-word;
 }
 
 .info-head {
@@ -772,6 +774,8 @@ html, body {
   padding: 9px 13px;
   max-width: 390px;
   box-shadow: 0 4px 16px rgba(0, 0, 0, 0.06);
+  word-break: keep-all;
+  overflow-wrap: break-word;
 }
 
 .work-card-head {
@@ -818,6 +822,8 @@ html, body {
   font-size: 11.5px;
   line-height: 1.45;
   color: var(--muted-foreground, #57534e);
+  word-break: keep-all;
+  overflow-wrap: break-word;
 }
 
 /* Camera Presets Pill */
@@ -3533,6 +3539,28 @@ details.panel-fold > summary .fold-summary { margin-left: 0; }
   .export-btn-row {
     flex-direction: column;
   }
+}
+
+/* Inline SVG icon alignment for loop, rename, and step note buttons */
+.loop-btn svg,
+.inline-edit-btn svg,
+.hud-note-btn svg {
+  display: block;
+  flex-shrink: 0;
+}
+
+/* Prevent orphan Korean syllable wrapping across description cards & notices */
+:root[lang="ko"] .info-card,
+:root[lang="ko"] .info-summary,
+:root[lang="ko"] .info-meta,
+:root[lang="ko"] .work-card,
+:root[lang="ko"] #hud-step-desc,
+:root[lang="ko"] .hud-step-note-text,
+:root[lang="ko"] .modal-sub,
+:root[lang="ko"] .works-empty,
+:root[lang="ko"] .free-guide-banner {
+  word-break: keep-all;
+  overflow-wrap: break-word;
 }
 
 

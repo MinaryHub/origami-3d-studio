@@ -4725,7 +4725,11 @@ export function initOrigamiStudio() {
           $('hud-step-note-text').style.display = noteText ? 'inline' : 'none';
         }
         if ($('btn-edit-step-note')) {
-          $('btn-edit-step-note').textContent = noteText ? '✎' : t('stepNoteAdd');
+          if (noteText) {
+            $('btn-edit-step-note').innerHTML = '<svg class="edit-ico" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z"/></svg>';
+          } else {
+            $('btn-edit-step-note').textContent = t('stepNoteAdd');
+          }
           $('btn-edit-step-note').style.display = 'inline-flex';
         }
         if ($('hud-step-note-input')) $('hud-step-note-input').style.display = 'none';

@@ -481,7 +481,7 @@ export const UI_STRINGS = {
   ko: {
     docTitle: '종이공방 3D · 3D 종이접기 스튜디오 & GIF 내보내기',
     brandTitle: '종이공방 3D',
-    brandSub: 'Origami 3D Studio · GIF Export',
+    brandSub: '3D 종이접기 스튜디오 · GIF 내보내기',
     tabLibrary: '라이브러리',
     tabFree: '직접 접기',
     toggleGuides: '접기선',
