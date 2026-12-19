@@ -69,6 +69,7 @@ export function clonePaperState(state) {
       uvs: f.uvs.map(u => ({ u: u.u, v: u.v })),
       layer: f.layer,
       ...(f.up ? { up: { ...f.up } } : {}),
+      ...(f.creepShift ? { creepShift: { ...f.creepShift } } : {}),
     })),
     creases: state.creases.map(c => ({ ...c })),
     cuts: (state.cuts || []).map(c => ({ ...c })),
@@ -79,14 +80,174 @@ export function clonePaperState(state) {
   };
 }
 
-function compactLayers(faces) {
-  const unique = Array.from(new Set(faces.map(f => f.layer))).sort((a, b) => a - b);
-  const map = new Map();
-  const mid = (unique.length - 1) * 0.5;
-  unique.forEach((val, idx) => map.set(val, idx - mid));
-  for (const f of faces) {
-    f.layer = map.get(f.layer);
+function rotCreep(f, axis, ang) {
+  if (!f || !f.creepShift) return undefined;
+  return rotateAroundAxis(f.creepShift, v3(0, 0, 0), axis, ang);
+}
+
+function addCreep(base, dx, dy, dz) {
+  const bx = base?.x || 0, by = base?.y || 0, bz = base?.z || 0;
+  let nx = bx + dx, ny = by + dy, nz = bz + dz;
+  const mag = Math.hypot(nx, ny, nz);
+  if (mag > 0.022) {
+    const s = 0.022 / mag;
+    nx *= s; ny *= s; nz *= s;
   }
+  return mag > 1e-5 ? { x: nx, y: ny, z: nz } : undefined;
+}
+
+function poly2DOverlapStrict(ptsA, ptsB, axX, axY, orig) {
+  const proj = (pts) => pts.map(p => {
+    const d = sub(p, orig);
+    return { x: dot(d, axX), y: dot(d, axY) };
+  });
+  const a2 = proj(ptsA);
+  const b2 = proj(ptsB);
+  const eps = 1e-3;
+  for (let pass = 0; pass < 2; pass++) {
+    const poly = pass === 0 ? a2 : b2;
+    const n = poly.length;
+    for (let i = 0; i < n; i++) {
+      const p1 = poly[i], p2 = poly[(i + 1) % n];
+      const nx = -(p2.y - p1.y), ny = p2.x - p1.x;
+      const len = Math.hypot(nx, ny);
+      if (len < 1e-7) continue;
+      const ux = nx / len, uy = ny / len;
+      let aMin = Infinity, aMax = -Infinity, bMin = Infinity, bMax = -Infinity;
+      for (const p of a2) { const v = p.x * ux + p.y * uy; if (v < aMin) aMin = v; if (v > aMax) aMax = v; }
+      for (const p of b2) { const v = p.x * ux + p.y * uy; if (v < bMin) bMin = v; if (v > bMax) bMax = v; }
+      if (aMax <= bMin + eps || bMax <= aMin + eps) return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Local Stack Graph layer compression:
+ * Groups faces sharing the exact same (plane-cluster, layer) and connected by UV/3D edges
+ * (or sharing a flat crease with identical layer) into super-nodes, then adds directed edges
+ * only between actually overlapping super-nodes. Independent non-overlapping flaps collapse
+ * cleanly so global stack height reflects true physical overlap rather than fold count.
+ */
+export function compactLayers(faces) {
+  if (!Array.isArray(faces) || faces.length === 0) return faces;
+  if (faces.length <= 2) {
+    const unique = Array.from(new Set(faces.map(f => f.layer))).sort((a, b) => a - b);
+    const map = new Map();
+    const mid = (unique.length - 1) * 0.5;
+    unique.forEach((val, idx) => map.set(val, idx - mid));
+    for (const f of faces) f.layer = map.get(f.layer);
+    return faces;
+  }
+
+  // Partition faces into parallel plane clusters (keeps tilted partial-angle stacks independent!)
+  const clusters = [];
+  const faceMeta = faces.map((f, idx) => {
+    let n = polyNormal(f.pts);
+    if (n.z < -1e-9 || (Math.abs(n.z) <= 1e-9 && (n.y < 0 || (n.y === 0 && n.x < 0)))) n = scale(n, -1);
+    const c = polyCentroid(f.pts);
+    let clIdx = -1;
+    for (let k = 0; k < clusters.length; k++) {
+      const cl = clusters[k];
+      if (dot(cl.n, n) > 0.996 && Math.abs(dot(cl.n, sub(c, cl.c))) < 0.015) { clIdx = k; break; }
+    }
+    if (clIdx === -1) {
+      const ref = Math.abs(n.x) < 0.9 ? v3(1, 0, 0) : v3(0, 1, 0);
+      const axX = norm(cross(n, ref));
+      const axY = norm(cross(n, axX));
+      clusters.push({ n, c, axX, axY, members: [] });
+      clIdx = clusters.length - 1;
+    }
+    clusters[clIdx].members.push(idx);
+    return { clIdx, c, layer: f.layer };
+  });
+
+  // For each plane cluster, compress layers locally via overlap DAG longest-path ranking
+  const qPt = (p) => `${Math.round(p.x * 200)},${Math.round(p.y * 200)},${Math.round((p.z || 0) * 200)}`;
+  for (const cl of clusters) {
+    const idxs = cl.members;
+    if (idxs.length === 0) continue;
+    const origLayers = Array.from(new Set(idxs.map(i => faces[i].layer))).sort((a, b) => a - b);
+    if (origLayers.length <= 1) {
+      for (const i of idxs) faces[i].layer = 0;
+      continue;
+    }
+    // Union-Find faces sharing the same layer AND touching at an edge/vertex (connected sheet island)
+    const m = idxs.length;
+    const parent = new Int32Array(m);
+    for (let a = 0; a < m; a++) parent[a] = a;
+    const find = (x) => { while (parent[x] !== x) { parent[x] = parent[parent[x]]; x = parent[x]; } return x; };
+    const union = (a, b) => { const ra = find(a), rb = find(b); if (ra !== rb) parent[rb] = ra; };
+
+    const vertBuckets = new Map();
+    for (let a = 0; a < m; a++) {
+      const f = faces[idxs[a]];
+      const lk = Math.round(f.layer * 1000);
+      for (const p of f.pts) {
+        const key = `${lk}|${qPt(p)}`;
+        const prev = vertBuckets.get(key);
+        if (prev !== undefined) union(a, prev);
+        else vertBuckets.set(key, a);
+      }
+    }
+
+    const groups = new Map();
+    for (let a = 0; a < m; a++) {
+      const r = find(a);
+      let g = groups.get(r);
+      if (!g) { g = { layer: faces[idxs[a]].layer, members: [] }; groups.set(r, g); }
+      g.members.push(idxs[a]);
+    }
+    const nodes = Array.from(groups.values()).sort((a, b) => a.layer - b.layer);
+    const ng = nodes.length;
+
+    // Precompute projected AABBs per face for fast overlap checks
+    const faceBox = new Map();
+    for (const fi of idxs) {
+      let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+      for (const p of faces[fi].pts) {
+        const d = sub(p, cl.c);
+        const px = dot(d, cl.axX), py = dot(d, cl.axY);
+        if (px < minX) minX = px; if (px > maxX) maxX = px;
+        if (py < minY) minY = py; if (py > maxY) maxY = py;
+      }
+      faceBox.set(fi, { minX, maxX, minY, maxY });
+    }
+
+    // Build DAG edges strictly for overlapping super-nodes
+    const rank = new Int32Array(ng);
+    for (let i = 0; i < ng; i++) {
+      for (let j = i + 1; j < ng; j++) {
+        if (nodes[j].layer <= nodes[i].layer + 1e-6) continue;
+        let overlaps = false;
+        for (const fa of nodes[i].members) {
+          const ba = faceBox.get(fa);
+          for (const fb of nodes[j].members) {
+            const bb = faceBox.get(fb);
+            if (ba.maxX <= bb.minX + 1e-3 || bb.maxX <= ba.minX + 1e-3 ||
+                ba.maxY <= bb.minY + 1e-3 || bb.maxY <= ba.minY + 1e-3) continue;
+            if (poly2DOverlapStrict(faces[fa].pts, faces[fb].pts, cl.axX, cl.axY, cl.c)) {
+              overlaps = true;
+              break;
+            }
+          }
+          if (overlaps) break;
+        }
+        if (overlaps && rank[j] < rank[i] + 1) {
+          rank[j] = rank[i] + 1;
+        }
+      }
+    }
+
+    let maxRank = 0;
+    for (let i = 0; i < ng; i++) if (rank[i] > maxRank) maxRank = rank[i];
+    const mid = maxRank * 0.5;
+    for (let i = 0; i < ng; i++) {
+      const targetLayer = rank[i] - mid;
+      for (const fi of nodes[i].members) faces[fi].layer = targetLayer;
+    }
+  }
+  return faces;
 }
 
 function pointDistToPolyXY(px, py, pts) {
@@ -1108,6 +1269,7 @@ function compilePlanarStepRaw(baseState, step) {
       const ang = Math.PI * e;
       const faces = baseState.faces.map(f => {
         const ru = rotUp(f, axis, ang);
+        const rc = rotCreep(f, axis, ang);
         return {
           pts: f.pts.map(p => rotateAroundAxis(p, origin, axis, ang)),
           uvs: f.uvs,
@@ -1115,6 +1277,7 @@ function compilePlanarStepRaw(baseState, step) {
           // physical stacking offset (layer * up) stays continuous.
           layer: e > 0.5 ? -f.layer : f.layer,
           up: e > 0.5 ? negUp(ru) : ru,
+          ...(rc ? { creepShift: rc } : {}),
         };
       });
       return {
@@ -1124,16 +1287,20 @@ function compilePlanarStepRaw(baseState, step) {
       };
     };
     const endState = clonePaperState(baseState);
-    endState.faces = endState.faces.map(f => ({
-      pts: f.pts.map(p => {
-        const rp = rotateAroundAxis(p, origin, axis, Math.PI);
-        if (Math.abs(rp.z) < 1e-4) rp.z = 0;
-        return rp;
-      }),
-      uvs: f.uvs,
-      layer: -f.layer,
-      up: negUp(rotUp(f, axis, Math.PI)),
-    }));
+    endState.faces = endState.faces.map(f => {
+      const rc = rotCreep(f, axis, Math.PI);
+      return {
+        pts: f.pts.map(p => {
+          const rp = rotateAroundAxis(p, origin, axis, Math.PI);
+          if (Math.abs(rp.z) < 1e-4) rp.z = 0;
+          return rp;
+        }),
+        uvs: f.uvs,
+        layer: -f.layer,
+        up: negUp(rotUp(f, axis, Math.PI)),
+        ...(rc ? { creepShift: rc } : {}),
+      };
+    });
     compactLayers(endState.faces);
     return { evaluate, endState };
   }
@@ -1145,21 +1312,29 @@ function compilePlanarStepRaw(baseState, step) {
     const totalRad = ((step.angleDeg ?? 90) * Math.PI) / 180;
     const evaluate = (t) => {
       const ang = totalRad * easeInOutCubic(t);
-      const faces = baseState.faces.map(f => ({
-        pts: f.pts.map(p => rotateAroundAxis(p, origin, axis, ang)),
-        uvs: f.uvs,
-        layer: f.layer,
-        up: rotUp(f, axis, ang),
-      }));
+      const faces = baseState.faces.map(f => {
+        const rc = rotCreep(f, axis, ang);
+        return {
+          pts: f.pts.map(p => rotateAroundAxis(p, origin, axis, ang)),
+          uvs: f.uvs,
+          layer: f.layer,
+          up: rotUp(f, axis, ang),
+          ...(rc ? { creepShift: rc } : {}),
+        };
+      });
       return { faces, creases: baseState.creases, guides: [] };
     };
     const endState = clonePaperState(baseState);
-    endState.faces = endState.faces.map(f => ({
-      pts: f.pts.map(p => rotateAroundAxis(p, origin, axis, totalRad)),
-      uvs: f.uvs,
-      layer: f.layer,
-      up: rotUp(f, axis, totalRad),
-    }));
+    endState.faces = endState.faces.map(f => {
+      const rc = rotCreep(f, axis, totalRad);
+      return {
+        pts: f.pts.map(p => rotateAroundAxis(p, origin, axis, totalRad)),
+        uvs: f.uvs,
+        layer: f.layer,
+        up: rotUp(f, axis, totalRad),
+        ...(rc ? { creepShift: rc } : {}),
+      };
+    });
     return { evaluate, endState };
   }
 
@@ -1173,6 +1348,7 @@ function compilePlanarStepRaw(baseState, step) {
       uvs: f.uvs.map(u => ({ ...u })),
       layer: f.layer,
       up: upOf(f),
+      ...(f.creepShift ? { creepShift: { ...f.creepShift } } : {}),
       foldIdx: -1,
       origIdx: i,
     }));
@@ -1253,11 +1429,11 @@ function compilePlanarStepRaw(baseState, step) {
         const movingPoly = side > 0 ? pos : neg;
         const stayPoly = side > 0 ? neg : pos;
         if (stayPoly) {
-          nextWork.push({ ...stayPoly, layer: f.layer, up: f.up, foldIdx: -1, origIdx: f.origIdx });
+          nextWork.push({ ...stayPoly, layer: f.layer, up: f.up, foldIdx: -1, origIdx: f.origIdx, ...(f.creepShift ? { creepShift: f.creepShift } : {}) });
         }
         if (movingPoly) {
           const hinge = hingeInfo ? hingeInfo.hingeFor(f) : computeFaceHinge(pos, neg, movingPoly, p1, planeNormal, axis);
-          nextWork.push({ ...movingPoly, layer: f.layer, up: f.up, foldIdx: fi, origIdx: f.origIdx, hingeOrigin: hinge.origin, hingeAxis: hinge.axis });
+          nextWork.push({ ...movingPoly, layer: f.layer, up: f.up, foldIdx: fi, origIdx: f.origIdx, hingeOrigin: hinge.origin, hingeAxis: hinge.axis, ...(f.creepShift ? { creepShift: f.creepShift } : {}) });
         }
       }
       workFaces = nextWork;
@@ -1293,7 +1469,7 @@ function compilePlanarStepRaw(baseState, step) {
       const faces = [];
       for (const f of workFaces) {
         if (f.foldIdx === -1) {
-          faces.push({ pts: f.pts, uvs: f.uvs, layer: f.layer, up: f.up });
+          faces.push({ pts: f.pts, uvs: f.uvs, layer: f.layer, up: f.up, ...(f.creepShift ? { creepShift: f.creepShift } : {}) });
           continue;
         }
         const info = foldInfos[f.foldIdx];
@@ -1307,14 +1483,27 @@ function compilePlanarStepRaw(baseState, step) {
         }
         const hOrigin = f.hingeOrigin || info.origin;
         const hAxis = f.hingeAxis || info.axis;
+        const innerRank = info.fType === 'valley' ? Math.max(0, maxAll - f.layer) : Math.max(0, f.layer - minAll);
+        let creepShift = rotCreep(f, hAxis, ang);
+        if (restacked && innerRank > 0) {
+          const pullMag = Math.min(0.012, innerRank * 0.0022);
+          // After 180° fold, moving radial direction points toward the hinge opposite its final outward normal
+          const rd = info.radialDir || scale(info.axis, 0);
+          creepShift = addCreep(creepShift, rd.x * pullMag, rd.y * pullMag, (rd.z || 0) * pullMag);
+        }
         // Flaps pressed flat (180°) re-stack on top/bottom of the same stack, keeping its direction;
         // partial folds carry their stacking direction along with the rotation
         const up = restacked ? upOf(f) : rotUp(f, hAxis, ang);
         const frame = bend ? mfBendFrames.get(f) : null;
         if (frame) {
-          const r = Math.min(bend.r, (frame.maxS * 0.42) / Math.max(0.05, Math.abs(ang)));
+          const rLayered = bend.r + innerRank * 0.0045;
+          const r = Math.min(rLayered, (frame.maxS * 0.42) / Math.max(0.05, Math.abs(ang)));
           if (r * Math.abs(ang) >= 0.006) {
-            for (const bf of bendFaceAroundHinge(f, frame, ang, r, bend.segs, layer, up)) { bf.moving = true; faces.push(bf); }
+            for (const bf of bendFaceAroundHinge(f, frame, ang, r, bend.segs, layer, up)) {
+              bf.moving = true;
+              if (creepShift) bf.creepShift = creepShift;
+              faces.push(bf);
+            }
             continue;
           }
         }
@@ -1324,6 +1513,7 @@ function compilePlanarStepRaw(baseState, step) {
           layer,
           up,
           moving: true,
+          ...(creepShift ? { creepShift } : {}),
         });
       }
       return {
@@ -1341,6 +1531,7 @@ function compilePlanarStepRaw(baseState, step) {
           uvs: f.uvs.map(u => ({ ...u })),
           layer: f.layer,
           ...(f.up ? { up: f.up } : {}),
+          ...(f.creepShift ? { creepShift: { ...f.creepShift } } : {}),
         })),
         creases: [...baseState.creases, ...addedCreases],
         width: baseState.width,
@@ -1359,6 +1550,7 @@ function compilePlanarStepRaw(baseState, step) {
           uvs: f.uvs.map(u => ({ ...u })),
           layer: f.layer,
           ...(f.up ? { up: f.up } : {}),
+          ...(f.creepShift ? { creepShift: { ...f.creepShift } } : {}),
         })),
         creases: [...baseState.creases, ...addedCreases],
         width: baseState.width,
@@ -1891,7 +2083,7 @@ function compilePlanarStepRaw(baseState, step) {
   for (let i = 0; i < baseState.faces.length; i++) {
     const f = baseState.faces[i];
     if (!eligible.has(i)) {
-      stayFaces.push({ pts: f.pts, uvs: f.uvs, layer: f.layer, up: f.up });
+      stayFaces.push({ pts: f.pts, uvs: f.uvs, layer: f.layer, up: f.up, ...(f.creepShift ? { creepShift: f.creepShift } : {}) });
       continue;
     }
     if (hingeInfo && !hingeInfo.isFamily(f)) {
@@ -1899,9 +2091,9 @@ function compilePlanarStepRaw(baseState, step) {
       const c = polyCentroid(f.pts);
       if (dot(sub(c, p1), planeNormal) * side > 0) {
         const h = hingeInfo.hingeFor(f);
-        moveFaces.push({ pts: f.pts, uvs: f.uvs, layer: f.layer, up: f.up, hingeOrigin: h.origin, hingeAxis: h.axis });
+        moveFaces.push({ pts: f.pts, uvs: f.uvs, layer: f.layer, up: f.up, ...(f.creepShift ? { creepShift: f.creepShift } : {}), hingeOrigin: h.origin, hingeAxis: h.axis });
       } else {
-        stayFaces.push({ pts: f.pts, uvs: f.uvs, layer: f.layer, up: f.up });
+        stayFaces.push({ pts: f.pts, uvs: f.uvs, layer: f.layer, up: f.up, ...(f.creepShift ? { creepShift: f.creepShift } : {}) });
       }
       continue;
     }
@@ -1911,10 +2103,10 @@ function compilePlanarStepRaw(baseState, step) {
 
     const movingPoly = side > 0 ? pos : neg;
     const stayPoly = side > 0 ? neg : pos;
-    if (stayPoly) stayFaces.push({ ...stayPoly, layer: f.layer, up: f.up });
+    if (stayPoly) stayFaces.push({ ...stayPoly, layer: f.layer, up: f.up, ...(f.creepShift ? { creepShift: f.creepShift } : {}) });
     if (movingPoly) {
       const hinge = hingeInfo ? hingeInfo.hingeFor(f) : computeFaceHinge(pos, neg, movingPoly, p1, planeNormal, axis);
-      moveFaces.push({ ...movingPoly, layer: f.layer, up: f.up, hingeOrigin: hinge.origin, hingeAxis: hinge.axis });
+      moveFaces.push({ ...movingPoly, layer: f.layer, up: f.up, ...(f.creepShift ? { creepShift: f.creepShift } : {}), hingeOrigin: hinge.origin, hingeAxis: hinge.axis });
     }
   }
 
@@ -1941,6 +2133,7 @@ function compilePlanarStepRaw(baseState, step) {
     ? prepareBendFrames(moveFaces, hingeInfo.origin, hingeInfo.axis, hingeInfo.rdir, hingeInfo.planeN)
     : prepareBendFrames(moveFaces, p1, axis, scale(planeNormal, side));
   const absTargetAngle = Math.abs(targetAngle);
+  const foldRadDir = hingeInfo ? hingeInfo.rdir : scale(planeNormal, side);
 
   const evaluate = (t, opts) => {
     let foldProgress;
@@ -1961,6 +2154,7 @@ function compilePlanarStepRaw(baseState, step) {
       uvs: f.uvs,
       layer: f.layer,
       up: f.up,
+      ...(f.creepShift ? { creepShift: f.creepShift } : {}),
     }));
 
     const isInwardSingle = (layerScope === 'top' && foldType === 'mountain')
@@ -1991,15 +2185,26 @@ function compilePlanarStepRaw(baseState, step) {
       }
       const hOrigin = f.hingeOrigin || p1;
       const hAxis = f.hingeAxis || axis;
+      const innerRank = foldType === 'valley' ? Math.max(0, maxAll - f.layer) : Math.max(0, f.layer - minAll);
+      let creepShift = rotCreep(f, hAxis, ang);
+      if (restacked && innerRank > 0 && moveFaces.length >= 2) {
+        const pullMag = Math.min(0.012, innerRank * 0.0022);
+        creepShift = addCreep(creepShift, foldRadDir.x * pullMag, foldRadDir.y * pullMag, (foldRadDir.z || 0) * pullMag);
+      }
       // Flaps pressed flat (180°) re-stack on top/bottom of the same stack, keeping its
       // direction; partial folds (e.g. 90°) carry their stacking direction with the rotation.
       const up = restacked ? upOf(f) : rotUp(f, hAxis, ang);
       const frame = bend ? bendPrep.frames[mi] : null;
       if (frame) {
-        const r = Math.min(bend.r, (frame.maxS * 0.42) / Math.max(0.05, Math.abs(ang)));
+        const rLayered = bend.r + innerRank * 0.0045;
+        const r = Math.min(rLayered, (frame.maxS * 0.42) / Math.max(0.05, Math.abs(ang)));
         if (r * Math.abs(ang) >= 0.006) {
           const bentFaces = bendFaceAroundHinge(f, frame, ang, r, bend.segs, layer, up);
-          for (const bf of bentFaces) { bf.moving = true; outFaces.push(bf); }
+          for (const bf of bentFaces) {
+            bf.moving = true;
+            if (creepShift) bf.creepShift = creepShift;
+            outFaces.push(bf);
+          }
           continue;
         }
       }
@@ -2009,6 +2214,7 @@ function compilePlanarStepRaw(baseState, step) {
         layer,
         up,
         moving: true,
+        ...(creepShift ? { creepShift } : {}),
       });
     }
 
@@ -2028,6 +2234,7 @@ function compilePlanarStepRaw(baseState, step) {
         uvs: f.uvs.map(u => ({ ...u })),
         layer: f.layer,
         ...(f.up ? { up: f.up } : {}),
+        ...(f.creepShift ? { creepShift: { ...f.creepShift } } : {}),
       })),
       creases: [...baseState.creases, ...addedCreases],
       width: baseState.width,
@@ -2046,6 +2253,7 @@ function compilePlanarStepRaw(baseState, step) {
         uvs: f.uvs.map(u => ({ ...u })),
         layer: f.layer,
         ...(f.up ? { up: f.up } : {}),
+        ...(f.creepShift ? { creepShift: { ...f.creepShift } } : {}),
       })),
       creases: [...baseState.creases, ...addedCreases],
       width: baseState.width,

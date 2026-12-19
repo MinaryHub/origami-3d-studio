@@ -641,7 +641,7 @@ export function isOnCutUV(u1, u2, cuts) {
  * realistically paper-thin without drifting apart into floating slices.
  */
 export function computeLayerThick(faces) {
-  if (!faces || faces.length <= 1) return 0.0014;
+  if (!faces || faces.length <= 1) return 0.0022;
   let minL = Infinity, maxL = -Infinity;
   for (let i = 0; i < faces.length; i++) {
     const l = faces[i].layer || 0;
@@ -649,7 +649,8 @@ export function computeLayerThick(faces) {
     if (l > maxL) maxL = l;
   }
   const span = Math.max(1, maxL - minL);
-  return Math.min(0.0015, 0.011 / span);
+  const totalThick = Math.min(0.068, 0.0042 * Math.pow(span, 0.78));
+  return Math.max(0.0018, Math.min(0.0048, totalThick / span));
 }
 
 /**
@@ -759,6 +760,8 @@ function sortFacesBackToFront(items, view = null) {
   // Plane clusters: faces lying in (almost) the same plane — e.g. every layer of a flat-folded
   // model — are ordered purely by layer, exactly what the pairwise rule below would decide for
   // each overlapping pair. Chaining them by layer replaces O(n²) overlap tests with O(n).
+  const stackTol = Math.max(0.022, view?.stackTol || 0.022);
+  const clusterTol = Math.max(0.012, stackTol * 0.72);
   const clusterOf = new Int32Array(n).fill(-1);
   const clusters = [];
   for (let i = 0; i < n; i++) {
@@ -770,7 +773,7 @@ function sortFacesBackToFront(items, view = null) {
     let found = -1;
     for (let k = 0; k < clusters.length; k++) {
       const cl = clusters[k];
-      if (dot(cl.n, nrm) > 0.996 && Math.abs(dot(cl.n, sub(c, cl.c))) < 0.012) { found = k; break; }
+      if (dot(cl.n, nrm) > 0.996 && Math.abs(dot(cl.n, sub(c, cl.c))) < clusterTol) { found = k; break; }
     }
     if (found === -1) { clusters.push({ n: nrm, c, members: [] }); found = clusters.length - 1; }
     clusterOf[i] = found;
@@ -809,7 +812,7 @@ function sortFacesBackToFront(items, view = null) {
     // Parallel stacked paper sheets -> order strictly by layerKey (immune to large-vs-small avgZ distortion!)
     if (!A.isSpine && !B.isSpine && Math.abs(dot(A.camNormal, B.camNormal)) > 0.992) {
       const planeDist = Math.abs(dot(sub(A.camCenter, B.camCenter), B.camNormal));
-      if (planeDist < 0.022 && Math.abs(A.layerKey - B.layerKey) > 1e-4) {
+      if (planeDist < stackTol && Math.abs(A.layerKey - B.layerKey) > 1e-4) {
         if (A.layerKey < B.layerKey) { adj[i].push(j); indeg[j]++; }
         else { adj[j].push(i); indeg[i]++; }
         return;
@@ -1108,6 +1111,31 @@ export function renderOrigami3D(ctx, width, height, frameData, options = {}) {
   // 3. Transform & shade all paper faces
   const renderItems = [];
   const layerThick = computeLayerThick(faces);
+  let minFaceLayer = Infinity, maxFaceLayer = -Infinity;
+  let sumCx = 0, sumCy = 0, sumCz = 0, cntC = 0;
+  for (let i = 0; i < faces.length; i++) {
+    const fl = faces[i].layer || 0;
+    if (fl < minFaceLayer) minFaceLayer = fl;
+    if (fl > maxFaceLayer) maxFaceLayer = fl;
+    const pts = faces[i].pts;
+    if (pts && pts.length) {
+      for (let k = 0; k < pts.length; k++) {
+        sumCx += pts[k].x; sumCy += pts[k].y; sumCz += (pts[k].z || 0); cntC++;
+      }
+    }
+  }
+  const stackSpan = (faces.length > 1 && Number.isFinite(minFaceLayer)) ? Math.max(0, maxFaceLayer - minFaceLayer) : 0;
+  const paperCenter = cntC > 0 ? v3(sumCx / cntC, sumCy / cntC, sumCz / cntC) : v3(0, 0, 0);
+  let maxPaperR = 0.25;
+  for (let i = 0; i < faces.length; i++) {
+    const pts = faces[i].pts;
+    if (!pts) continue;
+    for (let k = 0; k < pts.length; k++) {
+      const r = Math.hypot(pts[k].x - paperCenter.x, pts[k].y - paperCenter.y, (pts[k].z || 0) - paperCenter.z);
+      if (r > maxPaperR) maxPaperR = r;
+    }
+  }
+  const enableLoft = stackSpan >= 2 && faces.length <= 420;
   const viewSideZ = (cam.eye.z - cam.target.z) >= 0 ? 1 : -1;
   // Which side of the z = 0 table plane the eye is on (for lifted-flap shadow partitioning)
   const eyeSideZ = cam.eye.z >= 0 ? 1 : -1;
@@ -1122,12 +1150,23 @@ export function renderOrigami3D(ctx, width, height, frameData, options = {}) {
     const viewDir = norm(sub(cam.eye, center));
     const frontFacing = dot(normal, viewDir) >= 0;
 
-    // Realistic paper-thin layer offset along Z so stacked layers stay cohesive & crisp
-    // Physical paper thickness: separate stacked layers along the face's own stacking
-    // direction (+z for paper on the table, rotated with flaps folded to partial angles)
+    // Physical paper thickness with monotonic elastic spring-back loft for thick stacks
+    // plus subtle visual creep shift so wrapped outer layers show realistic stepped edges.
     const up = f.up || Z_AXIS;
-    const offset = (f.layer || 0) * layerThick;
-    const worldPts = f.pts.map(p => v3(p.x + up.x * offset, p.y + up.y * offset, (p.z || 0) + up.z * offset));
+    const baseOffset = (f.layer || 0) * layerThick;
+    const cs = f.creepShift;
+    const cxOff = cs ? cs.x : 0;
+    const cyOff = cs ? cs.y : 0;
+    const czOff = cs ? cs.z : 0;
+    const worldPts = f.pts.map(p => {
+      let loft = 1.0;
+      if (enableLoft) {
+        const dFrac = Math.min(1, Math.hypot(p.x - paperCenter.x, p.y - paperCenter.y, (p.z || 0) - paperCenter.z) / maxPaperR);
+        loft = 1.0 + 0.16 * dFrac;
+      }
+      const off = baseOffset * loft;
+      return v3(p.x + up.x * off + cxOff, p.y + up.y * off + cyOff, (p.z || 0) + up.z * off + czOff);
+    });
     const camPts = worldPts.map(p => worldToCamera(p, cam));
     const scrPts = camPts.map(p => projectPoint(p, width, height));
 
@@ -1154,8 +1193,6 @@ export function renderOrigami3D(ctx, width, height, frameData, options = {}) {
 
     // Stacking key = how far this layer is actually lifted TOWARD THE CAMERA by its
     // thickness offset (layer * up, projected on the face normal facing the camera).
-    // It always agrees with the drawn geometry: for paper on the table it is simply
-    // layer * (±1 by viewing side); for tilted stacks it follows that stack's plane.
     const nCam = frontFacing ? normal : scale(normal, -1);
     const layerKey = (f.layer || 0) * dot(up, nCam);
     const shaded = shadePaperColor(
@@ -1199,7 +1236,7 @@ export function renderOrigami3D(ctx, width, height, frameData, options = {}) {
   }
 
   // 3b. Classify every polygon edge ('border' | 'fold' | 'crease') using exact UV adjacency
-  //     and emit 3D fold-spine bridge quads ONLY for visibly oblique folded edges (never hairlines).
+  //     and emit smooth curved semicircular 3D U-spines for ALL folded edges (including thick multi-layer wraps!).
   if (!showWireframe && renderItems.length >= 1) {
     const edgeBuckets = new Map();
     const qKey = (u, v) => `${Math.round(u * 120)},${Math.round(v * 120)}`;
@@ -1214,7 +1251,6 @@ export function renderOrigami3D(ctx, width, height, frameData, options = {}) {
         const j = (e + 1) % n;
         const u1 = f.uvs[e], u2 = f.uvs[j];
         if (f.smoothEdges && f.smoothEdges[e]) {
-          // Internal seam of a smoothly bent paper strip: no line, no spine
           item.edgeKinds[e] = 'smooth';
           continue;
         }
@@ -1265,13 +1301,9 @@ export function renderOrigami3D(ctx, width, height, frameData, options = {}) {
           // Distinct layer or bent hinge -> true folded ridge
           itemA.edgeKinds[ea.ei] = 'fold';
           itemB.edgeKinds[eb.ei] = 'fold';
-          // Real paper wraps around a fold with a tiny rounded ridge: flag both sides
-          // (except while a flap is still softly bending, where the bend itself shows it)
           if (!itemA.origFace.bent && !itemB.origFace.bent) {
             (itemA.ridgeEdges || (itemA.ridgeEdges = []))[ea.ei] = true;
             (itemB.ridgeEdges || (itemB.ridgeEdges = []))[eb.ei] = true;
-            // Folded flat (180°): the two layers are ONE sheet wrapped round the fold. Remember
-            // the matching edge so it renders as one rounded bend, not two cut edges.
             if (normDot < -0.9) {
               const rev = uvMatch(ea.u1, eb.u2);
               (itemA.rimPartner || (itemA.rimPartner = []))[ea.ei] = { item: itemB, s1: sb1, s2: sb2 };
@@ -1280,80 +1312,116 @@ export function renderOrigami3D(ctx, width, height, frameData, options = {}) {
           }
 
           const a1 = ea.w1, a2 = ea.w2;
-          const dz = Math.max(Math.abs(a1.z - b1.z), Math.abs(a2.z - b2.z));
+          const gapDist = Math.max(dist(a1, b1), dist(a2, b2));
           const xyErr = Math.max(Math.hypot(a1.x - b1.x, a1.y - b1.y), Math.hypot(a2.x - b2.x, a2.y - b2.y));
-          if (dz < 0.0003 || dz > 0.08 || xyErr > 0.03 || layerDiff > 2.5) continue;
+          if (gapDist < 0.0004 || gapDist > 0.14 || xyErr > 0.06 || layerDiff > 64) continue;
 
-          // Only emit fold-spine bridge when visibly oblique on screen (prevents face-on hairlines!)
+          // Only emit 3D curved spine when visibly thick/oblique on screen
           const ex = ea.s2.x - ea.s1.x, ey = ea.s2.y - ea.s1.y;
           const eLen = Math.hypot(ex, ey);
           const perpW = eLen > 1 ? Math.max(
             Math.abs((sb1.x - ea.s1.x) * (-ey) + (sb1.y - ea.s1.y) * ex) / eLen,
             Math.abs((sb2.x - ea.s1.x) * (-ey) + (sb2.y - ea.s1.y) * ex) / eLen
           ) : 0;
-          if (perpW < 0.75) continue;
+          if (perpW < 0.7 && layerDiff < 2.5) continue;
 
-          const qWorld = [a1, a2, b2, b1];
-          const qCam = qWorld.map(p => worldToCamera(p, cam));
-          const qScr = qCam.map(p => projectPoint(p, width, height));
-          let minX = 1e9, maxX = -1e9, minY = 1e9, maxY = -1e9;
-          let minZ = 1e9, maxZ = -1e9, sumZ = 0;
-          for (let k = 0; k < 4; k++) {
-            const s = qScr[k];
-            if (s.x < minX) minX = s.x; if (s.x > maxX) maxX = s.x;
-            if (s.y < minY) minY = s.y; if (s.y > maxY) maxY = s.y;
-            const cz = qCam[k].z;
-            if (cz < minZ) minZ = cz; if (cz > maxZ) maxZ = cz;
-            sumZ += cz;
-          }
-          const qCenter = polyCentroid(qWorld);
-          const qView = norm(sub(cam.eye, qCenter));
-          const qNorm = polyNormal(qWorld);
-          const qCamCenter = polyCentroid(qCam);
-          let qCamN = polyNormal(qCam);
-          if (dot(qCamN, scale(qCamCenter, -1)) < 0) qCamN = scale(qCamN, -1);
+          // Compute outward curved bulge vector perpendicular to both the hinge edge and stack gap
+          const edgeVec = norm(sub(a2, a1));
+          const centA = polyCentroid(itemA.worldPts);
+          const centB = polyCentroid(itemB.worldPts);
+          const mid1 = scale(add(a1, b1), 0.5);
+          const mid2 = scale(add(a2, b2), 0.5);
+          const avgMid = scale(add(mid1, mid2), 0.5);
+          const awayVec = sub(avgMid, scale(add(centA, centB), 0.5));
+          const rawOut = sub(awayVec, scale(edgeVec, dot(awayVec, edgeVec)));
+          const gapDir = norm(sub(b1, a1));
+          const orthoOut = sub(rawOut, scale(gapDir, dot(rawOut, gapDir)));
+          const outLen = Math.hypot(orthoOut.x, orthoOut.y, orthoOut.z);
+          const outDir = outLen > 1e-4 ? scale(orthoOut, 1 / outLen) : norm(cross(edgeVec, gapDir));
+          const bulgeR = Math.min(0.028, gapDist * 0.42);
+          const numStrips = (layerDiff >= 2.5 || perpW >= 3.0) ? 4 : 2;
 
-          // Real origami spine wraps the outer camera-facing paper surface cleanly
           const outerItem = itemA.layerKey >= itemB.layerKey ? itemA : itemB;
           const baseRgb = outerItem.frontFacing ? frontRgb : backRgb;
           const avgLayerKey = (itemA.layerKey + itemB.layerKey) * 0.5;
-          const shaded = shadePaperColor(baseRgb, qNorm, qView, avgLayerKey, !outerItem.frontFacing, isDark, studioLights);
           const spineMinLayerKey = Math.min(itemA.layerKey, itemB.layerKey);
           const spineMaxLayerKey = Math.max(itemA.layerKey, itemB.layerKey);
-          let sqMin = Infinity, sqMax = -Infinity;
-          for (const qp of [a1, a2, b1, b2]) {
-            const z = (qp.z || 0) * eyeSideZ;
-            if (z < sqMin) sqMin = z;
-            if (z > sqMax) sqMax = z;
+
+          // Mark edges as having a true 3D curved spine so flat rim stroke doesn't double-paint
+          (itemA.hasCurvedSpine || (itemA.hasCurvedSpine = []))[ea.ei] = true;
+          (itemB.hasCurvedSpine || (itemB.hasCurvedSpine = []))[eb.ei] = true;
+
+          const arcPts1 = [];
+          const arcPts2 = [];
+          const arcNorms = [];
+          for (let s = 0; s <= numStrips; s++) {
+            const frac = s / numStrips;
+            const theta = frac * Math.PI;
+            const bulge = Math.sin(theta) * bulgeR;
+            const p1s = add(add(a1, scale(sub(b1, a1), 0.5 - 0.5 * Math.cos(theta))), scale(outDir, bulge));
+            const p2s = add(add(a2, scale(sub(b2, a2), 0.5 - 0.5 * Math.cos(theta))), scale(outDir, bulge));
+            arcPts1.push(p1s);
+            arcPts2.push(p2s);
+            arcNorms.push(norm(add(scale(gapDir, -Math.cos(theta)), scale(outDir, Math.sin(theta)))));
           }
 
-          spineItems.push({
-            worldPts: qWorld,
-            worldNormal: qNorm,
-            scrPts: qScr,
-            camPts: qCam,
-            camCenter: qCamCenter,
-            camNormal: qCamN,
-            minX, maxX, minY, maxY,
-            minZ, maxZ,
-            avgZ: sumZ * 0.25,
-            layerKey: spineMinLayerKey + 0.01,
-            spineMinLayerKey,
-            spineMaxLayerKey,
-            shaded,
-            frontFacing: outerItem.frontFacing,
-            isSpine: true,
-            origFace: outerItem.origFace,
-            sideZMin: sqMin,
-            sideZMax: sqMax,
-          });
+          for (let s = 0; s < numStrips; s++) {
+            const qWorld = [arcPts1[s], arcPts2[s], arcPts2[s + 1], arcPts1[s + 1]];
+            const qCam = qWorld.map(p => worldToCamera(p, cam));
+            const qScr = qCam.map(p => projectPoint(p, width, height));
+            let minX = 1e9, maxX = -1e9, minY = 1e9, maxY = -1e9;
+            let minZ = 1e9, maxZ = -1e9, sumZ = 0;
+            for (let k = 0; k < 4; k++) {
+              const sc = qScr[k];
+              if (sc.x < minX) minX = sc.x; if (sc.x > maxX) maxX = sc.x;
+              if (sc.y < minY) minY = sc.y; if (sc.y > maxY) maxY = sc.y;
+              const cz = qCam[k].z;
+              if (cz < minZ) minZ = cz; if (cz > maxZ) maxZ = cz;
+              sumZ += cz;
+            }
+            const qCenter = polyCentroid(qWorld);
+            const qView = norm(sub(cam.eye, qCenter));
+            const qNorm = norm(add(arcNorms[s], arcNorms[s + 1]));
+            const qCamCenter = polyCentroid(qCam);
+            let qCamN = polyNormal(qCam);
+            if (dot(qCamN, scale(qCamCenter, -1)) < 0) qCamN = scale(qCamN, -1);
+
+            const shaded = shadePaperColor(baseRgb, qNorm, qView, avgLayerKey, !outerItem.frontFacing, isDark, studioLights);
+            let sqMin = Infinity, sqMax = -Infinity;
+            for (const qp of qWorld) {
+              const z = (qp.z || 0) * eyeSideZ;
+              if (z < sqMin) sqMin = z;
+              if (z > sqMax) sqMax = z;
+            }
+            spineItems.push({
+              worldPts: qWorld,
+              worldNormal: qNorm,
+              scrPts: qScr,
+              camPts: qCam,
+              camCenter: qCamCenter,
+              camNormal: qCamN,
+              minX, maxX, minY, maxY,
+              minZ, maxZ,
+              avgZ: sumZ * 0.25,
+              layerKey: spineMinLayerKey + 0.01 + (s / numStrips) * 0.02,
+              spineMinLayerKey,
+              spineMaxLayerKey,
+              shaded,
+              frontFacing: outerItem.frontFacing,
+              isSpine: true,
+              origFace: outerItem.origFace,
+              sideZMin: sqMin,
+              sideZMax: sqMax,
+            });
+          }
         }
       }
     }
     for (let i = 0; i < spineItems.length; i++) renderItems.push(spineItems[i]);
   }
 
-  const sorted = sortFacesBackToFront(renderItems, { width, height });
+  const stackTol = Math.max(0.022, stackSpan * layerThick + 0.016);
+  const sorted = sortFacesBackToFront(renderItems, { width, height, stackTol });
   const paperItems = sorted.filter(it => !it.isSpine);
   let minPaperLayerKey = Infinity;
   for (let i = 0; i < paperItems.length; i++) {
@@ -1440,7 +1508,7 @@ export function renderOrigami3D(ctx, width, height, frameData, options = {}) {
     const ridgeW = Math.max(3, Math.min(13, pxPerUnit * 0.038)) * facing;
     const rimW = Math.max(1.1, Math.min(3, pxPerUnit * 0.008)) * facing;
     const hlRidge = isDark ? 0.14 : (it.frontFacing ? 0.30 : 0.42);
-    const shRidge = isDark ? 0.28 : 0.13;
+    const shRidge = (isDark ? 0.28 : 0.14) + Math.min(0.14, stackSpan * 0.015);
     const hlRim = isDark ? 0.10 : (it.frontFacing ? 0.22 : 0.30);
 
     ctx.save();
@@ -1458,15 +1526,15 @@ export function renderOrigami3D(ctx, width, height, frameData, options = {}) {
       let nx = -ey / el, ny = ex / el;
       const mx = (a.x + b.x) * 0.5, my = (a.y + b.y) * 0.5;
       if ((cx - mx) * nx + (cy - my) * ny < 0) { nx = -nx; ny = -ny; }
-      const w = isRidge ? ridgeW : rimW;
+      const w = isRidge ? (ridgeW * (stackSpan >= 2 ? 1.25 : 1.0)) : rimW;
       const g = ctx.createLinearGradient(mx, my, mx + nx * w, my + ny * w);
       if (isRidge) {
-        // Rounded ridge: catch-light, then the curve rolling away from the light, then flat
+        // Rounded ridge: catch-light, then the curve rolling away from the light + deeper multi-layer pocket AO
         const facingLight = Math.max(0, nx * lightDirX + ny * lightDirY);
         const hl = hlRidge * (0.55 + 0.45 * (1 - facingLight));
         g.addColorStop(0, `rgba(255,252,244,${hl})`);
         g.addColorStop(0.16, `rgba(255,252,244,${hl * 0.25})`);
-        g.addColorStop(0.42, isDark ? `rgba(0,0,0,${shRidge})` : `rgba(50,30,12,${shRidge})`);
+        g.addColorStop(0.42, isDark ? `rgba(0,0,0,${shRidge})` : `rgba(48,28,12,${shRidge})`);
         g.addColorStop(1, 'rgba(50,30,12,0)');
       } else {
         // Cut-edge thickness rim, brighter on the edges facing the light
@@ -1501,7 +1569,7 @@ export function renderOrigami3D(ctx, width, height, frameData, options = {}) {
     let nx = -ey / el, ny = ex / el;
     if ((cx - (a.x + b.x) * 0.5) * nx + (cy - (a.y + b.y) * 0.5) * ny > 0) { nx = -nx; ny = -ny; } // outward
     const gap = Math.max(Math.hypot(pa.x - a.x, pa.y - a.y), Math.hypot(pb.x - b.x, pb.y - b.y));
-    if (gap > 14) return; // layers far apart on screen: not a tight flat fold
+    if (gap > 26) return; // layers far apart on screen: not a tight flat fold
     const pxPerUnit = it.avgScale || 200;
     const w = Math.max(2.2, Math.min(6.5, gap + 1.4 + pxPerUnit * 0.004));
     // centre line of the bend, bulging slightly past the fold line
@@ -1713,13 +1781,14 @@ export function renderOrigami3D(ctx, width, height, frameData, options = {}) {
         // Stacked flaps never lie perfectly flat on real paper: a soft contact shadow
         // plus a tighter occlusion line under the free edges sells the layer thickness.
         const dprS = Math.abs(typeof ctx.getTransform === 'function' ? ctx.getTransform().a : 1) || 1;
+        const stackLift = Math.min(2.2, Math.max(0, (first.layerKey - minPaperLayerKey) * 0.14));
         ctx.shadowColor = isDark
           ? (isTilted ? 'rgba(0, 0, 0, 0.45)' : 'rgba(0, 0, 0, 0.40)')
           : (isTilted ? 'rgba(42, 28, 16, 0.22)' : 'rgba(42, 28, 16, 0.22)');
-        ctx.shadowBlur = heavyModel ? 0 : (isTilted ? (4.4 + tilt * 6.4) : 5.0) * dprS;
+        ctx.shadowBlur = heavyModel ? 0 : (isTilted ? (4.4 + tilt * 6.4) : (4.8 + stackLift * 1.4)) * dprS;
         if (heavyModel) ctx.shadowColor = isDark ? 'rgba(0, 0, 0, 0.30)' : 'rgba(42, 28, 16, 0.13)';
-        ctx.shadowOffsetX = (isTilted ? (1.3 + tilt * 2.6) : 1.2) * dprS;
-        ctx.shadowOffsetY = (isTilted ? (1.9 + tilt * 3.6) : 1.8) * dprS;
+        ctx.shadowOffsetX = (isTilted ? (1.3 + tilt * 2.6) : (1.1 + stackLift * 0.65)) * dprS;
+        ctx.shadowOffsetY = (isTilted ? (1.9 + tilt * 3.6) : (1.7 + stackLift * 0.85)) * dprS;
         ctx.fillStyle = first.shaded.fill;
         ctx.fill();
         if (!isTilted && !heavyModel) {
@@ -1875,9 +1944,19 @@ export function renderOrigami3D(ctx, width, height, frameData, options = {}) {
             }
           }
         }
-        ctx.strokeStyle = first.shaded.borderStroke;
-        ctx.lineWidth = 0.82;
-        ctx.stroke();
+        // Stacked paper edge rim: warm white paper-core glint + fine dark separator on oblique thick sheets
+        if (stackSpan >= 2 && !heavyModel && Math.abs(first.camNormal?.z ?? 1) < 0.96) {
+          ctx.strokeStyle = isDark ? 'rgba(245,240,232,0.42)' : 'rgba(255,250,242,0.68)';
+          ctx.lineWidth = 1.65;
+          ctx.stroke();
+          ctx.strokeStyle = isDark ? 'rgba(0,0,0,0.42)' : 'rgba(58,40,24,0.34)';
+          ctx.lineWidth = 0.72;
+          ctx.stroke();
+        } else {
+          ctx.strokeStyle = first.shaded.borderStroke;
+          ctx.lineWidth = 0.82;
+          ctx.stroke();
+        }
       }
 
       if (hasFold) {
@@ -1888,7 +1967,7 @@ export function renderOrigami3D(ctx, width, height, frameData, options = {}) {
           const kinds = it.edgeKinds;
           for (let e = 0; e < pts.length; e++) {
             if (kinds[e] === 'fold') {
-              if (it.rimPartner && it.rimPartner[e]) continue; // drawn as a rounded bend below
+              if ((it.rimPartner && it.rimPartner[e]) || (it.hasCurvedSpine && it.hasCurvedSpine[e])) continue;
               const a = pts[e], b = pts[(e + 1) % pts.length];
               ctx.moveTo(a.x, a.y);
               ctx.lineTo(b.x, b.y);
@@ -1911,6 +1990,7 @@ export function renderOrigami3D(ctx, width, height, frameData, options = {}) {
         const it = drawSeq[r];
         if (it.rimPartner) {
           for (let e = 0; e < it.rimPartner.length; e++) {
+            if (it.hasCurvedSpine && it.hasCurvedSpine[e]) continue;
             const pr = it.rimPartner[e];
             if (pr && pr.item._drawn) drawFoldRim(it, e, pr);
           }
@@ -2358,8 +2438,10 @@ function drawFreeStudioOverlay(ctx, width, height, cam, overlay, isDark, layerTh
     cutStart = null, cutCurrent = null, cutPreviewFaces = null, cutPointer = null, cutLabel = '', cutReach = 1.5,
     lineBadge = '', lineReach = null, activeLineEdge = null, lineSideHints = null,
     activeBisector = null, pleatLine1 = null, angleScrub = null, unfoldHold = null,
-    cmPerUnit = 7.5,
+    cmPerUnit = 7.5, hoverCorner = null, ghostFoldFaces = null,
+    backColor = '#f7f1e3',
   } = overlay;
+  cam.actionPillRects = [];
   ctx.save();
 
   const isMountain = foldType === 'mountain';
@@ -3137,49 +3219,148 @@ function drawFreeStudioOverlay(ctx, width, height, cam, overlay, isDark, layerTh
     return;
   }
 
-  // On-paper side tap prompts once the fold line (p1 -> p2) is ready
+  // Translucent 3D Ghost Fold target preview when a crease line is ready
+  if (p1 && p2 && Array.isArray(ghostFoldFaces) && ghostFoldFaces.length > 0 && !angleScrub) {
+    ctx.save();
+    for (const gf of ghostFoldFaces) {
+      if (!gf.pts || gf.pts.length < 3) continue;
+      const sc = [];
+      let ok = true;
+      for (const wp of gf.pts) {
+        const cp = worldToCamera(wp, cam);
+        if (cp.z <= 0.1) { ok = false; break; }
+        sc.push(projectPoint(cp, width, height));
+      }
+      if (!ok) continue;
+      ctx.beginPath();
+      ctx.moveTo(sc[0].x, sc[0].y);
+      for (let k = 1; k < sc.length; k++) ctx.lineTo(sc[k].x, sc[k].y);
+      ctx.closePath();
+      ctx.fillStyle = isMountain ? 'rgba(220, 38, 38, 0.16)' : 'rgba(37, 99, 235, 0.16)';
+      ctx.fill();
+      ctx.setLineDash([5, 4]);
+      ctx.strokeStyle = isMountain ? 'rgba(220, 38, 38, 0.72)' : 'rgba(37, 99, 235, 0.72)';
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+    }
+    ctx.setLineDash([]);
+    ctx.restore();
+  }
+
+  // Tactile Corner Curl Preview when hovering a grabbable corner in Smart Fold mode
+  if (hoverCorner && hoverCorner.pt && hoverCorner.inwardDir && !p1 && !dragStart) {
+    const cWorld = hoverCorner.pt;
+    const cIn = hoverCorner.inwardDir;
+    const pTip = projectPoint(worldToCamera(cWorld, cam), width, height);
+    const pCurl = projectPoint(worldToCamera(v3(cWorld.x + cIn.x * 0.17, cWorld.y + cIn.y * 0.17, (cWorld.z || 0) + 0.055), cam), width, height);
+    const perp = norm(v3(-cIn.y, cIn.x, 0));
+    const pE1 = projectPoint(worldToCamera(v3(cWorld.x + cIn.x * 0.12 + perp.x * 0.12, cWorld.y + cIn.y * 0.12 + perp.y * 0.12, cWorld.z || 0), cam), width, height);
+    const pE2 = projectPoint(worldToCamera(v3(cWorld.x + cIn.x * 0.12 - perp.x * 0.12, cWorld.y + cIn.y * 0.12 - perp.y * 0.12, cWorld.z || 0), cam), width, height);
+    ctx.save();
+    // Soft shadow under the curled corner
+    ctx.beginPath();
+    ctx.moveTo(pE1.x, pE1.y);
+    ctx.lineTo(pTip.x, pTip.y);
+    ctx.lineTo(pE2.x, pE2.y);
+    ctx.closePath();
+    ctx.fillStyle = isDark ? 'rgba(0,0,0,0.40)' : 'rgba(40,26,14,0.22)';
+    ctx.fill();
+    // Curled underside flap peeking inward
+    ctx.beginPath();
+    ctx.moveTo(pE1.x, pE1.y);
+    ctx.lineTo(pCurl.x, pCurl.y);
+    ctx.lineTo(pE2.x, pE2.y);
+    ctx.closePath();
+    ctx.fillStyle = backColor || '#f7f1e3';
+    ctx.fill();
+    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = accent;
+    ctx.stroke();
+    // Grab halo on tip
+    ctx.beginPath();
+    ctx.arc(pTip.x, pTip.y, 11, 0, Math.PI * 2);
+    ctx.strokeStyle = accent;
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(pTip.x, pTip.y, 3.8, 0, Math.PI * 2);
+    ctx.fillStyle = accent;
+    ctx.fill();
+    ctx.restore();
+  }
+
+  // On-paper 1-tap action pills once the fold line (p1 -> p2) is ready
   if (p1 && p2 && lineSideHints && lineSideHints.length > 0) {
     ctx.save();
     ctx.font = '600 11.5px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+    const gapPx = 5;
     const items = lineSideHints.map(h => {
       const pr = projectPoint(worldToCamera(h.worldPt, cam), width, height);
-      const tw = ctx.measureText(h.label).width;
-      return { ...h, x: pr.x, y: pr.y, bw: tw + 24, bh: 25 };
+      const btns = Array.isArray(h.buttons) && h.buttons.length > 0
+        ? h.buttons
+        : [{ id: 'default', label: h.label, forceAll: true, primary: true }];
+      const measured = btns.map(b => {
+        const tw = ctx.measureText(b.label).width;
+        return { ...b, bw: Math.max(48, tw + (b.primary ? 24 : 18)), bh: 26 };
+      });
+      const totalW = measured.reduce((acc, b) => acc + b.bw, 0) + gapPx * (measured.length - 1);
+      return { ...h, x: pr.x, y: pr.y, bw: totalW, bh: 26, btns: measured };
     });
-    // Prevent pill overlap when two narrow regions sit close together on screen
+    // Prevent pill cluster overlap when two narrow regions sit close together on screen
     if (items.length === 2) {
       const a = items[0], b = items[1];
-      const overlapX = (a.bw + b.bw) * 0.5 + 8 - Math.abs(b.x - a.x);
-      const overlapY = (a.bh + b.bh) * 0.5 + 6 - Math.abs(b.y - a.y);
+      const overlapX = (a.bw + b.bw) * 0.5 + 10 - Math.abs(b.x - a.x);
+      const overlapY = (a.bh + b.bh) * 0.5 + 8 - Math.abs(b.y - a.y);
       if (overlapX > 0 && overlapY > 0) {
         const dy = b.y >= a.y ? 1 : -1;
-        a.y -= dy * (overlapY * 0.5 + 2);
-        b.y += dy * (overlapY * 0.5 + 2);
+        a.y -= dy * (overlapY * 0.5 + 3);
+        b.y += dy * (overlapY * 0.5 + 3);
       }
     }
     for (const it of items) {
-      const active = hoverSide === 0 || it.side === hoverSide;
-      ctx.globalAlpha = active ? 0.94 : 0.42;
-      const bx = Math.min(width - it.bw - 8, Math.max(8, it.x - it.bw * 0.5));
+      const sideActive = hoverSide === 0 || it.side === hoverSide;
+      ctx.globalAlpha = sideActive ? 0.98 : 0.45;
+      const startX = Math.min(width - it.bw - 8, Math.max(8, it.x - it.bw * 0.5));
       const by = Math.min(height - it.bh - 8, Math.max(8, it.y - it.bh * 0.5));
-      ctx.fillStyle = (hoverSide === it.side)
-        ? accent
-        : (isDark ? 'rgba(28, 25, 23, 0.90)' : 'rgba(255, 255, 255, 0.94)');
-      roundRect(ctx, bx, by, it.bw, it.bh, 12.5);
-      ctx.fill();
-      ctx.lineWidth = (hoverSide === it.side) ? 1.8 : 1.4;
-      ctx.strokeStyle = (hoverSide === it.side) ? '#ffffff' : accent;
-      ctx.stroke();
+      let curX = startX;
+      for (const b of it.btns) {
+        const isPrimary = !!b.primary;
+        const isHoverSide = hoverSide === it.side;
+        ctx.fillStyle = isPrimary
+          ? (isHoverSide ? accent : (isDark ? 'rgba(30, 27, 25, 0.94)' : 'rgba(255, 255, 255, 0.96)'))
+          : (isDark ? 'rgba(42, 39, 46, 0.92)' : 'rgba(246, 241, 234, 0.96)');
+        roundRect(ctx, curX, by, b.bw, b.bh, 13);
+        ctx.fill();
+        ctx.lineWidth = isPrimary ? 1.8 : 1.25;
+        ctx.strokeStyle = isPrimary ? (isHoverSide ? '#ffffff' : accent) : (isDark ? 'rgba(255,255,255,0.28)' : 'rgba(41,37,36,0.28)');
+        ctx.stroke();
 
-      // Little tap dot indicator on the left of the pill
-      ctx.beginPath();
-      ctx.arc(bx + 10.5, by + it.bh * 0.5, 3.2, 0, Math.PI * 2);
-      ctx.fillStyle = (hoverSide === it.side) ? '#ffffff' : accent;
-      ctx.fill();
+        let textX = curX + b.bw * 0.5;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        if (isPrimary) {
+          ctx.beginPath();
+          ctx.arc(curX + 10.5, by + b.bh * 0.5, 3.0, 0, Math.PI * 2);
+          ctx.fillStyle = isHoverSide ? '#ffffff' : accent;
+          ctx.fill();
+          ctx.textAlign = 'left';
+          textX = curX + 18;
+        }
+        ctx.fillStyle = (isPrimary && isHoverSide) ? '#ffffff' : (isDark ? '#fafaf9' : '#1c1917');
+        ctx.fillText(b.label, textX, by + b.bh * 0.5 + 0.5);
 
-      ctx.fillStyle = (hoverSide === it.side) ? '#ffffff' : (isDark ? '#fafaf9' : '#1c1917');
-      ctx.textBaseline = 'middle';
-      ctx.fillText(it.label, bx + 18, by + it.bh * 0.5 + 0.5);
+        cam.actionPillRects.push({
+          x: curX,
+          y: by,
+          w: b.bw,
+          h: b.bh,
+          side: it.side,
+          forceAllLayers: b.forceAll !== false,
+          id: b.id,
+        });
+        curX += b.bw + gapPx;
+      }
+      ctx.textAlign = 'left';
     }
     ctx.restore();
   }

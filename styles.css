@@ -2158,10 +2158,14 @@ html, body {
 }
 .panel-group .section-label { margin-bottom: 0; }
 
-/* Tool: four icon buttons in one row */
+/* Tool: clean 2-button primary bar (Fold / Cut) */
 .interact-seg.tool-seg {
   grid-template-columns: repeat(4, 1fr);
   gap: 3px;
+}
+.interact-seg.tool-seg.tool-seg-duo {
+  grid-template-columns: repeat(2, 1fr);
+  gap: 6px;
 }
 .tool-seg .interact-btn {
   display: flex;
@@ -2170,6 +2174,46 @@ html, body {
   gap: 3px;
   padding: 7px 2px 6px;
   font-size: 11px;
+}
+.tool-seg-duo .interact-btn {
+  flex-direction: row;
+  justify-content: center;
+  gap: 7px;
+  padding: 9px 10px;
+  font-size: 12.5px;
+  font-weight: 650;
+  border-radius: 9px;
+}
+.input-mode-row .input-mode-seg {
+  flex: 1;
+}
+.input-mode-seg button {
+  font-size: 11px;
+  padding: 5px 4px;
+  white-space: nowrap;
+}
+.ctx-chip.ctx-flip {
+  font-weight: 700;
+  background: rgba(207, 68, 54, 0.1);
+  color: #b43628;
+  border-color: rgba(207, 68, 54, 0.28);
+}
+.ctx-chip.ctx-flip:hover {
+  background: rgba(207, 68, 54, 0.18);
+}
+.ctx-chip.ctx-scope {
+  font-weight: 650;
+}
+:root.dark .ctx-chip.ctx-flip {
+  background: rgba(248, 113, 113, 0.16);
+  color: #fca5a5;
+  border-color: rgba(248, 113, 113, 0.32);
+}
+:root.dark .ctx-chip.ctx-flip:hover {
+  background: rgba(248, 113, 113, 0.25);
+}
+:root.dark .tool-seg-duo .interact-btn.active {
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.32);
 }
 .seg-ico {
   width: 19px;

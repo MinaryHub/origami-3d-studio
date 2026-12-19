@@ -1,13 +1,13 @@
 import fs from 'fs';
 import { ORIGAMI_CATALOG } from '../src/kinematicModels.js';
-import { compilePlanarTimeline, computeSnapPoints, computeAngleBisectorTargets, getScaleTicks, analyzeLineFoldSides, compilePlanarStep, createInitialPaper, estimateBendRadius, bendTipOffset, paperAreaBySide, suggestGrabLayer, analyzeGrabPoint, findUnfoldTargetForUV } from '../src/planarEngine.js';
+import { compilePlanarTimeline, compactLayers, computeSnapPoints, computeAngleBisectorTargets, getScaleTicks, analyzeLineFoldSides, compilePlanarStep, createInitialPaper, estimateBendRadius, bendTipOffset, paperAreaBySide, suggestGrabLayer, analyzeGrabPoint, findUnfoldTargetForUV } from '../src/planarEngine.js';
 import { GifEncoder, buildGifWorkerSource } from '../src/gifEncoder.js';
 import { analyzeCreasePatternKawasaki, buildFoldFileObject, parseFoldFileText, hitTestCrease2D } from '../src/origamiAnalysis.js';
 import { dist, polyNormal, dot, sub, cross, buildCamera, worldToCamera, projectPoint } from '../src/math3d.js';
 import { encodeWorkShareHash, decodeWorkShareHash, parseWorkJsonText } from '../src/studioStorage.js';
 import { buildCreasePatternSvg } from '../src/studioExporters.js';
 import { extractStepPracticeGuides, matchStrokeToPracticeGuides } from '../src/practiceMode.js';
-import { PAPER_PATTERNS } from '../src/renderer3d.js';
+import { PAPER_PATTERNS, computeLayerThick } from '../src/renderer3d.js';
 
 let passed = 0;
 let failed = 0;
@@ -366,11 +366,12 @@ console.log('\n=== 8. Verifying Partial Single-Flap Back-Folding, Pocket Tuck & 
     ...airplaneLockSteps,
     { type: 'valley', p1: [-1, -0.35], p2: [1, -0.35], side: -1, angleDeg: 180, layerScope: 'top', targetLayer: lockTip.maxLayer, seedPoint: [lockTip.x, lockTip.y] },
   ]);
-  const maxLockedLayer = Math.max(...tlLocked.finalState.faces.map(f => f.layer));
-  // All 3 folded-up tab pieces should land at the VERY TOP (above the wings!), and NO nose piece should remain dangling at y < -0.8
-  const foldedUpTabFaces = tlLocked.finalState.faces.filter(f => f.layer >= maxLockedLayer - 2.1 && Math.max(...f.pts.map(p => p.y)) > 0.12);
+  // All 3 folded-up tab pieces should sit strictly above the overlapping center wing stack (independent of tiny non-overlapping outer wing ears)
+  const foldedUpTabFaces = tlLocked.finalState.faces.filter(f => Math.max(...f.pts.map(p => p.y)) > 0.12);
+  const centerUnderFaces = tlLocked.finalState.faces.filter(f => Math.min(...f.pts.map(p => p.x)) < 0.5 && Math.max(...f.pts.map(p => p.x)) > -0.5 && Math.max(...f.pts.map(p => p.y)) <= 0.12);
+  const maxCenterUnderLayer = Math.max(...centerUnderFaces.map(f => f.layer));
   const danglingNoseFaces = tlLocked.finalState.faces.filter(f => f.layer > Math.min(...tlLocked.finalState.faces.map(x => x.layer)) + 0.5 && Math.min(...f.pts.map(p => p.y)) < -0.8);
-  assert(foldedUpTabFaces.length === 3, `Expected all 3 layers of lock-tab folded UP over wings, got ${foldedUpTabFaces.length}`);
+  assert(foldedUpTabFaces.length === 3 && foldedUpTabFaces.every(f => f.layer > maxCenterUnderLayer), `Expected all 3 layers of lock-tab folded UP strictly above overlapping center wings (maxUnder=${maxCenterUnderLayer}, got ${foldedUpTabFaces.map(f => f.layer).join(',')})`);
   assert(danglingNoseFaces.length === 0, `Expected 0 dangling nose layers left pointing down, got ${danglingNoseFaces.length}`);
 
   console.log('  [OK] Partial opposite-direction 1-flap fold, pocket-tuck ordering, Blintz UV-island & 3-layer airplane lock-tab verified');
@@ -1355,6 +1356,97 @@ console.log('\n=== 24. v2.1.0: Kawasaki 180°, FOLD v1.1, Step Notes, Texture St
   assert(true, 'buildGifWorkerSource passes JS syntax check');
 
   console.log('  [OK] Kawasaki 180°, FOLD v1.1, stepIdx, step notes, texture stripping & GIF worker verified');
+}
+
+console.log('\n=== 25. Multi-Layer Stack Compression, Thickness, Creep & Post-Fold Quick Fix ===');
+{
+  // 25a. compactLayers compresses non-overlapping opposite flaps while preserving overlapping order
+  const mkFace = (x0, x1, y0, y1, layer) => ({
+    pts: [{ x: x0, y: y0, z: 0 }, { x: x1, y: y0, z: 0 }, { x: x1, y: y1, z: 0 }, { x: x0, y: y1, z: 0 }],
+    uvs: [{ u: 0, v: 0 }, { u: 1, v: 0 }, { u: 1, v: 1 }, { u: 0, v: 1 }],
+    layer,
+    up: { x: 0, y: 0, z: 1 },
+  });
+  const baseL = mkFace(-1, -0.2, -1, 1, 0);
+  const flapL = mkFace(-1, -0.5, -1, 1, 1);
+  const baseR = mkFace(0.2, 1, -1, 1, 0);
+  const flapR = mkFace(0.5, 1, -1, 1, 5);
+  const compNonOverlap = compactLayers([baseL, flapL, baseR, flapR]);
+  const spanNonOverlap = Math.max(...compNonOverlap.map(f => f.layer)) - Math.min(...compNonOverlap.map(f => f.layer));
+  assert(spanNonOverlap <= 2, `compactLayers collapses non-overlapping opposite flaps (span=${spanNonOverlap})`);
+  assert(compNonOverlap[1].layer > compNonOverlap[0].layer, 'Left overlapping flap stays above its base');
+  assert(compNonOverlap[3].layer > compNonOverlap[2].layer, 'Right overlapping flap stays above its base');
+
+  const stack4 = [mkFace(-0.5, 0.5, -0.5, 0.5, -3), mkFace(-0.5, 0.5, -0.5, 0.5, 0), mkFace(-0.5, 0.5, -0.5, 0.5, 4), mkFace(-0.5, 0.5, -0.5, 0.5, 9)];
+  const comp4 = compactLayers(stack4);
+  for (let i = 1; i < comp4.length; i++) {
+    assert(comp4[i].layer > comp4[i - 1].layer, `4-layer stack preserves strict ordering at index ${i}`);
+  }
+  const stack8 = Array.from({ length: 8 }, (_, k) => mkFace(-0.4, 0.4, -0.4, 0.4, k * 3 - 10));
+  const comp8 = compactLayers(stack8);
+  for (let i = 1; i < comp8.length; i++) {
+    assert(comp8[i].layer > comp8[i - 1].layer, `8-layer stack preserves strict ordering at index ${i}`);
+  }
+
+  // 25b. computeLayerThick produces strictly increasing total visual thickness across 2 -> 4 -> 8 -> 16 layers
+  const totalThickFor = (n) => {
+    const fs = Array.from({ length: n }, (_, k) => mkFace(-0.5, 0.5, -0.5, 0.5, k));
+    const span = Math.max(...fs.map(f => f.layer)) - Math.min(...fs.map(f => f.layer));
+    return span * computeLayerThick(fs);
+  };
+  const t2 = totalThickFor(2);
+  const t4 = totalThickFor(4);
+  const t8 = totalThickFor(8);
+  const t16 = totalThickFor(16);
+  assert(t2 < t4 && t4 < t8 && t8 < t16, `Total stack thickness grows monotonically: ${t2.toFixed(4)} < ${t4.toFixed(4)} < ${t8.toFixed(4)} < ${t16.toFixed(4)}`);
+
+  // 25c. 4-fold (16-layer) & 3-fold (8-layer) timelines compile cleanly with valid vertices, UVs, and creepShift metadata
+  const tlMulti = compilePlanarTimeline({ width: 2, height: 2 }, [
+    { type: 'valley', p1: [-1, 0], p2: [1, 0], side: 1, angleDeg: 180 },
+    { type: 'valley', p1: [0, -1], p2: [0, 1], side: 1, angleDeg: 180 },
+    { type: 'valley', p1: [0, -0.5], p2: [1, -0.5], side: 1, angleDeg: 180 },
+    { type: 'valley', p1: [0.5, -1], p2: [0.5, 0], side: 1, angleDeg: 180 },
+  ]);
+  assert(!tlMulti.compiledSteps.some(s => s.blocked), '4-fold multi-layer timeline compiles without blocking');
+  const finalFaces = tlMulti.finalState.faces;
+  assert(finalFaces.length === 16, `4-fold stack produces 16 overlapping layers (got ${finalFaces.length})`);
+  const hasCreep = finalFaces.some(f => f.creepShift && (Math.hypot(f.creepShift.x, f.creepShift.y, f.creepShift.z || 0) > 1e-5));
+  assert(hasCreep, '4-fold multi-layer stack records visual creepShift metadata on wrapped outer layers');
+  for (const f of finalFaces) {
+    for (const p of f.pts) {
+      assert(Number.isFinite(p.x) && Number.isFinite(p.y) && Number.isFinite(p.z), '4-fold vertex finite');
+    }
+    for (const u of f.uvs) {
+      assert(Number.isFinite(u.u) && Number.isFinite(u.v), '4-fold UV finite');
+    }
+    if (f.creepShift) {
+      const m = Math.hypot(f.creepShift.x, f.creepShift.y, f.creepShift.z || 0);
+      assert(Number.isFinite(m) && m <= 0.025, `creepShift bounded (${m.toFixed(5)})`);
+    }
+  }
+
+  // 25d. Post-fold Quick Fix mutations: flip direction, toggle layerScope (all <-> top), convert to precrease
+  const baseSteps = [
+    { type: 'valley', p1: [-1, 0], p2: [1, 0], side: 1, angleDeg: 180 },
+    { type: 'valley', p1: [0, -1], p2: [0, 1], side: 1, angleDeg: 180, layerScope: 'all' },
+  ];
+  const tlFlipped = compilePlanarTimeline({ width: 2, height: 2 }, [
+    baseSteps[0],
+    { ...baseSteps[1], type: 'mountain', foldDir: 'mountain' },
+  ]);
+  assert(!tlFlipped.compiledSteps[1].blocked, 'Flipping last step valley -> mountain compiles unblocked');
+  const tlTop1 = compilePlanarTimeline({ width: 2, height: 2 }, [
+    baseSteps[0],
+    { ...baseSteps[1], layerScope: 'top' },
+  ]);
+  assert(!tlTop1.compiledSteps[1].blocked, 'Toggling last step layerScope all -> top compiles unblocked');
+  const tlPre = compilePlanarTimeline({ width: 2, height: 2 }, [
+    baseSteps[0],
+    { ...baseSteps[1], type: 'precrease', foldDir: 'valley', creaseType: 'valley', angleDeg: 155 },
+  ]);
+  assert(!tlPre.compiledSteps[1].blocked && tlPre.activeFoldCount === 1, 'Converting last step to precrease reduces activeFoldCount cleanly');
+
+  console.log('  [OK] Local stack compression, thickness scaling, creepShift & Quick Fix mutations verified');
 }
 
 console.log(`\nSUMMARY: ${passed} passed, ${failed} failed`);
