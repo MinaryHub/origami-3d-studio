@@ -74,7 +74,7 @@ export function initOrigamiStudio() {
     freeRedo: [],
     activeWorkId: null,
     freeResetBackup: null, // enables 1-step Undo right after New Sheet or Fork!
-    freeTool: 'valley', // 'valley' | 'mountain' | 'precrease' | 'pleat' | 'insideReverse' | 'outsideReverse' | 'sink' | 'rabbitEar'
+    freeTool: 'valley', // 'valley' | 'mountain' | 'precrease' | 'pleat' | 'insideReverse' | 'outsideReverse' | 'sink' | 'rabbitEar' | 'squash' | 'petal' | 'tuck' | 'swivel'
     freeFoldDir: 'valley', // 'valley' (toward Front +Z) | 'mountain' (toward Back -Z)
     freeInteractMode: 'smart', // 'smart' | 'line' | 'drag' | 'orbit' | 'cut'
     freeAngle: 180,
@@ -644,6 +644,10 @@ export function initOrigamiStudio() {
     outsideReverse: 'tech-outside-reverse',
     sink: 'tech-open-sink',
     rabbitEar: 'tech-rabbit-ear',
+    squash: 'tech-squash',
+    petal: 'tech-petal',
+    tuck: 'tech-tuck',
+    swivel: 'tech-swivel',
   };
 
   const TOOL_ICON_SVGS = {
@@ -654,6 +658,10 @@ export function initOrigamiStudio() {
     outsideReverse: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 18 11 8l4 10"/><path d="M7 8a6 6 0 0 1 11 2.5"/><path d="M19.5 7.5 18 11l-3.2-1.6"/></svg>',
     sink: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 18 9 11h6l5 7"/><path d="M12 4v10m-3-3 3 3 3-3"/></svg>',
     rabbitEar: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4 4 19h16Z"/><path d="M12 4v10m-8 5 8-5m8 5-8-5" stroke-dasharray="2.4 2.2"/></svg>',
+    squash: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 4 11l8 10 8-10Z"/><path d="M12 3v18" stroke-dasharray="2.4 2.2"/><path d="M7.5 11h9"/></svg>',
+    petal: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 5 18h14Z"/><path d="M12 3 8.5 18m3.5-15 3.5 15"/><path d="M12 10V4m-2.5 2.5L12 4l2.5 2.5"/></svg>',
+    tuck: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h10v12H4Z"/><path d="M14 6h2v12h-2" opacity="0.45"/><path d="M20 12H9m3-3-3 3 3 3"/></svg>',
+    swivel: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="18" r="2"/><path d="M6 18 11 5l6 3-11 10"/><path d="M14 7a7 7 0 0 1 5 6.5m2-1.5-2 2-2-2"/></svg>',
   };
 
   const GESTURE_ICON_SVGS = [
@@ -745,17 +753,32 @@ export function initOrigamiStudio() {
     }
     const hw = (state.freePaper?.width || 2) * 0.5;
     const hh = (state.freePaper?.height || 2) * 0.5;
-    state.freeSteps = [{
-      type: 'valley',
-      p1: [-hw, hh],
-      p2: [hw, -hh],
-      side: 1,
-      angleDeg: 180,
-      labelEn: 'Diagonal Half Fold (Sample)',
-      labelKo: '대각선 반 접기 (예시)',
-      techniqueEn: 'Valley Fold',
-      techniqueKo: '계곡 접기',
-    }];
+    if (tool === 'tuck') {
+      // Right side becomes a 2-layer pocket; left side remains a 1-layer tab ready to tuck in.
+      state.freeSteps = [{
+        type: 'valley',
+        p1: [0.35 * hw, -hh],
+        p2: [0.35 * hw, hh],
+        side: -1,
+        angleDeg: 180,
+        labelEn: 'Pocket Fold (Sample)',
+        labelKo: '주머니 접기 (예시)',
+        techniqueEn: 'Valley Fold',
+        techniqueKo: '계곡 접기',
+      }];
+    } else {
+      state.freeSteps = [{
+        type: 'valley',
+        p1: [-hw, hh],
+        p2: [hw, -hh],
+        side: 1,
+        angleDeg: 180,
+        labelEn: 'Diagonal Half Fold (Sample)',
+        labelKo: '대각선 반 접기 (예시)',
+        techniqueEn: 'Valley Fold',
+        techniqueKo: '계곡 접기',
+      }];
+    }
     state.freeRedo = [];
     state.freeInteractMode = 'smart';
     state.freeTool = tool;
@@ -781,7 +804,7 @@ export function initOrigamiStudio() {
     if (!body) return;
     const gestures = UI_STRINGS[state.lang]?.fgGestures || [];
     const guides = UI_STRINGS[state.lang]?.toolGuide || {};
-    const toolOrder = ['fold', 'precrease', 'pleat', 'insideReverse', 'outsideReverse', 'sink', 'rabbitEar'];
+    const toolOrder = ['fold', 'precrease', 'pleat', 'insideReverse', 'outsideReverse', 'sink', 'rabbitEar', 'squash', 'petal', 'tuck', 'swivel'];
     body.innerHTML = `
       <div>
         <div class="fg-sec-title">${t('fgSecGestures')}</div>
@@ -1704,7 +1727,71 @@ export function initOrigamiStudio() {
       rot90: { type: 'rotate', angleDeg: 90 * xSign, label: 'Rotate 90°', labelEn: 'Rotate 90°', labelKo: '90° 회전', techniqueEn: 'Rotate', techniqueKo: '회전' },
       rot45: { type: 'rotate', angleDeg: 45 * xSign, label: 'Rotate 45°', labelEn: 'Rotate 45°', labelKo: '45° 회전', techniqueEn: 'Rotate', techniqueKo: '회전' },
     };
+    const hwEff = isDiamond ? hw * Math.SQRT2 * 0.5 : hw;
+    const hhEff = isDiamond ? hw * Math.SQRT2 : hh;
+    macros.cupboard = {
+      type: 'multiFold',
+      label: `Cupboard Base${dirTagEn}`,
+      labelEn: `Cupboard Base${dirTagEn}`,
+      labelKo: `문 접기${dirTagKo}`,
+      techniqueEn: 'Cupboard Fold',
+      techniqueKo: '문 접기',
+      folds: [
+        { p1: [-hwEff * 0.5, -hhEff], p2: [-hwEff * 0.5, hhEff], side: 1, foldType: dir, angleDeg: ang, layerScope: scope },
+        { p1: [hwEff * 0.5, -hhEff], p2: [hwEff * 0.5, hhEff], side: -1, foldType: dir, angleDeg: ang, layerScope: scope },
+      ],
+    };
     if (isMobileViewport()) closeSheet();
+    if (macroId === 'doubleKite') {
+      let upperKiteStep;
+      if (isDiamond) {
+        const R = hw * Math.SQRT2;
+        const xHit = R * (2 - Math.SQRT2);
+        const yHit = R * (Math.SQRT2 - 1);
+        upperKiteStep = {
+          type: 'multiFold',
+          label: `Diamond Base (Upper)${dirTagEn}`,
+          labelEn: `Diamond Base (Upper)${dirTagEn}`,
+          labelKo: `마름모 기본형 (윗날개)${dirTagKo}`,
+          techniqueEn: 'Diamond Base',
+          techniqueKo: '마름모 기본형',
+          folds: [
+            { p1: [0, R], p2: [xHit, -yHit], side: 1, foldType: dir, angleDeg: ang, layerScope: scope },
+            { p1: [0, R], p2: [-xHit, -yHit], side: -1, foldType: dir, angleDeg: ang, layerScope: scope },
+          ],
+        };
+      } else if (isSquare) {
+        const k = 2 * hw * (Math.SQRT2 - 1);
+        upperKiteStep = {
+          type: 'multiFold',
+          label: `Diamond Base (Upper)${dirTagEn}`,
+          labelEn: `Diamond Base (Upper)${dirTagEn}`,
+          labelKo: `마름모 기본형 (윗날개)${dirTagKo}`,
+          techniqueEn: 'Diamond Base',
+          techniqueKo: '마름모 기본형',
+          folds: [
+            { p1: [xSign * hw, hh], p2: [xSign * hw - xSign * k, -hh], side: xSign, foldType: dir, angleDeg: ang, layerScope: scope },
+            { p1: [xSign * hw, hh], p2: [-xSign * hw, hh - k], side: -xSign, foldType: dir, angleDeg: ang, layerScope: scope },
+          ],
+        };
+      } else {
+        upperKiteStep = {
+          type: 'multiFold',
+          label: `Diamond Base (Upper)${dirTagEn}`,
+          labelEn: `Diamond Base (Upper)${dirTagEn}`,
+          labelKo: `마름모 기본형 (윗날개)${dirTagKo}`,
+          techniqueEn: 'Diamond Base',
+          techniqueKo: '마름모 기본형',
+          folds: [
+            { p1: [-hw, -hh + m], p2: [-hw + m, -hh], side: -1, foldType: dir, angleDeg: ang, layerScope: scope },
+            { p1: [hw - m, -hh], p2: [hw, -hh + m], side: -1, foldType: dir, angleDeg: ang, layerScope: scope },
+          ],
+        };
+      }
+      addFreeStep(kiteStep);
+      addFreeStep(upperKiteStep);
+      return;
+    }
     if (macroId === 'accordion') {
       addFreeStep({ type: 'pleat', foldDir: dir, p1: [-0.45 * hw * xSign, -hh], p2: [-0.45 * hw * xSign, hh], side: -xSign, offset: 0.25 * hw, angleDeg: ang, layerScope: scope, label: `Accordion Pleat 1${dirTagEn}`, labelEn: `Accordion Pleat 1${dirTagEn}`, labelKo: `아코디언 1단 주름${dirTagKo}`, techniqueEn: 'Pleat Fold', techniqueKo: '계단 접기' });
       addFreeStep({ type: 'pleat', foldDir: dir, p1: [0.15 * hw * xSign, -hh], p2: [0.15 * hw * xSign, hh], side: -xSign, offset: 0.25 * hw, angleDeg: ang, layerScope: scope, label: `Accordion Pleat 2${dirTagEn}`, labelEn: `Accordion Pleat 2${dirTagEn}`, labelKo: `아코디언 2단 주름${dirTagKo}`, techniqueEn: 'Pleat Fold', techniqueKo: '계단 접기' });
@@ -1713,6 +1800,52 @@ export function initOrigamiStudio() {
     if (macroId === 'grid') {
       addFreeStep(gridVStep);
       addFreeStep(gridHStep);
+      return;
+    }
+    if (macroId === 'starCrease') {
+      const diagA = isDiamond
+        ? { type: 'precrease', foldDir: dir, creaseType: dir, p1: [-hwEff, -hwEff], p2: [hwEff, hwEff], side: -xSign, label: `Diagonal Pre-crease 1${dirTagEn}`, labelEn: `Diagonal Pre-crease 1${dirTagEn}`, labelKo: `대각선 예비선 1${dirTagKo}`, techniqueEn: 'Pre-crease', techniqueKo: '접었다 펴기' }
+        : { type: 'precrease', foldDir: dir, creaseType: dir, p1: [-hw, -hh], p2: [hw, hh], side: -xSign, label: `Diagonal Pre-crease 1${dirTagEn}`, labelEn: `Diagonal Pre-crease 1${dirTagEn}`, labelKo: `대각선 예비선 1${dirTagKo}`, techniqueEn: 'Pre-crease', techniqueKo: '접었다 펴기' };
+      const diagB = isDiamond
+        ? { type: 'precrease', foldDir: dir, creaseType: dir, p1: [-hwEff, hwEff], p2: [hwEff, -hwEff], side: 1, label: `Diagonal Pre-crease 2${dirTagEn}`, labelEn: `Diagonal Pre-crease 2${dirTagEn}`, labelKo: `대각선 예비선 2${dirTagKo}`, techniqueEn: 'Pre-crease', techniqueKo: '접었다 펴기' }
+        : { type: 'precrease', foldDir: dir, creaseType: dir, p1: [-hw, hh], p2: [hw, -hh], side: 1, label: `Diagonal Pre-crease 2${dirTagEn}`, labelEn: `Diagonal Pre-crease 2${dirTagEn}`, labelKo: `대각선 예비선 2${dirTagKo}`, techniqueEn: 'Pre-crease', techniqueKo: '접었다 펴기' };
+      addFreeStep(gridVStep);
+      addFreeStep(gridHStep);
+      addFreeStep(diagA);
+      addFreeStep(diagB);
+      return;
+    }
+    if (macroId === 'helmet') {
+      if (isDiamond) {
+        const R = hw * Math.SQRT2;
+        addFreeStep({ type: 'valley', p1: [-R, 0], p2: [R, 0], side: -1, angleDeg: 180, layerScope: 'all', label: 'Half Triangle Base', labelEn: 'Half Triangle Base', labelKo: '삼각 반 접기', techniqueEn: 'Valley Fold', techniqueKo: '계곡 접기' });
+        addFreeStep({
+          type: 'multiFold',
+          label: `Helmet Base${dirTagEn}`,
+          labelEn: `Helmet Base${dirTagEn}`,
+          labelKo: `삼각 두건 기본형${dirTagKo}`,
+          techniqueEn: 'Helmet Base',
+          techniqueKo: '삼각 두건 기본형',
+          folds: [
+            { p1: [0, 0], p2: [-R * 0.5, R * 0.5], side: 1, foldType: dir, angleDeg: 180, layerScope: 'all' },
+            { p1: [0, 0], p2: [R * 0.5, R * 0.5], side: -1, foldType: dir, angleDeg: 180, layerScope: 'all' },
+          ],
+        });
+      } else {
+        addFreeStep({ type: 'valley', p1: [-hw, -hh], p2: [hw, hh], side: -1, angleDeg: 180, layerScope: 'all', label: 'Diagonal Triangle Base', labelEn: 'Diagonal Triangle Base', labelKo: '대각선 삼각 접기', techniqueEn: 'Valley Fold', techniqueKo: '계곡 접기' });
+        addFreeStep({
+          type: 'multiFold',
+          label: `Helmet Base${dirTagEn}`,
+          labelEn: `Helmet Base${dirTagEn}`,
+          labelKo: `삼각 두건 기본형${dirTagKo}`,
+          techniqueEn: 'Helmet Base',
+          techniqueKo: '삼각 두건 기본형',
+          folds: [
+            { p1: [0, 0], p2: [-hw, 0], side: 1, foldType: dir, angleDeg: 180, layerScope: 'all' },
+            { p1: [0, 0], p2: [0, hh], side: -1, foldType: dir, angleDeg: 180, layerScope: 'all' },
+          ],
+        });
+      }
       return;
     }
     const step = macros[macroId];
@@ -2550,6 +2683,10 @@ export function initOrigamiStudio() {
       outsideReverse: 'Outside Reverse Fold',
       sink: 'Sink Fold',
       rabbitEar: 'Rabbit-Ear Fold',
+      squash: 'Squash Fold',
+      petal: 'Petal Fold',
+      tuck: 'Tuck Fold',
+      swivel: 'Swivel Fold',
     };
     const toolNamesKo = {
       valley: '앞면(계곡) 접기',
@@ -2560,6 +2697,10 @@ export function initOrigamiStudio() {
       outsideReverse: '바깥쪽 뒤집어 접기',
       sink: '함몰(Sink) 접기',
       rabbitEar: '토끼귀 접기',
+      squash: '눌러 접기',
+      petal: '꽃잎 접기',
+      tuck: '끼워 넣기',
+      swivel: '회전 접기',
     };
     const sufEn = labelKeys.map(k => ` · ${UI_STRINGS.en[k]}`).join('');
     const sufKo = labelKeys.map(k => ` · ${UI_STRINGS.ko[k]}`).join('');
@@ -2949,6 +3090,10 @@ export function initOrigamiStudio() {
       outsideReverse: t('ctxSkillOutRev'),
       sink: t('ctxSkillSink'),
       rabbitEar: t('ctxSkillRabbit'),
+      squash: t('ctxSkillSquash'),
+      petal: t('ctxSkillPetal'),
+      tuck: t('ctxSkillTuck'),
+      swivel: t('ctxSkillSwivel'),
     };
     const activeSkillLbl = skillNameMap[state.freeTool] || '';
     const out = [];
@@ -3008,9 +3153,11 @@ export function initOrigamiStudio() {
     const worldTool = isPlain ? worldDir : state.freeTool;
     const isBack = uiDir === 'mountain';
     const angleDeg = Number.isFinite(angleOverride) ? angleOverride : state.freeAngle;
-    const isWholeStackSkill = uiTool === 'insideReverse' || uiTool === 'outsideReverse' || uiTool === 'sink';
+    const isWholeStackSkill = uiTool === 'insideReverse' || uiTool === 'outsideReverse' || uiTool === 'sink' || uiTool === 'squash' || uiTool === 'swivel';
+    const isSingleFlapSkill = uiTool === 'rabbitEar' || uiTool === 'petal' || uiTool === 'tuck';
+    const needsMultiWarning = uiTool === 'insideReverse' || uiTool === 'outsideReverse' || uiTool === 'sink' || uiTool === 'squash';
 
-    const useSingleSheet = !isWholeStackSkill && !forceAllLayers && (uiTool === 'rabbitEar' || sideInfo.layerCount >= 2);
+    const useSingleSheet = !isWholeStackSkill && !forceAllLayers && (isSingleFlapSkill || sideInfo.layerCount >= 2);
     let worldScope = 'all';
     let targetLayer = null;
     let seedPoint = null;
@@ -3037,6 +3184,10 @@ export function initOrigamiStudio() {
       outsideReverse: 'Outside Reverse Fold',
       sink: 'Sink Fold',
       rabbitEar: 'Rabbit-Ear Fold',
+      squash: 'Squash Fold',
+      petal: 'Petal Fold',
+      tuck: 'Tuck Fold',
+      swivel: 'Swivel Fold',
     };
     const toolNamesKo = {
       valley: '앞면(계곡) 접기',
@@ -3047,11 +3198,15 @@ export function initOrigamiStudio() {
       outsideReverse: '바깥쪽 뒤집어 접기',
       sink: '함몰(Sink) 접기',
       rabbitEar: '토끼귀 접기',
+      squash: '눌러 접기',
+      petal: '꽃잎 접기',
+      tuck: '끼워 넣기',
+      swivel: '회전 접기',
     };
-    const layerTagEn = (!isWholeStackSkill && uiTool !== 'rabbitEar' && sideInfo.layerCount >= 2)
+    const layerTagEn = (!isWholeStackSkill && !isSingleFlapSkill && sideInfo.layerCount >= 2)
       ? (useSingleSheet && sideInfo.canSingle ? ` · ${UI_STRINGS.en.stepOneSheetSuffix}` : forceAllLayers ? ` · ${UI_STRINGS.en.stepAllLayersSuffix(sideInfo.layerCount)}` : '')
       : '';
-    const layerTagKo = (!isWholeStackSkill && uiTool !== 'rabbitEar' && sideInfo.layerCount >= 2)
+    const layerTagKo = (!isWholeStackSkill && !isSingleFlapSkill && sideInfo.layerCount >= 2)
       ? (useSingleSheet && sideInfo.canSingle ? ` · ${UI_STRINGS.ko.stepOneSheetSuffix}` : forceAllLayers ? ` · ${UI_STRINGS.ko.stepAllLayersSuffix(sideInfo.layerCount)}` : '')
       : '';
 
@@ -3085,7 +3240,7 @@ export function initOrigamiStudio() {
       built.step.q1 = [customQ1.x, customQ1.y, customQ1.z || 0];
       built.step.q2 = [customQ2.x, customQ2.y, customQ2.z || 0];
     }
-    return { step: built.step, sideInfo, useSingleSheet, isWholeStackSkill };
+    return { step: built.step, sideInfo, useSingleSheet, isWholeStackSkill, needsMultiWarning };
   }
 
   function executeLineSideFold(p1, p2, side, sx, sy, w, h, tapWorldPt = null, {
@@ -3109,7 +3264,7 @@ export function initOrigamiStudio() {
     if (committed) {
       paperAudio.crease(forceAllLayers ? 0.85 : 0.65);
       triggerHaptic(forceAllLayers ? [10, 28, 12] : 10);
-      if (built.isWholeStackSkill && built.sideInfo.layerCount < 2) {
+      if (built.needsMultiWarning && built.sideInfo.layerCount < 2) {
         showToast(t('toastSingleLayerRev'), 2400);
       }
     }
@@ -3865,7 +4020,7 @@ export function initOrigamiStudio() {
     const prevStepCount = state.freeSteps.length;
     const defaultAll = isSmartMode();
     const res = executeLineSideFold(p1Copy, p2Copy, side, x, y, w, h, pt, { forceAllLayers: defaultAll, surfNormal: surfNormCopy });
-    const isWholeStackSkill = state.freeTool === 'insideReverse' || state.freeTool === 'outsideReverse' || state.freeTool === 'sink';
+    const isWholeStackSkill = state.freeTool === 'insideReverse' || state.freeTool === 'outsideReverse' || state.freeTool === 'sink' || state.freeTool === 'squash' || state.freeTool === 'swivel';
     if (!defaultAll && !isWholeStackSkill && res.sideInfo && res.sideInfo.layerCount >= 2) {
       lastLineTapFold = {
         time: performance.now(),
@@ -4430,6 +4585,7 @@ export function initOrigamiStudio() {
 
   const EDITABLE_ANGLE_STEP_TYPES = new Set([
     'valley', 'mountain', 'multiFold', 'pleat', 'insideReverse', 'outsideReverse', 'sink', 'rabbitEar',
+    'squash', 'petal', 'tuck', 'swivel',
   ]);
 
   function getLastEditableFoldStep() {
@@ -4666,6 +4822,10 @@ export function initOrigamiStudio() {
       outsideReverse: t('ctxSkillOutRev'),
       sink: t('ctxSkillSink'),
       rabbitEar: t('ctxSkillRabbit'),
+      squash: t('ctxSkillSquash'),
+      petal: t('ctxSkillPetal'),
+      tuck: t('ctxSkillTuck'),
+      swivel: t('ctxSkillSwivel'),
     };
     const armedSkillLbl = !isPlainTool ? (activeToolNameMap[state.freeTool] || '') : '';
     const isMtn = state.freeFoldDir === 'mountain';
@@ -4676,7 +4836,7 @@ export function initOrigamiStudio() {
       const sides = getCurrentLineSides();
       const hasMulti = (sides?.pos?.layerCount || 0) >= 2 || (sides?.neg?.layerCount || 0) >= 2;
       const hasTri = detectLineHasTriangle(state.pickP1, state.pickP2, state.pickSurfaceNormal);
-      const showStackSkills = hasMulti || ['insideReverse', 'outsideReverse', 'sink'].includes(state.freeTool);
+      const showStackSkills = hasMulti || ['insideReverse', 'outsideReverse', 'sink', 'squash', 'tuck'].includes(state.freeTool);
       const recLbl = t('ctxRecBadge');
       const sig = `ready:${state.lang}:${showStackSkills ? 1 : 0}:${hasMulti ? 1 : 0}:${hasTri ? 1 : 0}`;
       if (sig !== lastCtxBarSig) {
@@ -4694,8 +4854,12 @@ export function initOrigamiStudio() {
             <button class="ctx-chip${hasMulti ? ' ctx-rec' : ''}" data-ctx-skill="insideReverse"${hasMulti ? ` title="${recLbl}: ${t('toolInRevName')}"` : ''}>${t('ctxSkillInRev')}</button>
             <button class="ctx-chip${hasMulti ? ' ctx-rec' : ''}" data-ctx-skill="outsideReverse"${hasMulti ? ` title="${recLbl}: ${t('toolOutRevName')}"` : ''}>${t('ctxSkillOutRev')}</button>
             <button class="ctx-chip${hasMulti ? ' ctx-rec' : ''}" data-ctx-skill="sink"${hasMulti ? ` title="${recLbl}: ${t('toolSinkName')}"` : ''}>${t('ctxSkillSink')}</button>
+            <button class="ctx-chip${hasMulti ? ' ctx-rec' : ''}" data-ctx-skill="squash"${hasMulti ? ` title="${recLbl}: ${t('toolSquashName')}"` : ''}>${t('ctxSkillSquash')}</button>
+            <button class="ctx-chip${hasMulti ? ' ctx-rec' : ''}" data-ctx-skill="tuck"${hasMulti ? ` title="${recLbl}: ${t('toolTuckName')}"` : ''}>${t('ctxSkillTuck')}</button>
           ` : ''}
           <button class="ctx-chip${hasTri ? ' ctx-rec' : ''}" data-ctx-skill="rabbitEar"${hasTri ? ` title="${recLbl}: ${t('toolRabbitName')}"` : ''}>${t('ctxSkillRabbit')}</button>
+          <button class="ctx-chip${hasTri ? ' ctx-rec' : ''}" data-ctx-skill="petal"${hasTri ? ` title="${recLbl}: ${t('toolPetalName')}"` : ''}>${t('ctxSkillPetal')}</button>
+          <button class="ctx-chip" data-ctx-skill="swivel">${t('ctxSkillSwivel')}</button>
           <button class="ctx-chip" data-ctx-skill="pleat">${t('ctxSkillPleat')}</button>
           <button class="ctx-chip ctx-cancel" data-ctx-clear="1" aria-label="Cancel">✕</button>
         `;
@@ -4857,6 +5021,10 @@ export function initOrigamiStudio() {
         outsideReverse: 'bannerToolOutRev',
         sink: 'bannerToolSink',
         rabbitEar: 'bannerToolRabbit',
+        squash: 'bannerToolSquash',
+        petal: 'bannerToolPetal',
+        tuck: 'bannerToolTuck',
+        swivel: 'bannerToolSwivel',
       };
       const toolNameMap = {
         precrease: 'toolPrecreaseName',
@@ -4864,6 +5032,10 @@ export function initOrigamiStudio() {
         outsideReverse: 'toolOutRevName',
         sink: 'toolSinkName',
         rabbitEar: 'toolRabbitName',
+        squash: 'toolSquashName',
+        petal: 'toolPetalName',
+        tuck: 'toolTuckName',
+        swivel: 'toolSwivelName',
       };
       if (state.angleScrubActive) {
         textEl.textContent = t('bannerHoldAngle', state.angleScrubDeg);

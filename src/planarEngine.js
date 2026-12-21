@@ -5,7 +5,7 @@
 // ============================================================================
 
 import {
-  v3, add, sub, scale, dot, cross, norm, dist,
+  v3, add, sub, scale, dot, cross, norm, dist, lerp3,
   rotateAroundAxis, splitPolygonByPlane, polyCentroid, polyNormal, polyArea3D,
   easeInOutCubic,
 } from './math3d.js';
@@ -2052,6 +2052,437 @@ function compilePlanarStepRaw(baseState, step) {
       return { evaluate, endState, physicsNote: '', blocked: revBlocked };
     }
     // If only 1 layer exists on `side`, fall through gracefully to standard Valley/Mountain fold
+  }
+
+  // 4d. SQUASH FOLD (Open & flatten top layer of a 2+ layer pocket while keeping lower layers flat)
+  if (type === 'squash') {
+    const p1 = v3(step.p1[0], step.p1[1], step.p1[2] || 0);
+    const p2 = v3(step.p2[0], step.p2[1], step.p2[2] || 0);
+    const axis = norm(sub(p2, p1));
+    const planeNormal = step.planeNormal
+      ? norm(v3(step.planeNormal[0], step.planeNormal[1], step.planeNormal[2]))
+      : norm(cross(v3(0, 0, 1), axis));
+    const side = step.side >= 0 ? 1 : -1;
+    const angleDeg = Math.abs(step.angleDeg ?? 180);
+    const allIdx = new Set(baseState.faces.map((_, i) => i));
+    const hingeInfo = resolveFoldHinge(baseState.faces, allIdx, p1, planeNormal, axis, side, step.seedPoint ?? null);
+
+    const stayFaces = [];
+    const moveFaces = [];
+    const addedCreases = [];
+    for (let i = 0; i < baseState.faces.length; i++) {
+      const f = baseState.faces[i];
+      if (hingeInfo && !hingeInfo.isFamily(f)) {
+        const c = polyCentroid(f.pts);
+        if (dot(sub(c, p1), planeNormal) * side > 0) {
+          const h = hingeInfo.hingeFor(f);
+          moveFaces.push({ pts: f.pts, uvs: f.uvs, layer: f.layer, up: f.up, hingeOrigin: h.origin, hingeAxis: h.axis });
+        } else {
+          stayFaces.push({ pts: f.pts, uvs: f.uvs, layer: f.layer, up: f.up });
+        }
+        continue;
+      }
+      const { pos, neg } = splitPolygonByPlane(f.pts, f.uvs, p1, planeNormal);
+      const seg = extractCreaseSegmentUV(pos, neg, p1, planeNormal);
+      if (seg) addedCreases.push({ ...seg, type: 'valley' });
+      const movingPoly = side > 0 ? pos : neg;
+      const stayPoly = side > 0 ? neg : pos;
+      if (stayPoly) stayFaces.push({ ...stayPoly, layer: f.layer, up: f.up });
+      if (movingPoly) {
+        const hinge = hingeInfo ? hingeInfo.hingeFor(f) : computeFaceHinge(pos, neg, movingPoly, p1, planeNormal, axis);
+        moveFaces.push({ ...movingPoly, layer: f.layer, up: f.up, hingeOrigin: hinge.origin, hingeAxis: hinge.axis });
+      }
+    }
+
+    const sortedMoveL = moveFaces.map(f => f.layer).sort((a, b) => a - b);
+    let distinctCount = sortedMoveL.length ? 1 : 0;
+    for (let i = 1, rep = sortedMoveL[0]; i < sortedMoveL.length; i++) {
+      if (sortedMoveL[i] - rep > 0.55) { distinctCount++; rep = sortedMoveL[i]; }
+    }
+
+    if (distinctCount >= 2) {
+      const moveMin = sortedMoveL[0];
+      const moveMax = sortedMoveL[sortedMoveL.length - 1];
+      const topMove = moveFaces.filter(f => f.layer >= moveMax - 0.55);
+      const lowMove = moveFaces.filter(f => f.layer < moveMax - 0.55);
+      const maxAll = Math.max(...baseState.faces.map(f => f.layer), moveMax);
+      const baseSign = ((step.foldDir === 'mountain') ? -1 : 1) * (hingeInfo ? hingeInfo.sign : side);
+      const targetAngle = baseSign * (angleDeg * Math.PI) / 180;
+      const guides = [{ p1, p2, type: 'valley' }];
+
+      const evaluate = (t, opts) => {
+        const e = progressOf(t, opts);
+        const allowBillow = !opts || opts.bend !== false;
+        const restacked = e > 0.51 && angleDeg >= 165;
+        const outFaces = stayFaces.map(sf => ({ pts: sf.pts, uvs: sf.uvs, layer: sf.layer, up: sf.up }));
+        for (const lf of lowMove) {
+          outFaces.push({ pts: lf.pts, uvs: lf.uvs, layer: lf.layer, up: lf.up });
+        }
+        for (const f of topMove) {
+          const hOrigin = f.hingeOrigin || p1;
+          const hAxis = f.hingeAxis || axis;
+          const ang = targetAngle * e;
+          const lift = allowBillow ? 0.035 * Math.sin(Math.PI * e) : 0;
+          const up0 = upOf(f);
+          const layer = restacked ? maxAll + 1 + (f.layer - moveMin) : f.layer;
+          const up = restacked ? up0 : rotUp(f, hAxis, ang);
+          outFaces.push({
+            pts: f.pts.map(p => {
+              const rp = rotateAroundAxis(p, hOrigin, hAxis, ang);
+              return lift > 0 ? add(rp, scale(up0, lift)) : rp;
+            }),
+            uvs: f.uvs,
+            layer,
+            up,
+            moving: true,
+          });
+        }
+        return { faces: outFaces, creases: [...baseState.creases, ...addedCreases], guides };
+      };
+
+      const endEval = evaluate(1.0, { progress: 1, bend: false });
+      const endState = {
+        faces: endEval.faces.map(f => ({
+          pts: f.pts.map(p => ({ x: p.x, y: p.y, z: Math.abs(p.z) < 1e-4 ? 0 : p.z })),
+          uvs: f.uvs.map(u => ({ ...u })),
+          layer: f.layer,
+          ...(f.up ? { up: f.up } : {}),
+        })),
+        creases: [...baseState.creases, ...addedCreases],
+        width: baseState.width,
+        height: baseState.height,
+        rotationDeg: baseState.rotationDeg,
+      };
+      compactLayers(endState.faces);
+      return { evaluate, endState, physicsNote: '', blocked: (hingeInfo && hingeInfo.crossTilted.length) ? 'cross' : '' };
+    }
+    // If only 1 layer exists on `side`, fall through gracefully to standard Valley/Mountain fold
+  }
+
+  // 4e. PETAL FOLD (Exact rigid-isometric triangle wings fold inward + tip lifts across base hinge)
+  if (type === 'petal') {
+    const p1 = v3(step.p1[0], step.p1[1], step.p1[2] || 0);
+    const p2 = v3(step.p2[0], step.p2[1], step.p2[2] || 0);
+    const axis = norm(sub(p2, p1));
+    const planeNormal = step.planeNormal
+      ? norm(v3(step.planeNormal[0], step.planeNormal[1], step.planeNormal[2]))
+      : norm(cross(v3(0, 0, 1), axis));
+    const side = step.side >= 0 ? 1 : -1;
+    const isBack = step.foldDir === 'mountain';
+    const angleDeg = Math.abs(step.angleDeg ?? 180);
+    const ptScope = step.layerScope || 'top';
+    const eligible = selectLayerEligible(baseState.faces, side, p1, planeNormal, ptScope, step.targetLayer ?? null, step.seedPoint ?? null);
+
+    const stayFaces = [];
+    const petalUnits = [];
+    const addedCreases = [];
+
+    for (let i = 0; i < baseState.faces.length; i++) {
+      const f = baseState.faces[i];
+      if (!eligible.has(i)) {
+        stayFaces.push({ pts: f.pts, uvs: f.uvs, layer: f.layer, up: f.up });
+        continue;
+      }
+      const { pos, neg } = splitPolygonByPlane(f.pts, f.uvs, p1, planeNormal);
+      const movingPoly = side > 0 ? pos : neg;
+      const stayPoly = side > 0 ? neg : pos;
+      if (stayPoly) stayFaces.push({ ...stayPoly, layer: f.layer, up: f.up });
+      if (!movingPoly) continue;
+      if (movingPoly.pts.length !== 3 || polyArea3D(movingPoly.pts) < 1e-3) {
+        return {
+          evaluate: () => ({ faces: baseState.faces, creases: baseState.creases, guides: [] }),
+          endState: clonePaperState(baseState),
+          physicsNote: '',
+          blocked: 'notTriangle',
+        };
+      }
+      const P = movingPoly.pts;
+      const U = movingPoly.uvs;
+      let cIdx = 0, bestD = -1;
+      for (let k = 0; k < 3; k++) {
+        const d = Math.abs(dot(sub(P[k], p1), planeNormal));
+        if (d > bestD) { bestD = d; cIdx = k; }
+      }
+      const A = P[(cIdx + 1) % 3], uvA = U[(cIdx + 1) % 3];
+      const B = P[(cIdx + 2) % 3], uvB = U[(cIdx + 2) % 3];
+      const C = P[cIdx], uvC = U[cIdx];
+
+      const P1 = lerp3(A, B, 0.28);
+      const P2 = lerp3(A, B, 0.72);
+      const uvP1 = { u: uvA.u + (uvB.u - uvA.u) * 0.28, v: uvA.v + (uvB.v - uvA.v) * 0.28 };
+      const uvP2 = { u: uvA.u + (uvB.u - uvA.u) * 0.72, v: uvA.v + (uvB.v - uvA.v) * 0.72 };
+
+      const baseUp = f.up || Z_UP;
+      const Nf = polyNormal([A, B, C]);
+      const upVec = isBack ? scale(dot(Nf, baseUp) >= 0 ? Nf : scale(Nf, -1), -1) : (dot(Nf, baseUp) >= 0 ? Nf : scale(Nf, -1));
+
+      const leftAxis = norm(sub(P1, C));
+      const rightAxis = norm(sub(P2, C));
+      const baseAxis = norm(sub(B, A));
+
+      const testL = rotateAroundAxis(A, C, leftAxis, 0.1);
+      const sL = dot(sub(testL, A), upVec) >= 0 ? 1 : -1;
+      const testR = rotateAroundAxis(B, C, rightAxis, 0.1);
+      const sR = dot(sub(testR, B), upVec) >= 0 ? 1 : -1;
+      const testC = rotateAroundAxis(C, A, baseAxis, 0.1);
+      const sBase = dot(sub(testC, C), upVec) >= 0 ? 1 : -1;
+
+      addedCreases.push(
+        { u1: uvA.u, v1: uvA.v, u2: uvB.u, v2: uvB.v, type: isBack ? 'mountain' : 'valley' },
+        { u1: uvC.u, v1: uvC.v, u2: uvP1.u, v2: uvP1.v, type: isBack ? 'mountain' : 'valley' },
+        { u1: uvC.u, v1: uvC.v, u2: uvP2.u, v2: uvP2.v, type: isBack ? 'mountain' : 'valley' }
+      );
+      petalUnits.push({ A, B, C, P1, P2, uvA, uvB, uvC, uvP1, uvP2, leftAxis, rightAxis, baseAxis, sL, sR, sBase, layer: f.layer, up: upOf(f) });
+    }
+
+    if (petalUnits.length > 0) {
+      const maxAll = Math.max(...baseState.faces.map(f => f.layer), 0);
+      const minAll = Math.min(...baseState.faces.map(f => f.layer), 0);
+      const guides = [{ p1, p2, type: isBack ? 'mountain' : 'valley' }];
+      const evaluate = (t, opts) => {
+        const e = progressOf(t, opts);
+        const wingAng = Math.PI * Math.min(1, e * 1.25);
+        const liftAng = (angleDeg * Math.PI / 180) * e;
+        const restacked = e > 0.51;
+        const outFaces = stayFaces.map(sf => ({ pts: sf.pts, uvs: sf.uvs, layer: sf.layer, up: sf.up }));
+
+        petalUnits.forEach((u, idx) => {
+          const rotBase = (pt) => rotateAroundAxis(pt, u.A, u.baseAxis, u.sBase * liftAng);
+          const Aw = rotateAroundAxis(u.A, u.C, u.leftAxis, u.sL * wingAng);
+          const Bw = rotateAroundAxis(u.B, u.C, u.rightAxis, u.sR * wingAng);
+
+          const baseOff = idx * 4;
+          const lCore = restacked ? (isBack ? minAll - 1 - baseOff : maxAll + 1 + baseOff) : u.layer;
+          const lLeft = restacked ? (isBack ? minAll - 2 - baseOff : maxAll + 2 + baseOff) : u.layer + 0.1;
+          const lRight = restacked ? (isBack ? minAll - 3 - baseOff : maxAll + 3 + baseOff) : u.layer + 0.2;
+
+          outFaces.push(
+            { pts: [u.P1, u.P2, u.C].map(rotBase), uvs: [u.uvP1, u.uvP2, u.uvC], layer: lCore, up: u.up, moving: true },
+            { pts: [Aw, u.P1, u.C].map(rotBase), uvs: [u.uvA, u.uvP1, u.uvC], layer: lLeft, up: u.up, moving: true },
+            { pts: [u.P2, Bw, u.C].map(rotBase), uvs: [u.uvP2, u.uvB, u.uvC], layer: lRight, up: u.up, moving: true }
+          );
+        });
+        return { faces: outFaces, creases: [...baseState.creases, ...addedCreases], guides };
+      };
+
+      const endEval = evaluate(1.0, { progress: 1, bend: false });
+      const endState = {
+        faces: endEval.faces.map(f => ({
+          pts: f.pts.map(p => ({ x: p.x, y: p.y, z: Math.abs(p.z) < 1e-4 ? 0 : p.z })),
+          uvs: f.uvs.map(u => ({ ...u })),
+          layer: f.layer,
+          ...(f.up ? { up: f.up } : {}),
+        })),
+        creases: [...baseState.creases, ...addedCreases],
+        width: baseState.width,
+        height: baseState.height,
+        rotationDeg: baseState.rotationDeg,
+      };
+      compactLayers(endState.faces);
+      return { evaluate, endState, physicsNote: '', blocked: '' };
+    }
+  }
+
+  // 4f. POCKET TUCK / LOCK FOLD (Slide a moving flap strictly inside an overlapping 2+ layer pocket)
+  if (type === 'tuck') {
+    const p1 = v3(step.p1[0], step.p1[1], step.p1[2] || 0);
+    const p2 = v3(step.p2[0], step.p2[1], step.p2[2] || 0);
+    const axis = norm(sub(p2, p1));
+    const planeNormal = step.planeNormal
+      ? norm(v3(step.planeNormal[0], step.planeNormal[1], step.planeNormal[2]))
+      : norm(cross(v3(0, 0, 1), axis));
+    const side = step.side >= 0 ? 1 : -1;
+    const angleDeg = Math.abs(step.angleDeg ?? 180);
+    const tuckScope = step.layerScope || 'top';
+    const eligible = filterLayerEligible(baseState.faces, side, p1, planeNormal, tuckScope, step.targetLayer ?? null, step.seedPoint ?? null, { upward: true, inward: false });
+    const hingeInfo = resolveFoldHinge(baseState.faces, eligible, p1, planeNormal, axis, side, step.seedPoint ?? null);
+
+    const stayFaces = [];
+    const moveFaces = [];
+    const addedCreases = [];
+    for (let i = 0; i < baseState.faces.length; i++) {
+      const f = baseState.faces[i];
+      if (!eligible.has(i)) {
+        stayFaces.push({ pts: f.pts, uvs: f.uvs, layer: f.layer, up: f.up });
+        continue;
+      }
+      const { pos, neg } = splitPolygonByPlane(f.pts, f.uvs, p1, planeNormal);
+      const seg = extractCreaseSegmentUV(pos, neg, p1, planeNormal);
+      if (seg) addedCreases.push({ ...seg, type: 'valley' });
+      const movingPoly = side > 0 ? pos : neg;
+      const stayPoly = side > 0 ? neg : pos;
+      if (stayPoly) stayFaces.push({ ...stayPoly, layer: f.layer, up: f.up });
+      if (movingPoly) {
+        const hinge = hingeInfo ? hingeInfo.hingeFor(f) : computeFaceHinge(pos, neg, movingPoly, p1, planeNormal, axis);
+        moveFaces.push({ ...movingPoly, layer: f.layer, up: f.up, hingeOrigin: hinge.origin, hingeAxis: hinge.axis });
+      }
+    }
+
+    if (moveFaces.length > 0 && stayFaces.length > 0) {
+      const sortedStay = stayFaces.map(sf => sf.layer).sort((a, b) => a - b);
+      const stayLayers = [sortedStay[0]];
+      for (let i = 1; i < sortedStay.length; i++) {
+        if (sortedStay[i] - stayLayers[stayLayers.length - 1] > 0.55) stayLayers.push(sortedStay[i]);
+      }
+      const hasPocket = stayLayers.length >= 2;
+      const topStayLayer = stayLayers[stayLayers.length - 1];
+      const pocketLayer = hasPocket
+        ? (stayLayers[stayLayers.length - 1] + stayLayers[stayLayers.length - 2]) * 0.5
+        : (stayLayers[0] - 1);
+      const sign = (hasPocket ? 1 : -1) * (hingeInfo ? hingeInfo.sign : side);
+      const targetAngle = sign * (angleDeg * Math.PI) / 180;
+      const guides = [{ p1, p2, type: hasPocket ? 'valley' : 'mountain' }];
+
+      const evaluate = (t, opts) => {
+        const e = progressOf(t, opts);
+        const allowLift = !opts || opts.bend !== false;
+        const lipLift = (hasPocket && allowLift) ? 0.03 * Math.sin(Math.PI * e) : 0;
+        const tucked = e > 0.52;
+        const outFaces = stayFaces.map(sf => {
+          const isTopCover = hasPocket && sf.layer >= topStayLayer - 0.55 && lipLift > 0;
+          const up0 = upOf(sf);
+          return {
+            pts: isTopCover ? sf.pts.map(p => add(p, scale(up0, lipLift))) : sf.pts,
+            uvs: sf.uvs,
+            layer: sf.layer,
+            up: sf.up,
+          };
+        });
+        for (const f of moveFaces) {
+          const hOrigin = f.hingeOrigin || p1;
+          const hAxis = f.hingeAxis || axis;
+          const ang = targetAngle * e;
+          const layer = tucked ? pocketLayer : f.layer;
+          const up = (tucked && angleDeg >= 165) ? upOf(f) : rotUp(f, hAxis, ang);
+          outFaces.push({
+            pts: f.pts.map(p => rotateAroundAxis(p, hOrigin, hAxis, ang)),
+            uvs: f.uvs,
+            layer,
+            up,
+            moving: true,
+          });
+        }
+        return { faces: outFaces, creases: [...baseState.creases, ...addedCreases], guides };
+      };
+
+      const endEval = evaluate(1.0, { progress: 1, bend: false });
+      const endState = {
+        faces: endEval.faces.map(f => ({
+          pts: f.pts.map(p => ({ x: p.x, y: p.y, z: Math.abs(p.z) < 1e-4 ? 0 : p.z })),
+          uvs: f.uvs.map(u => ({ ...u })),
+          layer: f.layer,
+          ...(f.up ? { up: f.up } : {}),
+        })),
+        creases: [...baseState.creases, ...addedCreases],
+        width: baseState.width,
+        height: baseState.height,
+        rotationDeg: baseState.rotationDeg,
+      };
+      compactLayers(endState.faces);
+      return { evaluate, endState, physicsNote: '', blocked: (hingeInfo && hingeInfo.crossTilted.length) ? 'cross' : '' };
+    }
+  }
+
+  // 4g. SWIVEL FOLD (Exact rigid-isometric 2-crease pivot wedge + counter-rotating outer flap)
+  if (type === 'swivel') {
+    const p1 = v3(step.p1[0], step.p1[1], step.p1[2] || 0);
+    const p2 = v3(step.p2[0], step.p2[1], step.p2[2] || 0);
+    const axis1 = norm(sub(p2, p1));
+    const planeNormal = step.planeNormal
+      ? norm(v3(step.planeNormal[0], step.planeNormal[1], step.planeNormal[2]))
+      : norm(cross(v3(0, 0, 1), axis1));
+    const side = step.side >= 0 ? 1 : -1;
+    const angleDeg = Math.abs(step.angleDeg ?? 180);
+    const sideNormal = scale(planeNormal, side);
+    const rad = (22.5 * Math.PI) / 180;
+    const cos22 = Math.cos(rad), sin22 = Math.sin(rad);
+    const axis2 = norm(add(scale(axis1, cos22), scale(sideNormal, sin22)));
+    const planeNormal2 = norm(add(scale(axis1, -sin22), scale(sideNormal, cos22)));
+
+    const stayFaces = [];
+    const wedgeFaces = [];
+    const outerFaces = [];
+    const addedCreases = [];
+    for (const f of baseState.faces) {
+      const { pos, neg } = splitPolygonByPlane(f.pts, f.uvs, p1, planeNormal);
+      const seg1 = extractCreaseSegmentUV(pos, neg, p1, planeNormal);
+      if (seg1) addedCreases.push({ ...seg1, type: step.foldDir === 'mountain' ? 'mountain' : 'valley' });
+      const movingSide = side > 0 ? pos : neg;
+      const stayPoly = side > 0 ? neg : pos;
+      if (stayPoly) stayFaces.push({ ...stayPoly, layer: f.layer, up: f.up });
+      if (!movingSide) continue;
+      const sp2 = splitPolygonByPlane(movingSide.pts, movingSide.uvs, p1, planeNormal2);
+      const seg2 = extractCreaseSegmentUV(sp2.pos, sp2.neg, p1, planeNormal2);
+      if (seg2) addedCreases.push({ ...seg2, type: step.foldDir === 'mountain' ? 'valley' : 'mountain' });
+      if (sp2.neg) wedgeFaces.push({ ...sp2.neg, layer: f.layer, up: f.up });
+      if (sp2.pos) outerFaces.push({ ...sp2.pos, layer: f.layer, up: f.up });
+    }
+
+    if (wedgeFaces.length > 0 && outerFaces.length > 0) {
+      const allIdx = new Set(baseState.faces.map((_, i) => i));
+      const hingeInfo = resolveFoldHinge(baseState.faces, allIdx, p1, planeNormal, axis1, side, step.seedPoint ?? null);
+      const sign1 = ((step.foldDir === 'mountain') ? -1 : 1) * (hingeInfo ? hingeInfo.sign : side);
+      const maxAll = Math.max(...baseState.faces.map(f => f.layer), 0);
+      const minAll = Math.min(...baseState.faces.map(f => f.layer), 0);
+      const guides = [
+        { p1, p2, type: step.foldDir === 'mountain' ? 'mountain' : 'valley' },
+        { p1, p2: add(p1, scale(axis2, dist(p1, p2))), type: step.foldDir === 'mountain' ? 'valley' : 'mountain' },
+      ];
+
+      const evaluate = (t, opts) => {
+        const e = progressOf(t, opts);
+        const ang1 = sign1 * (angleDeg * Math.PI / 180) * e;
+        const ang2 = -ang1;
+        const rotAxis2 = rotateAroundAxis(axis2, ORIGIN, axis1, ang1);
+        const restacked = e > 0.51 && angleDeg >= 165;
+        const outFaces = stayFaces.map(sf => ({ pts: sf.pts, uvs: sf.uvs, layer: sf.layer, up: sf.up }));
+
+        for (const f of wedgeFaces) {
+          const layer = restacked ? (step.foldDir === 'mountain' ? minAll - 1 : maxAll + 1) : f.layer;
+          const up = restacked ? upOf(f) : rotUp(f, axis1, ang1);
+          outFaces.push({
+            pts: f.pts.map(p => rotateAroundAxis(p, p1, axis1, ang1)),
+            uvs: f.uvs,
+            layer,
+            up,
+            moving: true,
+          });
+        }
+        for (const f of outerFaces) {
+          const layer = restacked ? (step.foldDir === 'mountain' ? minAll - 2 : maxAll + 2) : f.layer;
+          const upMid = rotUp(f, axis1, ang1);
+          const up = restacked ? upOf(f) : rotateAroundAxis(upMid, ORIGIN, rotAxis2, ang2);
+          outFaces.push({
+            pts: f.pts.map(p => {
+              const pA = rotateAroundAxis(p, p1, axis1, ang1);
+              return rotateAroundAxis(pA, p1, rotAxis2, ang2);
+            }),
+            uvs: f.uvs,
+            layer,
+            up,
+            moving: true,
+          });
+        }
+        return { faces: outFaces, creases: [...baseState.creases, ...addedCreases], guides };
+      };
+
+      const endEval = evaluate(1.0, { progress: 1, bend: false });
+      const endState = {
+        faces: endEval.faces.map(f => ({
+          pts: f.pts.map(p => ({ x: p.x, y: p.y, z: Math.abs(p.z) < 1e-4 ? 0 : p.z })),
+          uvs: f.uvs.map(u => ({ ...u })),
+          layer: f.layer,
+          ...(f.up ? { up: f.up } : {}),
+        })),
+        creases: [...baseState.creases, ...addedCreases],
+        width: baseState.width,
+        height: baseState.height,
+        rotationDeg: baseState.rotationDeg,
+      };
+      compactLayers(endState.faces);
+      return { evaluate, endState, physicsNote: '', blocked: '' };
+    }
+    // Fall through cleanly if the line misses creating an outer swivel sector
   }
 
   // 5. VALLEY, MOUNTAIN, or PRECREASE (supports both front/valley and back/mountain directions)

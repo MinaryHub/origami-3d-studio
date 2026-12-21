@@ -1449,5 +1449,103 @@ console.log('\n=== 25. Multi-Layer Stack Compression, Thickness, Creep & Post-Fo
   console.log('  [OK] Local stack compression, thickness scaling, creepShift & Quick Fix mutations verified');
 }
 
+console.log('\n=== 26. Interactive 3D Techniques: Squash, Petal, Tuck & Swivel (v2.4.0) ===');
+{
+  const uvAreaTotal = (faces) => faces.reduce((acc, f) => {
+    let a = 0;
+    for (let i = 0; i < f.uvs.length; i++) {
+      const p = f.uvs[i], q = f.uvs[(i + 1) % f.uvs.length];
+      a += p.u * q.v - q.u * p.v;
+    }
+    return acc + Math.abs(a) * 0.5;
+  }, 0);
+  const edgeLen3D = (a, b) => Math.hypot(b.x - a.x, b.y - a.y, (b.z || 0) - (a.z || 0));
+  const checkRigidUV = (faces, w, h, label) => {
+    for (const f of faces) {
+      assert(f.pts.length === f.uvs.length, `${label}: pts/uvs length match`);
+      for (let i = 0; i < f.pts.length; i++) {
+        const j = (i + 1) % f.pts.length;
+        const p = f.pts[i], q = f.pts[j];
+        assert(Number.isFinite(p.x) && Number.isFinite(p.y) && Number.isFinite(p.z), `${label}: finite vertex`);
+        const d3 = edgeLen3D(p, q);
+        const du = (f.uvs[j].u - f.uvs[i].u) * w;
+        const dv = (f.uvs[j].v - f.uvs[i].v) * h;
+        const d2 = Math.hypot(du, dv);
+        assert(Math.abs(d3 - d2) < 1e-4, `${label}: rigid edge length preserved (${d3.toFixed(6)} vs ${d2.toFixed(6)})`);
+      }
+    }
+  };
+
+  // 26a. Squash fold on a 2-layer half-folded square opens upper layer while keeping lower layer flat
+  const tlSquash = compilePlanarTimeline({ width: 2, height: 2 }, [
+    { type: 'valley', p1: [-1, 0], p2: [1, 0], side: 1, angleDeg: 180 },
+    { type: 'squash', foldDir: 'valley', p1: [-1, -1], p2: [1, 0], side: -1, angleDeg: 180 },
+  ]);
+  const squashStep = tlSquash.compiledSteps[1];
+  assert(!squashStep.blocked, '26a: squash on 2-layer region compiles unblocked');
+  assert(squashStep.endState.faces.length >= 3, `26a: squash splits and preserves multiple faces (got ${squashStep.endState.faces.length})`);
+  checkRigidUV(squashStep.endState.faces, 2, 2, '26a squash');
+  // Mid-animation billow lift should raise moving vertices smoothly above base plane
+  const squashMid = squashStep.evaluate(0.5);
+  const maxMidZ = Math.max(...squashMid.faces.flatMap(f => f.pts.map(p => p.z || 0)));
+  assert(maxMidZ > 0.01, `26a: squash mid-animation opens upward (maxZ=${maxMidZ.toFixed(4)})`);
+  // Lower layer face in the moving side should stay flat on base (z ~ 0)
+  const stayBottom = squashMid.faces.some(f => f.pts.every(p => Math.abs(p.z || 0) < 0.01) && f.pts.some(p => p.y < -0.5));
+  assert(stayBottom, '26a: squash keeps lower pocket layer flat while upper flap opens');
+
+  // 26b. Petal fold on a corner triangle splits into 3 rigid sub-triangles and blocks non-triangles
+  const tlPetal = compilePlanarTimeline({ width: 2, height: 2 }, [
+    { type: 'petal', foldDir: 'valley', p1: [0, 1], p2: [1, 0], side: 1, angleDeg: 180 },
+  ]);
+  const petalStep = tlPetal.compiledSteps[0];
+  assert(!petalStep.blocked, `26b: petal on corner triangle compiles unblocked (blocked=${petalStep.blocked})`);
+  assert(petalStep.endState.faces.length >= 4, `26b: petal produces stay + 3 sub-triangles (got ${petalStep.endState.faces.length})`);
+  checkRigidUV(petalStep.endState.faces, 2, 2, '26b petal');
+  assert(Math.abs(uvAreaTotal(petalStep.endState.faces) - 1.0) < 1e-4, '26b: petal preserves total UV area 1.0');
+  const tlPetalBad = compilePlanarTimeline({ width: 2, height: 2 }, [
+    { type: 'petal', foldDir: 'valley', p1: [-1, 0], p2: [1, 0], side: 1, angleDeg: 180 },
+  ]);
+  assert(tlPetalBad.compiledSteps[0].blocked === 'notTriangle',
+    `26b: petal blocks non-triangular quad region (got ${tlPetalBad.compiledSteps[0].blocked})`);
+
+  // 26c. Tuck fold slides moving flap strictly between lower and upper layers of a 2-layer pocket
+  const tlTuck = compilePlanarTimeline({ width: 2, height: 2 }, [
+    { type: 'valley', p1: [0.35, -1], p2: [0.35, 1], side: -1, angleDeg: 180 },
+    { type: 'tuck', foldDir: 'valley', p1: [-0.2, -1], p2: [-0.2, 1], side: 1, angleDeg: 180 },
+  ]);
+  const tuckStep = tlTuck.compiledSteps[1];
+  assert(!tuckStep.blocked, `26c: tuck into 2-layer pocket compiles unblocked (blocked=${tuckStep.blocked})`);
+  checkRigidUV(tuckStep.endState.faces, 2, 2, '26c tuck');
+  // Stationary pocket spans u in [0, 0.95] (layers -1 & +1); tucked tip u in [0.95, 1.0] lands strictly inside at layer 0!
+  const pocketStayLayers = tuckStep.endState.faces
+    .filter(f => Math.max(...f.uvs.map(u => u.u)) <= 0.96)
+    .map(f => f.layer);
+  const tuckedLayers = tuckStep.endState.faces
+    .filter(f => Math.min(...f.uvs.map(u => u.u)) >= 0.94)
+    .map(f => f.layer);
+  assert(pocketStayLayers.length >= 2 && tuckedLayers.length >= 1, '26c: pocket stay faces and tucked flap both present');
+  const minStay = Math.min(...pocketStayLayers);
+  const maxStay = Math.max(...pocketStayLayers);
+  const tuckedL = tuckedLayers[0];
+  assert(tuckedL > minStay && tuckedL < maxStay,
+    `26c: tucked layer strictly inside pocket (${minStay} < ${tuckedL} < ${maxStay})`);
+
+  // 26d. Swivel fold pivots wedge + outer flap rigidly on a flat 1-layer square
+  const tlSwivel = compilePlanarTimeline({ width: 2, height: 2 }, [
+    { type: 'swivel', foldDir: 'valley', p1: [-0.5, -1], p2: [0.3, 1], side: -1, angleDeg: 180 },
+  ]);
+  const swivelStep = tlSwivel.compiledSteps[0];
+  assert(!swivelStep.blocked, `26d: swivel compiles unblocked (blocked=${swivelStep.blocked})`);
+  assert(swivelStep.endState.faces.length >= 3, `26d: swivel splits into stay + wedge + outer (got ${swivelStep.endState.faces.length})`);
+  checkRigidUV(swivelStep.endState.faces, 2, 2, '26d swivel');
+  assert(Math.abs(uvAreaTotal(swivelStep.endState.faces) - 1.0) < 1e-4, '26d: swivel preserves total UV area 1.0');
+  const swivelMid = swivelStep.evaluate(0.5);
+  checkRigidUV(swivelMid.faces, 2, 2, '26d swivel mid');
+  const swivelEndFlat = swivelStep.endState.faces.every(f => f.pts.every(p => Math.abs(p.z || 0) < 1e-3));
+  assert(swivelEndFlat, '26d: swivel finishes flat at 180°');
+
+  console.log('  [OK] Squash, Petal, Tuck & Swivel techniques verified');
+}
+
 console.log(`\nSUMMARY: ${passed} passed, ${failed} failed`);
 if (failed > 0) process.exit(1);

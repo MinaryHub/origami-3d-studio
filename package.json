@@ -1,6 +1,6 @@
 {
   "name": "origami-3d-studio",
-  "version": "2.3.0",
+  "version": "2.4.0",
   "private": true,
   "type": "module",
   "description": "종이공방 3D — 알려진 종이접기 기술 20종 3D 구현 및 과정 전체 GIF 내보내기 스튜디오",
