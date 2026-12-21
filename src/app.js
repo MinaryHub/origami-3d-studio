@@ -5,8 +5,8 @@
 //           Mobile Bottom Sheet Drawer, Timeline Scrubber & Full-Process GIF
 // ============================================================================
 
-import { v3, sub, dot, cross, norm, polyNormal, polyArea3D, screenToPlane, worldToCamera, projectPoint, splitPolygonByPlane } from './math3d.js';
-import { compilePlanarTimeline, compilePlanarStep, computeSnapPoints, computeAngleBisectorTargets, getScaleTicks, analyzeLineFoldSides, createInitialPaper, estimateBendRadius, bendTipOffset, paperAreaBySide, suggestGrabLayer, findUnfoldTargetForUV, uvPolyCentroid } from './planarEngine.js';
+import { v3, sub, dot, cross, norm, polyNormal, polyCentroid, polyArea3D, screenToPlane, worldToCamera, projectPoint, splitPolygonByPlane } from './math3d.js';
+import { compilePlanarTimeline, compilePlanarStep, computeSnapPoints, computeAngleBisectorTargets, getScaleTicks, analyzeLineFoldSides, createInitialPaper, estimateBendRadius, bendTipOffset, paperAreaBySide, analyzeGrabPoint, suggestGrabLayer, findUnfoldTargetForUV, uvPolyCentroid } from './planarEngine.js';
 import { ORIGAMI_CATALOG, PAPER_PRESETS } from './kinematicModels.js';
 import { renderOrigami3D, renderCreasePattern2D, computeLayerThick, isScreenPointOccluded, pick3DCreaseAtPoint, PAPER_PATTERNS } from './renderer3d.js';
 import { GifEncoder, createGifWorker } from './gifEncoder.js';
@@ -1201,6 +1201,10 @@ export function initOrigamiStudio() {
     state.dragAltFree = false;
     state.dragPickedLayer = null;
     state.dragAutoFlap = false;
+    state.dragPickedFaceUV = null;
+    state.dragPickedFaceCentroid = null;
+    state.dragStackedCorner = false;
+    state.dragLayerToggle = false;
     state.lastSnapId = '';
     state.dragProgress = 0;
     state.dragPointer = null;
@@ -1348,6 +1352,7 @@ export function initOrigamiStudio() {
       ? {
           type: 'unfoldTarget',
           targetFoldId: target.targetFoldId,
+          ...(Number.isInteger(target.targetSubFoldIdx) ? { targetSubFoldIdx: target.targetSubFoldIdx } : {}),
           label: UI_STRINGS.en.freeStepUnfoldLast(enLbl),
           labelEn: UI_STRINGS.en.freeStepUnfoldLast(enLbl),
           labelKo: UI_STRINGS.ko.freeStepUnfoldLast(koLbl),
@@ -2465,63 +2470,134 @@ export function initOrigamiStudio() {
     const ground = screenToPlane(sx, sy, w, h, lastCam, v3(0, 0, 0), v3(0, 0, 1));
     const rawPt = ground ? v3(ground.x, ground.y, 0) : S;
 
-    // 1. Physical Drag-to-Unfold: a folded tip peels back open along the exact arc it
-    //    travelled when it was folded, following the finger. Leaving that arc turns the
-    //    gesture into a brand-new fold of the grabbed tip instead.
-    const unfoldPair = findUnfoldPairForPoint(S);
-    state.dragUnfoldGhost = unfoldPair ? unfoldPair.unfolded : null;
-    const hint = state.compiledPlanar.topUnfoldHint;
+    // 1. Physical Drag-to-Unfold: when multiple folded corners meet (e.g. Blintz center or two
+    //    separate flaps folded to the same spot), pick the flap whose unfold arc matches the
+    //    drag direction and/or clicked face UV, and emit unfoldTarget when needed.
+    const hintList = (state.compiledPlanar.unfoldHints && state.compiledPlanar.unfoldHints.length > 0)
+      ? state.compiledPlanar.unfoldHints
+      : (state.compiledPlanar.topUnfoldHint ? [state.compiledPlanar.topUnfoldHint] : []);
     const lowering = state.settle && state.settle.kind === 'lower';
-    if (unfoldPair && hint && !state.dragAltFree && !lowering) {
-      if (!state.dragUnfoldArc || state.dragUnfoldArc.pair !== unfoldPair) {
-        const arc = buildUnfoldArc(unfoldPair);
-        state.dragUnfoldArc = arc ? { ...arc, pair: unfoldPair } : null;
-      }
-      const arc = state.dragUnfoldArc;
-      if (arc) {
-        const hit = closestOnUnfoldArc(arc, sx, sy, w, h);
-        const enterPx = isMobileViewport() ? 34 : 26;
-        const keepPx = enterPx * 2.1;
-        const keep = state.dragIsUnfold ? hit.distPx < keepPx : hit.distPx < enterPx;
-        const progressU = 1 - hit.phi / arc.total;
-        if (keep && (state.dragIsUnfold || progressU > 0.04 || !dragMoved)) {
-          const snapped = progressU > 0.9;
-          if (snapped && state.lastSnapId !== 'unfold-origin') {
-            state.lastSnapId = 'unfold-origin';
-            triggerHaptic(10);
-            paperAudio.snapTick();
-          } else if (!snapped && state.lastSnapId === 'unfold-origin') {
-            state.lastSnapId = '';
-          }
-          const activeFolds = state.compiledPlanar.activeFolds || [];
-          const topStep = activeFolds.length
-            ? activeFolds[activeFolds.length - 1].step
-            : state.freeSteps.slice().reverse().find(s => !['unfoldLast', 'unfoldTarget', 'unfoldAll', 'precrease', 'flip', 'rotate', 'cut'].includes(s.type) && !s.isPrecrease);
-          const enLbl = topStep?.labelEn || '';
-          const koLbl = topStep?.labelKo || topStep?.label || '';
-          state.dragCancelZone = false;
-          state.dragAngleSnap = 0;
-          state.dragIsUnfold = true;
-          state.dragSnapped = snapped;
-          state.dragCurrent = snapped ? v3(unfoldPair.unfolded.x, unfoldPair.unfolded.y, 0) : rawPt;
-          state.dragSnapLabel = snapped ? t('unfoldSnapOrigin') : t('unfoldDragOut');
-          state.dragCrease = null;
-          state.dragMirrorCrease = null;
-          state.dragLiveStep = {
-            type: 'unfoldLast',
-            label: UI_STRINGS.en.freeStepUnfoldLast(enLbl),
-            labelEn: UI_STRINGS.en.freeStepUnfoldLast(enLbl),
-            labelKo: UI_STRINGS.ko.freeStepUnfoldLast(koLbl),
-            technique: 'Unfold',
-            techniqueEn: UI_STRINGS.en.freeStepUnfoldTech,
-            techniqueKo: UI_STRINGS.ko.freeStepUnfoldTech,
-            descEn: UI_STRINGS.en.freeStepUnfoldLastDesc,
-            descKo: UI_STRINGS.ko.freeStepUnfoldLastDesc,
-          };
-          state.dragLiveCompiled = { evaluate: hint.evaluateUnfold };
-          state.dragProgress = Math.max(0, Math.min(1, progressU));
-          return;
+    let bestUnfold = null;
+    if (hintList.length > 0 && !state.dragAltFree && !lowering) {
+      const dragDx = rawPt.x - S.x;
+      const dragDy = rawPt.y - S.y;
+      const dragLen = Math.hypot(dragDx, dragDy);
+      const dvx = dragLen > 0.04 ? dragDx / dragLen : 0;
+      const dvy = dragLen > 0.04 ? dragDy / dragLen : 0;
+      const uvPt = state.dragPickedFaceUV;
+      const ptInUV = (p, poly) => {
+        let inside = false;
+        for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+          const xi = poly[i].u, yi = poly[i].v, xj = poly[j].u, yj = poly[j].v;
+          if (((yi > p.v) !== (yj > p.v)) && (p.u < ((xj - xi) * (p.v - yi)) / (yj - yi + 1e-12) + xi)) inside = !inside;
         }
+        return inside;
+      };
+      const enterPx = isMobileViewport() ? 34 : 26;
+      const keepPx = enterPx * 2.1;
+
+      if (state.dragIsUnfold && state.dragUnfoldArc && state.dragUnfoldArc.hint) {
+        const hit = closestOnUnfoldArc(state.dragUnfoldArc, sx, sy, w, h);
+        if (hit.distPx < keepPx) {
+          bestUnfold = { hint: state.dragUnfoldArc.hint, pair: state.dragUnfoldArc.pair, arc: state.dragUnfoldArc, hit };
+        }
+      }
+
+      if (!bestUnfold) {
+        let bestScore = Infinity;
+        for (const hnt of hintList) {
+          if (!hnt || !hnt.pairs) continue;
+          const uvMatch = !!(uvPt && hnt.movingUVs && hnt.movingUVs.some(poly => ptInUV(uvPt, poly)));
+          for (const pair of hnt.pairs) {
+            const dFold = Math.hypot(pair.folded.x - S.x, pair.folded.y - S.y);
+            if (dFold >= 0.36) continue;
+            if (dragLen > 0.04) {
+              const ux = pair.unfolded.x - pair.folded.x;
+              const uy = pair.unfolded.y - pair.folded.y;
+              const uLen = Math.hypot(ux, uy) || 1;
+              const align = (dvx * ux + dvy * uy) / uLen;
+              if (align < 0.2) continue;
+              const arc = buildUnfoldArc(pair);
+              if (!arc) continue;
+              const hit = closestOnUnfoldArc(arc, sx, sy, w, h);
+              if (hit.distPx >= enterPx) continue;
+              const score = hit.distPx - align * 18 - (uvMatch ? 12 : 0);
+              if (score < bestScore) {
+                bestScore = score;
+                bestUnfold = { hint: hnt, pair, arc: { ...arc, pair, hint: hnt }, hit };
+              }
+            } else {
+              const score = dFold * 100 - (uvMatch ? 40 : 0);
+              if (score < bestScore) {
+                bestScore = score;
+                const arc = buildUnfoldArc(pair);
+                if (arc) {
+                  const hit = closestOnUnfoldArc(arc, sx, sy, w, h);
+                  bestUnfold = { hint: hnt, pair, arc: { ...arc, pair, hint: hnt }, hit };
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+    state.dragUnfoldGhost = bestUnfold ? bestUnfold.pair.unfolded : null;
+    if (bestUnfold && bestUnfold.arc && bestUnfold.hit) {
+      const { hint, pair: unfoldPair, arc, hit } = bestUnfold;
+      state.dragUnfoldArc = arc;
+      const enterPx = isMobileViewport() ? 34 : 26;
+      const keepPx = enterPx * 2.1;
+      const keep = state.dragIsUnfold ? hit.distPx < keepPx : hit.distPx < enterPx;
+      const progressU = 1 - hit.phi / arc.total;
+      if (keep && (state.dragIsUnfold || progressU > 0.04 || !dragMoved)) {
+        const snapped = progressU > 0.9;
+        if (snapped && state.lastSnapId !== 'unfold-origin') {
+          state.lastSnapId = 'unfold-origin';
+          triggerHaptic(10);
+          paperAudio.snapTick();
+        } else if (!snapped && state.lastSnapId === 'unfold-origin') {
+          state.lastSnapId = '';
+        }
+        const targetStep = hint.step;
+        const enLbl = targetStep?.labelEn || targetStep?.label || '';
+        const koLbl = targetStep?.labelKo || targetStep?.label || '';
+        const isExactTop = hint.isTop !== false && (hint.subFoldIdx === null || hint.subFoldIdx === undefined);
+        state.dragCancelZone = false;
+        state.dragAngleSnap = 0;
+        state.dragIsUnfold = true;
+        state.dragSnapped = snapped;
+        state.dragCurrent = snapped ? v3(unfoldPair.unfolded.x, unfoldPair.unfolded.y, 0) : rawPt;
+        state.dragSnapLabel = snapped ? t('unfoldSnapOrigin') : t('unfoldDragOut');
+        state.dragCrease = null;
+        state.dragMirrorCrease = null;
+        state.dragLiveStep = isExactTop
+          ? {
+              type: 'unfoldLast',
+              label: UI_STRINGS.en.freeStepUnfoldLast(enLbl),
+              labelEn: UI_STRINGS.en.freeStepUnfoldLast(enLbl),
+              labelKo: UI_STRINGS.ko.freeStepUnfoldLast(koLbl),
+              technique: 'Unfold',
+              techniqueEn: UI_STRINGS.en.freeStepUnfoldTech,
+              techniqueKo: UI_STRINGS.ko.freeStepUnfoldTech,
+              descEn: UI_STRINGS.en.freeStepUnfoldLastDesc,
+              descKo: UI_STRINGS.ko.freeStepUnfoldLastDesc,
+            }
+          : {
+              type: 'unfoldTarget',
+              targetFoldId: hint.foldId,
+              ...(Number.isInteger(hint.subFoldIdx) ? { targetSubFoldIdx: hint.subFoldIdx } : {}),
+              label: UI_STRINGS.en.freeStepUnfoldLast(enLbl),
+              labelEn: UI_STRINGS.en.freeStepUnfoldLast(enLbl),
+              labelKo: UI_STRINGS.ko.freeStepUnfoldLast(koLbl),
+              technique: 'Unfold',
+              techniqueEn: UI_STRINGS.en.freeStepUnfoldTech,
+              techniqueKo: UI_STRINGS.ko.freeStepUnfoldTech,
+              descEn: UI_STRINGS.en.freeStepUnfoldLastDesc,
+              descKo: UI_STRINGS.ko.freeStepUnfoldLastDesc,
+            };
+        state.dragLiveCompiled = { evaluate: hint.evaluateUnfold };
+        state.dragProgress = Math.max(0, Math.min(1, progressU));
+        return;
       }
     }
 
@@ -2671,8 +2747,22 @@ export function initOrigamiStudio() {
     const side = dot(sub(S, mid), leftNormal) >= 0 ? 1 : -1;
 
     const worldTool = (uiTool === 'valley' || uiTool === 'mountain') ? worldDir : uiTool;
-    const effUiScope = (state.freeLayerScope === 'all' && state.dragAutoFlap) ? 'top' : state.freeLayerScope;
+    let effUiScope = (state.freeLayerScope === 'all' && state.dragAutoFlap) ? 'top' : state.freeLayerScope;
+    if (state.dragLayerToggle && state.dragStackedCorner) {
+      effUiScope = effUiScope === 'all' ? 'top' : 'all';
+    }
     const worldScope = resolveWorldLayerScope(effUiScope);
+    let seedPoint = null;
+    if (effUiScope !== 'all') {
+      const stayDirX = -leftNormal.x * side;
+      const stayDirY = -leftNormal.y * side;
+      const pc = state.dragPickedFaceCentroid;
+      if (pc && ((pc.x - S.x) * stayDirX + (pc.y - S.y) * stayDirY) > 0.01) {
+        seedPoint = [S.x + (pc.x - S.x) * 0.16, S.y + (pc.y - S.y) * 0.16];
+      } else {
+        seedPoint = [S.x, S.y];
+      }
+    }
     const isBack = uiDir === 'mountain';
     const toolNamesEn = {
       valley: 'Valley Fold',
@@ -2714,7 +2804,7 @@ export function initOrigamiStudio() {
       angleDeg: state.freeAngle,
       layerScope: worldScope,
       targetLayer: effUiScope === 'top' ? state.dragPickedLayer : null,
-      seedPoint: effUiScope !== 'all' ? [S.x, S.y] : null,
+      seedPoint,
       offset: state.freePleatOffset * ((state.freePaper?.width || 2) * 0.5),
       labelEn: `${toolNamesEn[uiTool]}${sufEn}`,
       labelKo: `${toolNamesKo[uiTool]}${sufKo}`,
@@ -2726,7 +2816,8 @@ export function initOrigamiStudio() {
     state.dragMirrorCrease = built.mirrorCrease;
     state.dragLiveStep = built.step;
     // Recompile only when the crease actually moved (lift easing re-runs this every frame)
-    const key = `${built.step.type}|${p1.x.toFixed(4)},${p1.y.toFixed(4)},${p2.x.toFixed(4)},${p2.y.toFixed(4)}|${side}|${worldDir}|${worldScope}|${state.freeMirror}|${state.freeAngle}|${state.freePleatOffset}|${state.dragPickedLayer ?? ''}`;
+    const seedKey = seedPoint ? `${seedPoint[0].toFixed(3)},${seedPoint[1].toFixed(3)}` : '';
+    const key = `${built.step.type}|${p1.x.toFixed(4)},${p1.y.toFixed(4)},${p2.x.toFixed(4)},${p2.y.toFixed(4)}|${side}|${worldDir}|${worldScope}|${state.freeMirror}|${state.freeAngle}|${state.freePleatOffset}|${state.dragPickedLayer ?? ''}|${seedKey}`;
     if (!state.dragLiveCompiled || state.dragLiveKey !== key) {
       const wasBlocked = !!state.dragLiveCompiled?.blocked;
       state.dragLiveCompiled = compilePlanarStep(state.compiledPlanar.finalState, built.step);
@@ -2869,6 +2960,10 @@ export function initOrigamiStudio() {
       dragStart: state.dragStart,
       dragPickedLayer: state.dragPickedLayer,
       dragAutoFlap: state.dragAutoFlap,
+      dragPickedFaceUV: state.dragPickedFaceUV,
+      dragPickedFaceCentroid: state.dragPickedFaceCentroid,
+      dragStackedCorner: state.dragStackedCorner,
+      dragLayerToggle: state.dragLayerToggle,
       dragShiftFlip: state.dragShiftFlip,
       dragAltFree: state.dragAltFree,
       dragLift: state.dragLift,
@@ -2916,6 +3011,10 @@ export function initOrigamiStudio() {
     state.dragStart = keepDrag.dragStart;
     state.dragPickedLayer = keepDrag.dragPickedLayer;
     state.dragAutoFlap = keepDrag.dragAutoFlap;
+    state.dragPickedFaceUV = keepDrag.dragPickedFaceUV;
+    state.dragPickedFaceCentroid = keepDrag.dragPickedFaceCentroid;
+    state.dragStackedCorner = keepDrag.dragStackedCorner;
+    state.dragLayerToggle = keepDrag.dragLayerToggle;
     state.dragShiftFlip = keepDrag.dragShiftFlip;
     state.dragAltFree = keepDrag.dragAltFree;
     state.dragLiveCompiled = compiled;
@@ -3321,11 +3420,24 @@ export function initOrigamiStudio() {
     }
   }
 
-  function computeHoverCorner(snap) {
+  function computeHoverCorner(snap, sx = NaN, sy = NaN) {
     if (!snap || snap.kind !== 'vertex' || !state.compiledPlanar?.finalState?.faces?.length) return null;
-    const bounds = computePaperBounds(state.compiledPlanar.finalState.faces);
-    const dx = bounds.center.x - snap.x;
-    const dy = bounds.center.y - snap.y;
+    let tx = null, ty = null;
+    if (Number.isFinite(sx) && Number.isFinite(sy)) {
+      const f = pickFrontMostFaceAt(sx, sy);
+      if (f && f.pts && f.pts.some(p => Math.hypot(p.x - snap.x, p.y - snap.y, (p.z || 0) - (snap.z || 0)) < 0.08)) {
+        const c = polyCentroid(f.pts);
+        if (Math.hypot(c.x - snap.x, c.y - snap.y) > 0.02) {
+          tx = c.x; ty = c.y;
+        }
+      }
+    }
+    if (tx === null) {
+      const bounds = computePaperBounds(state.compiledPlanar.finalState.faces);
+      tx = bounds.center.x; ty = bounds.center.y;
+    }
+    const dx = tx - snap.x;
+    const dy = ty - snap.y;
     const len = Math.hypot(dx, dy) || 1;
     return {
       pt: v3(snap.x, snap.y, snap.z || 0),
@@ -3909,7 +4021,7 @@ export function initOrigamiStudio() {
       if (lineCapable && !state.pickP2) {
         if (isSmartMode() && !state.pickP1) {
           const cornerSnap = findNearestSnap(x, y, w, h, 26, null, false, true);
-          const nextCorner = computeHoverCorner(cornerSnap);
+          const nextCorner = computeHoverCorner(cornerSnap, x, y);
           const hadCorner = !!state.hoverCorner;
           state.hoverCorner = nextCorner;
           if (nextCorner) {
@@ -4348,7 +4460,14 @@ export function initOrigamiStudio() {
       return;
     }
 
-    // Live Shift / Alt modulation during active Drag-to-Fold
+    // Live Shift / Alt / 1 / Tab modulation during active Drag-to-Fold
+    if (state.dragFoldActive && (e.key === '1' || e.key === 'Tab') && state.dragStackedCorner) {
+      e.preventDefault();
+      state.dragLayerToggle = !state.dragLayerToggle;
+      updateDirectDragFold(lastDragSx, lastDragSy, lastDragW, lastDragH);
+      updateFreeBanner();
+      return;
+    }
     if (state.dragFoldActive && (e.key === 'Shift' || e.key === 'Alt')) {
       const nextShift = e.key === 'Shift' ? true : state.dragShiftFlip;
       const nextAlt = e.key === 'Alt' ? true : state.dragAltFree;
@@ -4723,7 +4842,7 @@ export function initOrigamiStudio() {
     const { step, index } = info;
     const snap = JSON.parse(JSON.stringify(step));
     const curScope = step.type === 'multiFold' ? (step.folds?.[0]?.layerScope || 'all') : (step.layerScope || 'all');
-    const nextScope = curScope === 'all' ? 'top' : 'all';
+    const nextScope = curScope === 'all' ? resolveWorldLayerScope('top') : 'all';
     if (step.type === 'multiFold' && Array.isArray(step.folds)) {
       step.folds.forEach(sf => { sf.layerScope = nextScope; });
     } else {
@@ -4990,7 +5109,9 @@ export function initOrigamiStudio() {
             : state.dragSnapLabel
               ? t('bannerDragActiveSnap', state.dragSnapLabel)
               : t('bannerDragActiveNoSnap');
-          textEl.textContent = isMobileViewport() ? base : `${base} · ${t('bannerDragShiftHint')}`;
+          textEl.textContent = isMobileViewport()
+            ? base
+            : `${base} · ${t(state.dragStackedCorner ? 'bannerDragLayerHint' : 'bannerDragShiftHint')}`;
         }
       } else if (state.freeMirror) {
         textEl.textContent = t('bannerDragMirrorHint');
@@ -5209,9 +5330,17 @@ export function initOrigamiStudio() {
     const qLayer = $('qbtn-layer');
     if (qLayer) {
       const sc = state.freeLayerScope;
+      const showLayerBtn = state.mode === 'free' && (getCurrentMaxStackLayers() >= 2 || sc !== 'all');
+      qLayer.style.display = showLayerBtn ? '' : 'none';
       qLayer.classList.toggle('active-layer', sc !== 'all');
-      const ico = qLayer.querySelector('.q-ico');
-      if (ico) ico.textContent = sc === 'all' ? '▤' : sc === 'top' ? '◰' : '◳';
+      const svg = qLayer.querySelector('.q-layer-svg');
+      if (svg) {
+        svg.innerHTML = sc === 'all'
+          ? '<path d="M12 4 3 9l9 5 9-5-9-5Z"/><path d="m3 14 9 5 9-5"/>'
+          : sc === 'top'
+            ? '<path d="M12 5 3 10l9 5 9-5-9-5Z" fill="currentColor" fill-opacity="0.22"/><path d="m3 15 9 5 9-5" opacity="0.35"/>'
+            : '<path d="M12 5 3 10l9 5 9-5-9-5Z" opacity="0.35"/><path d="m3 15 9 5 9-5" fill="currentColor" fill-opacity="0.22"/>';
+      }
       const lbl = $('qbtn-layer-lbl');
       if (lbl) lbl.textContent = sc === 'all' ? t('quickLayerAll') : sc === 'top' ? t('quickLayerOne') : t('quickLayerBack');
     }

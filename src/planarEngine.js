@@ -731,9 +731,10 @@ export function analyzeGrabPoint(faces, pt, viewSign = 1) {
       }
       groups.push(group.reduce((acc, g) => acc + g.ang, 0));
     }
-    const sharpCorner = groups.some(sum => sum < (175 * Math.PI) / 180);
+    const cornerCount = groups.filter(sum => sum < (175 * Math.PI) / 180).length;
+    const sharpCorner = cornerCount > 0;
     const straightOrFlat = L.covers || groups.some(sum => sum >= (175 * Math.PI) / 180);
-    out.push({ layer: L.layer, present: L.present, corner: sharpCorner, continuous: straightOrFlat });
+    out.push({ layer: L.layer, present: L.present, corner: sharpCorner, cornerCount, continuous: straightOrFlat });
   }
   out.sort((a, b) => (b.layer - a.layer) * viewSign);
   return out;
@@ -741,14 +742,18 @@ export function analyzeGrabPoint(faces, pt, viewSign = 1) {
 
 /**
  * Layer to fold on its own when the user pinches `pt`, or null for the whole stack:
- * the nearest layer has a real corner at the point while some layer beneath it does not
- * (it just continues under the flap), so only the flap was picked up.
+ * - If 2+ independent corners meet side-by-side on the nearest layer (e.g. Blintz center
+ *   or two tips folded together), isolate that top layer so one flap can be grabbed alone.
+ * - Otherwise, if the nearest layer has a real corner while some layer beneath it does not
+ *   (it just continues under the flap), only the flap was picked up.
  */
 export function suggestGrabLayer(faces, pt, viewSign = 1) {
   const info = analyzeGrabPoint(faces, pt, viewSign).filter(l => l.present);
-  if (info.length < 2) return null;
+  if (info.length === 0) return null;
   const top = info[0];
   if (!top.corner || top.continuous) return null;
+  if (top.cornerCount >= 2) return top.layer;
+  if (info.length < 2) return null;
   const someBelowNotCorner = info.slice(1).some(l => !l.corner || l.continuous);
   return someBelowNotCorner ? top.layer : null;
 }
@@ -1501,6 +1506,7 @@ function compilePlanarStepRaw(baseState, step) {
           if (r * Math.abs(ang) >= 0.006) {
             for (const bf of bendFaceAroundHinge(f, frame, ang, r, bend.segs, layer, up)) {
               bf.moving = true;
+              bf.subFoldIdx = f.foldIdx;
               if (creepShift) bf.creepShift = creepShift;
               faces.push(bf);
             }
@@ -1513,6 +1519,7 @@ function compilePlanarStepRaw(baseState, step) {
           layer,
           up,
           moving: true,
+          subFoldIdx: f.foldIdx,
           ...(creepShift ? { creepShift } : {}),
         });
       }
@@ -3033,9 +3040,45 @@ function extractEntryMovingUVs(compiled) {
   return f1.filter(f => f.moving && f.uvs && f.uvs.length >= 3 && uvPolyArea(f.uvs) > 1e-6).map(f => f.uvs);
 }
 
+function extractEntrySubFlaps(compiled) {
+  const f1 = compiled.evaluate(1.0, { progress: 1, bend: false }).faces;
+  const groups = new Map();
+  let hasSubIdx = false;
+  for (const f of f1) {
+    if (!f.moving || !f.uvs || f.uvs.length < 3 || uvPolyArea(f.uvs) <= 1e-6) continue;
+    if (Number.isInteger(f.subFoldIdx) && f.subFoldIdx >= 0) {
+      hasSubIdx = true;
+      let arr = groups.get(f.subFoldIdx);
+      if (!arr) { arr = []; groups.set(f.subFoldIdx, arr); }
+      arr.push(f.uvs);
+    }
+  }
+  if (!hasSubIdx || groups.size <= 1) {
+    return [{ subFoldIdx: null, movingUVs: extractEntryMovingUVs(compiled) }];
+  }
+  return Array.from(groups.entries())
+    .sort((a, b) => a[0] - b[0])
+    .map(([subFoldIdx, movingUVs]) => ({ subFoldIdx, movingUVs }));
+}
+
+function getActiveSubFlaps(entry) {
+  const subs = entry.subFlaps || [{ subFoldIdx: null, movingUVs: entry.movingUVs || [] }];
+  if (!entry.unfoldedSubFolds || entry.unfoldedSubFolds.size === 0) return subs;
+  return subs.filter(sf => sf.subFoldIdx === null || !entry.unfoldedSubFolds.has(sf.subFoldIdx));
+}
+
+function getActiveMovingUVs(entry) {
+  const subs = getActiveSubFlaps(entry);
+  const out = [];
+  for (const sf of subs) {
+    for (const poly of (sf.movingUVs || [])) out.push(poly);
+  }
+  return out;
+}
+
 function compileUnfoldEntry(curState, entry) {
-  if (entry.belowUnfolded) {
-    return compileIsolatedUnfoldEntry(curState, entry);
+  if (entry.belowUnfolded || (entry.unfoldedSubFolds && entry.unfoldedSubFolds.size > 0)) {
+    return compileIsolatedUnfoldEntry(curState, entry, null);
   }
   // opts.progress here is the UNFOLD progress (0 = still folded, 1 = fully opened)
   const evaluate = (t, opts) => {
@@ -3056,8 +3099,14 @@ function compileUnfoldEntry(curState, entry) {
   return { evaluate, endState };
 }
 
-function compileIsolatedUnfoldEntry(curState, entry) {
-  const movingUVs = entry.movingUVs || extractEntryMovingUVs(entry.compiled);
+function compileIsolatedUnfoldEntry(curState, entry, targetSubFoldIdx = null) {
+  let movingUVs;
+  if (targetSubFoldIdx !== null && entry.subFlaps) {
+    const sf = entry.subFlaps.find(s => s.subFoldIdx === targetSubFoldIdx);
+    movingUVs = sf ? sf.movingUVs : [];
+  } else {
+    movingUVs = getActiveMovingUVs(entry);
+  }
   const inMoving = (uvPt) => movingUVs.some(poly => pointInUVPoly(uvPt, poly));
 
   const stayCurFaces = [];
@@ -3095,7 +3144,15 @@ function compileIsolatedUnfoldEntry(curState, entry) {
       ? { ...opts, progress: effU }
       : opts;
     const raw = applyRigidOpsToFrame(entry.compiled.evaluate(u, innerOpts), entry.postRigids);
-    const movFaces = applyCutMasks(raw.faces.filter(f => f.moving), curState.cutMasks).map(mf => {
+    const filteredMoving = raw.faces.filter(f => {
+      if (!f.moving) return false;
+      if (targetSubFoldIdx !== null) return f.subFoldIdx === targetSubFoldIdx;
+      if (entry.unfoldedSubFolds && entry.unfoldedSubFolds.size > 0 && Number.isInteger(f.subFoldIdx)) {
+        return !entry.unfoldedSubFolds.has(f.subFoldIdx);
+      }
+      return true;
+    });
+    const movFaces = applyCutMasks(filteredMoving, curState.cutMasks).map(mf => {
       let layer = mf.layer + baseLayerShift;
       if (effU > 0.51) {
         const curL = findFoldedLayer(mf.uvs);
@@ -3115,18 +3172,36 @@ function compileIsolatedUnfoldEntry(curState, entry) {
   return { evaluate, endState };
 }
 
+function canUnfoldSubFlapAlone(curState, activeFoldStack, k, subFlap) {
+  const m = activeFoldStack.length;
+  if (k < 0 || k >= m || !subFlap || !subFlap.movingUVs || subFlap.movingUVs.length === 0) return false;
+  for (let j = k + 1; j < m; j++) {
+    const laterUVs = getActiveMovingUVs(activeFoldStack[j]);
+    if (laterUVs.length === 0) return false;
+    if (uvPolySetsOverlap(subFlap.movingUVs, laterUVs)) return false;
+  }
+  const iso = compileIsolatedUnfoldEntry(curState, activeFoldStack[k], subFlap.subFoldIdx);
+  const curArea = curState.faces.reduce((acc, f) => acc + uvPolyArea(f.uvs), 0);
+  const endArea = iso.endState.faces.reduce((acc, f) => acc + uvPolyArea(f.uvs), 0);
+  if (Math.abs(curArea - endArea) > 1e-4) return false;
+  if (foldTears(iso.evaluate)) return false;
+  if (foldCollides(iso.evaluate)) return false;
+  return true;
+}
+
 function canUnfoldEntryAlone(curState, activeFoldStack, k) {
   const m = activeFoldStack.length;
   if (k < 0 || k >= m) return false;
   if (k === m - 1) return true;
   const entry = activeFoldStack[k];
-  if (!entry.movingUVs || entry.movingUVs.length === 0) return false;
+  const myUVs = getActiveMovingUVs(entry);
+  if (myUVs.length === 0) return false;
   for (let j = k + 1; j < m; j++) {
-    const later = activeFoldStack[j];
-    if (!later.movingUVs || later.movingUVs.length === 0) return false;
-    if (uvPolySetsOverlap(entry.movingUVs, later.movingUVs)) return false;
+    const laterUVs = getActiveMovingUVs(activeFoldStack[j]);
+    if (laterUVs.length === 0) return false;
+    if (uvPolySetsOverlap(myUVs, laterUVs)) return false;
   }
-  const iso = compileIsolatedUnfoldEntry(curState, entry);
+  const iso = compileIsolatedUnfoldEntry(curState, entry, null);
   const curArea = curState.faces.reduce((acc, f) => acc + uvPolyArea(f.uvs), 0);
   const endArea = iso.endState.faces.reduce((acc, f) => acc + uvPolyArea(f.uvs), 0);
   if (Math.abs(curArea - endArea) > 1e-4) return false;
@@ -3145,7 +3220,7 @@ function compileUnfoldAllEntries(curState, stackEntries) {
   }
   const ordered = stackEntries.slice().reverse();
   const k = ordered.length;
-  if (ordered.some(e => e.belowUnfolded)) {
+  if (ordered.some(e => e.belowUnfolded || (e.unfoldedSubFolds && e.unfoldedSubFolds.size > 0))) {
     const seq = [];
     let sim = curState;
     for (let i = 0; i < k; i++) {
@@ -3187,15 +3262,23 @@ function compileUnfoldAllEntries(curState, stackEntries) {
 }
 
 /**
- * Extract folded -> unfolded handle pairs for the top active fold so users can
- * pull a folded corner/edge back outward to unfold it intuitively in 3D.
+ * Extract folded -> unfolded handle pairs for an active fold (or a single sub-flap of a multiFold)
+ * so users can pull a folded corner/edge back outward to unfold it intuitively in 3D.
  */
-function computeUnfoldHint(curState, entry) {
+function computeUnfoldHint(curState, entry, targetSubFoldIdx = null, isTop = true) {
   const rigid = { bend: false };
   const masks = curState.cutMasks;
-  const f0 = applyCutMasks(applyRigidOpsToFrame(entry.compiled.evaluate(0, { ...rigid, progress: 0 }), entry.postRigids).faces, masks);
-  const f1 = applyCutMasks(applyRigidOpsToFrame(entry.compiled.evaluate(1, { ...rigid, progress: 1 }), entry.postRigids).faces, masks);
-  const fMid = applyCutMasks(applyRigidOpsToFrame(entry.compiled.evaluate(0.5, { ...rigid, progress: 0.5 }), entry.postRigids).faces, masks);
+  const keepFace = (f) => {
+    if (!f.moving) return false;
+    if (targetSubFoldIdx !== null) return f.subFoldIdx === targetSubFoldIdx;
+    if (entry.unfoldedSubFolds && entry.unfoldedSubFolds.size > 0 && Number.isInteger(f.subFoldIdx)) {
+      return !entry.unfoldedSubFolds.has(f.subFoldIdx);
+    }
+    return true;
+  };
+  const f0 = applyCutMasks(applyRigidOpsToFrame(entry.compiled.evaluate(0, { ...rigid, progress: 0 }), entry.postRigids).faces.filter(keepFace), masks);
+  const f1 = applyCutMasks(applyRigidOpsToFrame(entry.compiled.evaluate(1, { ...rigid, progress: 1 }), entry.postRigids).faces.filter(keepFace), masks);
+  const fMid = applyCutMasks(applyRigidOpsToFrame(entry.compiled.evaluate(0.5, { ...rigid, progress: 0.5 }), entry.postRigids).faces.filter(keepFace), masks);
   const candidates = [];
   let maxDist = 0;
 
@@ -3247,8 +3330,22 @@ function computeUnfoldHint(curState, entry) {
     if (!dup) pairs.push(c);
   }
 
-  const unfoldCompiled = compileUnfoldEntry(curState, entry);
+  const unfoldCompiled = (targetSubFoldIdx !== null || !isTop)
+    ? compileIsolatedUnfoldEntry(curState, entry, targetSubFoldIdx)
+    : compileUnfoldEntry(curState, entry);
+  let movingUVs;
+  if (targetSubFoldIdx !== null && entry.subFlaps) {
+    const sf = entry.subFlaps.find(s => s.subFoldIdx === targetSubFoldIdx);
+    movingUVs = sf ? sf.movingUVs : [];
+  } else {
+    movingUVs = getActiveMovingUVs(entry);
+  }
   return {
+    foldId: entry.foldId,
+    subFoldIdx: targetSubFoldIdx,
+    isTop,
+    movingUVs,
+    step: entry.step,
     label: entry.step.label || entry.step.technique || '접기',
     pairs,
     evaluateUnfold: unfoldCompiled.evaluate,
@@ -3257,9 +3354,10 @@ function computeUnfoldHint(curState, entry) {
 
 /**
  * Given a compiled planar timeline and an optional UV point `{ u, v }` on the clicked/touched
- * visible face, determine the best active fold to unfold:
+ * visible face, determine the best active fold (or individual multiFold sub-flap) to unfold:
  *  - If `uvPt` hits an active folded flap whose fold is either top-of-stack OR geometrically
  *    independent (`canUnfoldAlone`), unfolds that exact flap (`unfoldLast` or `unfoldTarget`).
+ *  - If a multiFold entry has 2+ remaining sub-flaps, returns `unfoldTarget` with `targetSubFoldIdx`.
  *  - Otherwise falls back to `unfoldLast` (the most recent active fold).
  */
 export function findUnfoldTargetForUV(compiledTimeline, uvPt = null) {
@@ -3269,6 +3367,13 @@ export function findUnfoldTargetForUV(compiledTimeline, uvPt = null) {
   if (uvPt && Number.isFinite(uvPt.u) && Number.isFinite(uvPt.v)) {
     for (let k = list.length - 1; k >= 0; k--) {
       const item = list[k];
+      if (item.subFlaps && item.subFlaps.length >= 2) {
+        const hitSf = item.subFlaps.find(sf => sf.movingUVs && sf.movingUVs.some(poly => pointInUVPoly(uvPt, poly)));
+        if (hitSf && (item.isTop || item.canUnfoldAlone)) {
+          return { type: 'unfoldTarget', targetFoldId: item.foldId, targetSubFoldIdx: hitSf.subFoldIdx, step: item.step, isTargeted: true };
+        }
+        if (hitSf) break;
+      }
       if (item.movingUVs && item.movingUVs.some(poly => pointInUVPoly(uvPt, poly))) {
         if (item.isTop) {
           return { type: 'unfoldLast', targetFoldId: item.foldId, step: item.step, isTargeted: true };
@@ -3314,15 +3419,31 @@ export function compilePlanarTimeline(initialConfig, steps) {
     } else if (step.type === 'unfoldTarget') {
       const idx = activeFoldStack.findIndex(e => e.foldId === step.targetFoldId);
       if (idx >= 0) {
+        const target = activeFoldStack[idx];
         const isTop = idx === activeFoldStack.length - 1;
-        const [target] = activeFoldStack.splice(idx, 1);
-        if (!isTop) {
-          for (let j = idx; j < activeFoldStack.length; j++) {
+        const reqSub = Number.isInteger(step.targetSubFoldIdx) ? step.targetSubFoldIdx : null;
+        const remainingSubs = getActiveSubFlaps(target);
+        if (reqSub !== null && remainingSubs.length > 1 && remainingSubs.some(s => s.subFoldIdx === reqSub)) {
+          compiled = compileIsolatedUnfoldEntry(cur, target, reqSub);
+          if (!target.unfoldedSubFolds) target.unfoldedSubFolds = new Set();
+          target.unfoldedSubFolds.add(reqSub);
+          target.belowUnfolded = true;
+          for (let j = idx + 1; j < activeFoldStack.length; j++) {
             activeFoldStack[j].belowUnfolded = true;
           }
-          compiled = compileIsolatedUnfoldEntry(cur, target);
+          if (getActiveSubFlaps(target).length === 0) {
+            activeFoldStack.splice(idx, 1);
+          }
         } else {
-          compiled = compileUnfoldEntry(cur, target);
+          activeFoldStack.splice(idx, 1);
+          if (!isTop) {
+            for (let j = idx; j < activeFoldStack.length; j++) {
+              activeFoldStack[j].belowUnfolded = true;
+            }
+            compiled = compileIsolatedUnfoldEntry(cur, target, null);
+          } else {
+            compiled = compileUnfoldEntry(cur, target);
+          }
         }
       } else {
         const endState = clonePaperState(cur);
@@ -3366,12 +3487,15 @@ export function compilePlanarTimeline(initialConfig, steps) {
           entry.postRigids.push(op);
         }
       } else if (step.type !== 'precrease' && !step.isPrecrease && step.type !== 'cut' && step.type !== 'creasePattern') {
+        const subFlaps = extractEntrySubFlaps(compiled);
         activeFoldStack.push({
           foldId: sIdx,
           step,
           compiled,
           postRigids: [],
           movingUVs: extractEntryMovingUVs(compiled),
+          subFlaps,
+          unfoldedSubFolds: new Set(),
           belowUnfolded: false,
         });
       }
@@ -3381,13 +3505,31 @@ export function compilePlanarTimeline(initialConfig, steps) {
   }
 
   const topUnfoldHint = activeFoldStack.length > 0
-    ? computeUnfoldHint(cur, activeFoldStack[activeFoldStack.length - 1])
+    ? computeUnfoldHint(cur, activeFoldStack[activeFoldStack.length - 1], null, true)
     : null;
+
+  const unfoldHints = [];
+  for (let k = activeFoldStack.length - 1; k >= 0; k--) {
+    const entry = activeFoldStack[k];
+    const isTop = k === activeFoldStack.length - 1;
+    const remSubs = getActiveSubFlaps(entry);
+    if (remSubs.length >= 2) {
+      for (const sf of remSubs) {
+        if (isTop || canUnfoldSubFlapAlone(cur, activeFoldStack, k, sf)) {
+          unfoldHints.push(computeUnfoldHint(cur, entry, sf.subFoldIdx, isTop));
+        }
+      }
+    } else if (isTop || canUnfoldEntryAlone(cur, activeFoldStack, k)) {
+      const subIdx = remSubs.length === 1 ? remSubs[0].subFoldIdx : null;
+      unfoldHints.push(computeUnfoldHint(cur, entry, subIdx, isTop));
+    }
+  }
 
   const activeFolds = activeFoldStack.map((entry, k) => ({
     foldId: entry.foldId,
     step: entry.step,
-    movingUVs: entry.movingUVs,
+    movingUVs: getActiveMovingUVs(entry),
+    subFlaps: getActiveSubFlaps(entry),
     isTop: k === activeFoldStack.length - 1,
     canUnfoldAlone: canUnfoldEntryAlone(cur, activeFoldStack, k),
   }));
@@ -3400,6 +3542,7 @@ export function compilePlanarTimeline(initialConfig, steps) {
     activeFoldCount: activeFoldStack.length,
     activeFolds,
     topUnfoldHint,
+    unfoldHints,
     evaluate(stepIdx, t) {
       if (compiledSteps.length === 0) {
         return { faces: initState.faces, creases: initState.creases, cuts: [], guides: [] };

@@ -533,12 +533,12 @@ function shadePaperColor(baseRgb, normal, viewDir, layer, isBack, isDark, lights
   const db = clamp255(b * 0.962);
 
   // Distinct physical tones for outer paper cut edges, bent fold ridges, and flat embossed creases
-  const borderFactor = isBack ? 0.77 : 0.72;
+  const borderFactor = isBack ? 0.89 : 0.85;
   const br = clamp255(r * borderFactor);
   const bg = clamp255(g * borderFactor);
   const bb = clamp255(b * borderFactor);
 
-  const foldFactor = isBack ? 0.80 : 0.74;
+  const foldFactor = isBack ? 0.88 : 0.83;
   const fr = clamp255(r * foldFactor);
   const fg = clamp255(g * foldFactor);
   const fb = clamp255(b * foldFactor);
@@ -795,17 +795,36 @@ function sortFacesBackToFront(items, view = null) {
       return;
     }
 
-    // Spine vs sheet: never let a buried fold spine punch through a covering front sheet
+    // Nested curved U-spines: draw inner fold spine before outer wrapping spine
+    if (A.isSpine && B.isSpine && !A.isEdgeSlab && !B.isEdgeSlab) {
+      if (A.spineMinLayerKey < B.spineMinLayerKey - 0.05 && A.spineMaxLayerKey > B.spineMaxLayerKey + 0.05) {
+        adj[j].push(i); indeg[i]++; return;
+      }
+      if (B.spineMinLayerKey < A.spineMinLayerKey - 0.05 && B.spineMaxLayerKey > A.spineMaxLayerKey + 0.05) {
+        adj[i].push(j); indeg[j]++; return;
+      }
+    }
+
+    // Spine / edge slab vs sheet: keep buried seams cleanly behind covering front sheets
     if (A.isSpine !== B.isSpine) {
       const spine = A.isSpine ? A : B;
       const sheet = A.isSpine ? B : A;
       const spineIdx = A.isSpine ? i : j;
       const sheetIdx = A.isSpine ? j : i;
-      if (sheet.layerKey > spine.spineMaxLayerKey + 0.05) {
-        adj[spineIdx].push(sheetIdx); indeg[sheetIdx]++; return;
-      }
-      if (sheet.layerKey < spine.spineMinLayerKey - 0.05) {
-        adj[sheetIdx].push(spineIdx); indeg[spineIdx]++; return;
+      if (spine.isEdgeSlab) {
+        if (sheet.layerKey >= spine.parentLayerKey - 0.02) {
+          adj[spineIdx].push(sheetIdx); indeg[sheetIdx]++; return;
+        }
+        if (sheet.layerKey < spine.parentLayerKey - 0.05) {
+          adj[sheetIdx].push(spineIdx); indeg[spineIdx]++; return;
+        }
+      } else {
+        if (sheet.layerKey >= spine.spineMaxLayerKey - 0.04) {
+          adj[spineIdx].push(sheetIdx); indeg[sheetIdx]++; return;
+        }
+        if (sheet.layerKey < spine.spineMinLayerKey - 0.05) {
+          adj[sheetIdx].push(spineIdx); indeg[spineIdx]++; return;
+        }
       }
     }
 
@@ -1236,11 +1255,17 @@ export function renderOrigami3D(ctx, width, height, frameData, options = {}) {
   }
 
   // 3b. Classify every polygon edge ('border' | 'fold' | 'crease') using exact UV adjacency
-  //     and emit smooth curved semicircular 3D U-spines for ALL folded edges (including thick multi-layer wraps!).
+  //     plus collinear T-junctions, emit smooth cylindrical 3D fold spines for folded edges,
+  //     and emit extruded 3D paper-core edge slabs on visible cut edges.
   if (!showWireframe && renderItems.length >= 1) {
     const edgeBuckets = new Map();
+    const allInteriorEdges = [];
+    const matchedEdges = new Set();
     const qKey = (u, v) => `${Math.round(u * 120)},${Math.round(v * 120)}`;
     const uvMatch = (a, b) => Math.hypot(a.u - b.u, a.v - b.v) < 3.5e-3;
+    const sheetThick = Math.min(0.0038, Math.max(0.0022, layerThick * 0.64));
+    const halfT = sheetThick * 0.5;
+    const emitSlabs = !showXRay && renderItems.length <= 240;
 
     for (let fi = 0; fi < renderItems.length; fi++) {
       const item = renderItems[fi];
@@ -1259,18 +1284,172 @@ export function renderOrigami3D(ctx, width, height, frameData, options = {}) {
           continue;
         }
         if (Math.hypot(u2.u - u1.u, u2.v - u1.v) < 4e-3) continue;
-        const key = qKey((u1.u + u2.u) * 0.5, (u1.v + u2.v) * 0.5);
-        let bucket = edgeBuckets.get(key);
-        if (!bucket) { bucket = []; edgeBuckets.set(key, bucket); }
-        bucket.push({
+        const rec = {
           fi, ei: e, u1, u2,
           w1: item.worldPts[e], w2: item.worldPts[j],
           s1: item.scrPts[e], s2: item.scrPts[j],
-        });
+        };
+        const key = qKey((u1.u + u2.u) * 0.5, (u1.v + u2.v) * 0.5);
+        let bucket = edgeBuckets.get(key);
+        if (!bucket) { bucket = []; edgeBuckets.set(key, bucket); }
+        bucket.push(rec);
+        allInteriorEdges.push(rec);
       }
     }
 
     const spineItems = [];
+    const seenPairs = new Set();
+
+    const pushSpineQuad = (qWorld, qNorm, avgLayerKey, spineMinLayerKey, spineMaxLayerKey, baseRgb, outerIsFront, outerOrigFace, stripFrac) => {
+      const qCam = qWorld.map(p => worldToCamera(p, cam));
+      const qScr = qCam.map(p => projectPoint(p, width, height));
+      let minX = 1e9, maxX = -1e9, minY = 1e9, maxY = -1e9;
+      let minZ = 1e9, maxZ = -1e9, sumZ = 0;
+      for (let k = 0; k < 4; k++) {
+        const sc = qScr[k];
+        if (sc.x < minX) minX = sc.x; if (sc.x > maxX) maxX = sc.x;
+        if (sc.y < minY) minY = sc.y; if (sc.y > maxY) maxY = sc.y;
+        const cz = qCam[k].z;
+        if (cz < minZ) minZ = cz; if (cz > maxZ) maxZ = cz;
+        sumZ += cz;
+      }
+      const qCenter = polyCentroid(qWorld);
+      const qView = norm(sub(cam.eye, qCenter));
+      const qCamCenter = polyCentroid(qCam);
+      let qCamN = polyNormal(qCam);
+      if (dot(qCamN, scale(qCamCenter, -1)) < 0) qCamN = scale(qCamN, -1);
+
+      const shaded = shadePaperColor(baseRgb, qNorm, qView, avgLayerKey, !outerIsFront, isDark, studioLights);
+      let sqMin = Infinity, sqMax = -Infinity;
+      for (const qp of qWorld) {
+        const z = (qp.z || 0) * eyeSideZ;
+        if (z < sqMin) sqMin = z;
+        if (z > sqMax) sqMax = z;
+      }
+      const spanLK = Math.max(0.02, spineMaxLayerKey - spineMinLayerKey);
+      const lk = Math.min(spineMaxLayerKey - 0.01, spineMinLayerKey + stripFrac * spanLK - 0.03);
+      spineItems.push({
+        worldPts: qWorld,
+        worldNormal: qNorm,
+        scrPts: qScr,
+        camPts: qCam,
+        camCenter: qCamCenter,
+        camNormal: qCamN,
+        minX, maxX, minY, maxY,
+        minZ, maxZ,
+        avgZ: sumZ * 0.25,
+        layerKey: lk,
+        spineMinLayerKey,
+        spineMaxLayerKey,
+        shaded,
+        frontFacing: outerIsFront,
+        isSpine: true,
+        isEdgeSlab: false,
+        origFace: outerOrigFace,
+        sideZMin: sqMin,
+        sideZMax: sqMax,
+      });
+    };
+
+    const emitFoldSpine = (itemA, eiA, a1, a2, sa1, sa2, itemB, eiB, b1, b2, sb1, sb2, isFullMatch) => {
+      const layerDiff = Math.abs((itemA.origFace.layer || 0) - (itemB.origFace.layer || 0));
+      const normDot = dot(itemA.worldNormal, itemB.worldNormal);
+
+      // Coplanar same-layer split -> soft embossed crease (NOT a dark cut!)
+      if (layerDiff < 0.05 && normDot > 0.985 && itemA.frontFacing === itemB.frontFacing) {
+        if (isFullMatch) {
+          itemA.edgeKinds[eiA] = 'crease';
+          itemB.edgeKinds[eiB] = 'crease';
+        }
+        return;
+      }
+
+      // Distinct layer or bent hinge -> true folded ridge
+      if (isFullMatch) {
+        itemA.edgeKinds[eiA] = 'fold';
+        itemB.edgeKinds[eiB] = 'fold';
+      }
+      if (!itemA.origFace.bent && !itemB.origFace.bent) {
+        (itemA.ridgeEdges || (itemA.ridgeEdges = []))[eiA] = true;
+        (itemB.ridgeEdges || (itemB.ridgeEdges = []))[eiB] = true;
+      }
+
+      const gapDist = Math.max(dist(a1, b1), dist(a2, b2));
+      const xyErr = Math.max(Math.hypot(a1.x - b1.x, a1.y - b1.y), Math.hypot(a2.x - b2.x, a2.y - b2.y));
+      if (gapDist < 0.0003 || gapDist > 0.14 || xyErr > 0.06 || layerDiff > 64) return;
+
+      // Compute outward curved bulge vector perpendicular to both the hinge edge and stack gap
+      const edgeVec = norm(sub(a2, a1));
+      const centA = polyCentroid(itemA.worldPts);
+      const centB = polyCentroid(itemB.worldPts);
+      const mid1 = scale(add(a1, b1), 0.5);
+      const mid2 = scale(add(a2, b2), 0.5);
+      const avgMid = scale(add(mid1, mid2), 0.5);
+      const awayVec = sub(avgMid, scale(add(centA, centB), 0.5));
+      const rawOut = sub(awayVec, scale(edgeVec, dot(awayVec, edgeVec)));
+      const gapDir = norm(sub(b1, a1));
+      const orthoOut = sub(rawOut, scale(gapDir, dot(rawOut, gapDir)));
+      const outLen = Math.hypot(orthoOut.x, orthoOut.y, orthoOut.z);
+      const outDir = outLen > 1e-4 ? scale(orthoOut, 1 / outLen) : norm(cross(edgeVec, gapDir));
+      const bulgeR = Math.min(0.032, gapDist * 0.48 + halfT * 0.85);
+
+      // Measure screen-space thickness OR outward bulge projection so even tight 1-fold flat edges wrap cleanly
+      const ex = sa2.x - sa1.x, ey = sa2.y - sa1.y;
+      const eLen = Math.hypot(ex, ey);
+      const perpW = eLen > 1 ? Math.max(
+        Math.abs((sb1.x - sa1.x) * (-ey) + (sb1.y - sa1.y) * ex) / eLen,
+        Math.abs((sb2.x - sa1.x) * (-ey) + (sb2.y - sa1.y) * ex) / eLen
+      ) : 0;
+      const pBulge = projectPoint(worldToCamera(add(avgMid, scale(outDir, bulgeR)), cam), width, height);
+      const pMidS = projectPoint(worldToCamera(avgMid, cam), width, height);
+      const outProj = Math.hypot(pBulge.x - pMidS.x, pBulge.y - pMidS.y);
+      if (perpW < 0.22 && outProj < 0.22 && layerDiff < 1.5) return;
+
+      const numStrips = (layerDiff >= 2.5 || perpW >= 2.5 || outProj >= 2.5) ? 6 : 4;
+
+      // Exact physical outer-surface color: at theta=0 on face A, outward normal is -gapDir
+      const outA = scale(gapDir, -1);
+      const outerIsFront = dot(outA, itemA.worldNormal) >= 0;
+      const baseRgb = outerIsFront ? frontRgb : backRgb;
+      const outerItem = itemA.layerKey >= itemB.layerKey ? itemA : itemB;
+      const avgLayerKey = (itemA.layerKey + itemB.layerKey) * 0.5;
+      const spineMinLayerKey = Math.min(itemA.layerKey, itemB.layerKey);
+      const spineMaxLayerKey = Math.max(itemA.layerKey, itemB.layerKey);
+
+      if (isFullMatch) {
+        (itemA.hasCurvedSpine || (itemA.hasCurvedSpine = []))[eiA] = true;
+        (itemB.hasCurvedSpine || (itemB.hasCurvedSpine = []))[eiB] = true;
+      }
+
+      // Shift arc endpoints slightly outward by halfT along -gapDir/+gapDir so the wrap meets paper thickness
+      const a1w = add(a1, scale(gapDir, -halfT));
+      const a2w = add(a2, scale(gapDir, -halfT));
+      const b1w = add(b1, scale(gapDir, halfT));
+      const b2w = add(b2, scale(gapDir, halfT));
+
+      const arcPts1 = [];
+      const arcPts2 = [];
+      const arcNorms = [];
+      for (let s = 0; s <= numStrips; s++) {
+        const frac = s / numStrips;
+        const theta = frac * Math.PI;
+        const bulge = Math.sin(theta) * bulgeR;
+        const tArc = 0.5 - 0.5 * Math.cos(theta);
+        const p1s = add(add(a1w, scale(sub(b1w, a1w), tArc)), scale(outDir, bulge));
+        const p2s = add(add(a2w, scale(sub(b2w, a2w), tArc)), scale(outDir, bulge));
+        arcPts1.push(p1s);
+        arcPts2.push(p2s);
+        arcNorms.push(norm(add(scale(gapDir, -Math.cos(theta)), scale(outDir, Math.sin(theta)))));
+      }
+
+      for (let s = 0; s < numStrips; s++) {
+        const qWorld = [arcPts1[s], arcPts2[s], arcPts2[s + 1], arcPts1[s + 1]];
+        const qNorm = norm(add(arcNorms[s], arcNorms[s + 1]));
+        pushSpineQuad(qWorld, qNorm, avgLayerKey, spineMinLayerKey, spineMaxLayerKey, baseRgb, outerIsFront, outerItem.origFace, (s + 0.5) / numStrips);
+      }
+    };
+
+    // Pass 1: Fast exact UV bucket matching
     for (const bucket of edgeBuckets.values()) {
       if (bucket.length < 2) continue;
       for (let i = 0; i < bucket.length; i++) {
@@ -1285,138 +1464,143 @@ export function renderOrigami3D(ctx, width, height, frameData, options = {}) {
             b1 = eb.w1; b2 = eb.w2; sb1 = eb.s1; sb2 = eb.s2;
           }
           if (!b1) continue;
-
-          const itemA = renderItems[ea.fi];
-          const itemB = renderItems[eb.fi];
-          const layerDiff = Math.abs((itemA.origFace.layer || 0) - (itemB.origFace.layer || 0));
-          const normDot = dot(itemA.worldNormal, itemB.worldNormal);
-
-          // Coplanar same-layer split -> soft embossed crease (NOT a dark cut!)
-          if (layerDiff < 0.05 && normDot > 0.985 && itemA.frontFacing === itemB.frontFacing) {
-            itemA.edgeKinds[ea.ei] = 'crease';
-            itemB.edgeKinds[eb.ei] = 'crease';
-            continue;
-          }
-
-          // Distinct layer or bent hinge -> true folded ridge
-          itemA.edgeKinds[ea.ei] = 'fold';
-          itemB.edgeKinds[eb.ei] = 'fold';
-          if (!itemA.origFace.bent && !itemB.origFace.bent) {
-            (itemA.ridgeEdges || (itemA.ridgeEdges = []))[ea.ei] = true;
-            (itemB.ridgeEdges || (itemB.ridgeEdges = []))[eb.ei] = true;
-            if (normDot < -0.9) {
-              const rev = uvMatch(ea.u1, eb.u2);
-              (itemA.rimPartner || (itemA.rimPartner = []))[ea.ei] = { item: itemB, s1: sb1, s2: sb2 };
-              (itemB.rimPartner || (itemB.rimPartner = []))[eb.ei] = { item: itemA, s1: rev ? ea.s2 : ea.s1, s2: rev ? ea.s1 : ea.s2 };
-            }
-          }
-
-          const a1 = ea.w1, a2 = ea.w2;
-          const gapDist = Math.max(dist(a1, b1), dist(a2, b2));
-          const xyErr = Math.max(Math.hypot(a1.x - b1.x, a1.y - b1.y), Math.hypot(a2.x - b2.x, a2.y - b2.y));
-          if (gapDist < 0.0004 || gapDist > 0.14 || xyErr > 0.06 || layerDiff > 64) continue;
-
-          // Only emit 3D curved spine when visibly thick/oblique on screen
-          const ex = ea.s2.x - ea.s1.x, ey = ea.s2.y - ea.s1.y;
-          const eLen = Math.hypot(ex, ey);
-          const perpW = eLen > 1 ? Math.max(
-            Math.abs((sb1.x - ea.s1.x) * (-ey) + (sb1.y - ea.s1.y) * ex) / eLen,
-            Math.abs((sb2.x - ea.s1.x) * (-ey) + (sb2.y - ea.s1.y) * ex) / eLen
-          ) : 0;
-          if (perpW < 0.7 && layerDiff < 2.5) continue;
-
-          // Compute outward curved bulge vector perpendicular to both the hinge edge and stack gap
-          const edgeVec = norm(sub(a2, a1));
-          const centA = polyCentroid(itemA.worldPts);
-          const centB = polyCentroid(itemB.worldPts);
-          const mid1 = scale(add(a1, b1), 0.5);
-          const mid2 = scale(add(a2, b2), 0.5);
-          const avgMid = scale(add(mid1, mid2), 0.5);
-          const awayVec = sub(avgMid, scale(add(centA, centB), 0.5));
-          const rawOut = sub(awayVec, scale(edgeVec, dot(awayVec, edgeVec)));
-          const gapDir = norm(sub(b1, a1));
-          const orthoOut = sub(rawOut, scale(gapDir, dot(rawOut, gapDir)));
-          const outLen = Math.hypot(orthoOut.x, orthoOut.y, orthoOut.z);
-          const outDir = outLen > 1e-4 ? scale(orthoOut, 1 / outLen) : norm(cross(edgeVec, gapDir));
-          const bulgeR = Math.min(0.028, gapDist * 0.42);
-          const numStrips = (layerDiff >= 2.5 || perpW >= 3.0) ? 4 : 2;
-
-          const outerItem = itemA.layerKey >= itemB.layerKey ? itemA : itemB;
-          const baseRgb = outerItem.frontFacing ? frontRgb : backRgb;
-          const avgLayerKey = (itemA.layerKey + itemB.layerKey) * 0.5;
-          const spineMinLayerKey = Math.min(itemA.layerKey, itemB.layerKey);
-          const spineMaxLayerKey = Math.max(itemA.layerKey, itemB.layerKey);
-
-          // Mark edges as having a true 3D curved spine so flat rim stroke doesn't double-paint
-          (itemA.hasCurvedSpine || (itemA.hasCurvedSpine = []))[ea.ei] = true;
-          (itemB.hasCurvedSpine || (itemB.hasCurvedSpine = []))[eb.ei] = true;
-
-          const arcPts1 = [];
-          const arcPts2 = [];
-          const arcNorms = [];
-          for (let s = 0; s <= numStrips; s++) {
-            const frac = s / numStrips;
-            const theta = frac * Math.PI;
-            const bulge = Math.sin(theta) * bulgeR;
-            const p1s = add(add(a1, scale(sub(b1, a1), 0.5 - 0.5 * Math.cos(theta))), scale(outDir, bulge));
-            const p2s = add(add(a2, scale(sub(b2, a2), 0.5 - 0.5 * Math.cos(theta))), scale(outDir, bulge));
-            arcPts1.push(p1s);
-            arcPts2.push(p2s);
-            arcNorms.push(norm(add(scale(gapDir, -Math.cos(theta)), scale(outDir, Math.sin(theta)))));
-          }
-
-          for (let s = 0; s < numStrips; s++) {
-            const qWorld = [arcPts1[s], arcPts2[s], arcPts2[s + 1], arcPts1[s + 1]];
-            const qCam = qWorld.map(p => worldToCamera(p, cam));
-            const qScr = qCam.map(p => projectPoint(p, width, height));
-            let minX = 1e9, maxX = -1e9, minY = 1e9, maxY = -1e9;
-            let minZ = 1e9, maxZ = -1e9, sumZ = 0;
-            for (let k = 0; k < 4; k++) {
-              const sc = qScr[k];
-              if (sc.x < minX) minX = sc.x; if (sc.x > maxX) maxX = sc.x;
-              if (sc.y < minY) minY = sc.y; if (sc.y > maxY) maxY = sc.y;
-              const cz = qCam[k].z;
-              if (cz < minZ) minZ = cz; if (cz > maxZ) maxZ = cz;
-              sumZ += cz;
-            }
-            const qCenter = polyCentroid(qWorld);
-            const qView = norm(sub(cam.eye, qCenter));
-            const qNorm = norm(add(arcNorms[s], arcNorms[s + 1]));
-            const qCamCenter = polyCentroid(qCam);
-            let qCamN = polyNormal(qCam);
-            if (dot(qCamN, scale(qCamCenter, -1)) < 0) qCamN = scale(qCamN, -1);
-
-            const shaded = shadePaperColor(baseRgb, qNorm, qView, avgLayerKey, !outerItem.frontFacing, isDark, studioLights);
-            let sqMin = Infinity, sqMax = -Infinity;
-            for (const qp of qWorld) {
-              const z = (qp.z || 0) * eyeSideZ;
-              if (z < sqMin) sqMin = z;
-              if (z > sqMax) sqMax = z;
-            }
-            spineItems.push({
-              worldPts: qWorld,
-              worldNormal: qNorm,
-              scrPts: qScr,
-              camPts: qCam,
-              camCenter: qCamCenter,
-              camNormal: qCamN,
-              minX, maxX, minY, maxY,
-              minZ, maxZ,
-              avgZ: sumZ * 0.25,
-              layerKey: spineMinLayerKey + 0.01 + (s / numStrips) * 0.02,
-              spineMinLayerKey,
-              spineMaxLayerKey,
-              shaded,
-              frontFacing: outerItem.frontFacing,
-              isSpine: true,
-              origFace: outerItem.origFace,
-              sideZMin: sqMin,
-              sideZMax: sqMax,
-            });
-          }
+          const kA = `${ea.fi}:${ea.ei}`, kB = `${eb.fi}:${eb.ei}`;
+          const pKey = kA < kB ? `${kA}|${kB}` : `${kB}|${kA}`;
+          seenPairs.add(pKey);
+          matchedEdges.add(kA);
+          matchedEdges.add(kB);
+          emitFoldSpine(renderItems[ea.fi], ea.ei, ea.w1, ea.w2, ea.s1, ea.s2, renderItems[eb.fi], eb.ei, b1, b2, sb1, sb2, true);
         }
       }
     }
+
+    // Pass 2: Collinear UV T-junction matching for unmatched interior edges (capped for smooth orbiting)
+    const unmatched = allInteriorEdges.filter(r => !matchedEdges.has(`${r.fi}:${r.ei}`));
+    if (unmatched.length >= 2 && unmatched.length <= 240) {
+      const lerp3p = (p, q, t) => v3(p.x + (q.x - p.x) * t, p.y + (q.y - p.y) * t, (p.z || 0) + ((q.z || 0) - (p.z || 0)) * t);
+      const lerp2p = (p, q, t) => ({ x: p.x + (q.x - p.x) * t, y: p.y + (q.y - p.y) * t });
+      for (let i = 0; i < unmatched.length; i++) {
+        const ea = unmatched[i];
+        const du = ea.u2.u - ea.u1.u, dv = ea.u2.v - ea.u1.v;
+        const lenA = Math.hypot(du, dv);
+        if (lenA < 0.015) continue;
+        const nu = -dv / lenA, nv = du / lenA;
+        const lenA2 = lenA * lenA;
+        for (let j = i + 1; j < unmatched.length; j++) {
+          const eb = unmatched[j];
+          if (ea.fi === eb.fi) continue;
+          const kA = `${ea.fi}:${ea.ei}`, kB = `${eb.fi}:${eb.ei}`;
+          const pKey = kA < kB ? `${kA}|${kB}` : `${kB}|${kA}`;
+          if (seenPairs.has(pKey)) continue;
+          const d1 = Math.abs((eb.u1.u - ea.u1.u) * nu + (eb.u1.v - ea.u1.v) * nv);
+          const d2 = Math.abs((eb.u2.u - ea.u1.u) * nu + (eb.u2.v - ea.u1.v) * nv);
+          if (d1 > 3.5e-3 || d2 > 3.5e-3) continue;
+          const tb1 = ((eb.u1.u - ea.u1.u) * du + (eb.u1.v - ea.u1.v) * dv) / lenA2;
+          const tb2 = ((eb.u2.u - ea.u1.u) * du + (eb.u2.v - ea.u1.v) * dv) / lenA2;
+          const lo = Math.max(0, Math.min(tb1, tb2));
+          const hi = Math.min(1, Math.max(tb1, tb2));
+          if ((hi - lo) * lenA <= 0.015) continue;
+          const dtb = tb2 - tb1;
+          if (Math.abs(dtb) < 1e-6) continue;
+          const sLo = Math.max(0, Math.min(1, (lo - tb1) / dtb));
+          const sHi = Math.max(0, Math.min(1, (hi - tb1) / dtb));
+          const a1 = lerp3p(ea.w1, ea.w2, lo), a2 = lerp3p(ea.w1, ea.w2, hi);
+          const sa1 = lerp2p(ea.s1, ea.s2, lo), sa2 = lerp2p(ea.s1, ea.s2, hi);
+          const b1 = lerp3p(eb.w1, eb.w2, sLo), b2 = lerp3p(eb.w1, eb.w2, sHi);
+          const sb1 = lerp2p(eb.s1, eb.s2, sLo), sb2 = lerp2p(eb.s1, eb.s2, sHi);
+          seenPairs.add(pKey);
+          emitFoldSpine(renderItems[ea.fi], ea.ei, a1, a2, sa1, sa2, renderItems[eb.fi], eb.ei, b1, b2, sb1, sb2, false);
+        }
+      }
+    }
+
+    // Pass 3: Extruded 3D paper-core edge slabs on visible outer/cut borders
+    if (emitSlabs) {
+      const edgeCoreRgb = {
+        r: Math.round(246 * 0.72 + frontRgb.r * 0.28),
+        g: Math.round(241 * 0.72 + frontRgb.g * 0.28),
+        b: Math.round(232 * 0.72 + frontRgb.b * 0.28),
+      };
+      const baseCount = renderItems.length;
+      for (let fi = 0; fi < baseCount; fi++) {
+        const item = renderItems[fi];
+        const pts = item.worldPts;
+        const n = pts.length;
+        const kinds = item.edgeKinds;
+        const tDir = norm(item.origFace.up || Z_AXIS);
+        const cent = polyCentroid(pts);
+        for (let e = 0; e < n; e++) {
+          if (kinds[e] !== 'border') continue;
+          const a1 = pts[e], a2 = pts[(e + 1) % n];
+          const ev = sub(a2, a1);
+          if (Math.hypot(ev.x, ev.y, ev.z) < 0.008) continue;
+          const edgeVec = norm(ev);
+          const mid = scale(add(a1, a2), 0.5);
+          const rawSide = cross(edgeVec, tDir);
+          const sideLen = Math.hypot(rawSide.x, rawSide.y, rawSide.z);
+          if (sideLen < 1e-4) continue;
+          let sideN = scale(rawSide, 1 / sideLen);
+          if (dot(sideN, sub(mid, cent)) < 0) sideN = scale(sideN, -1);
+          const qView = norm(sub(cam.eye, mid));
+          if (dot(sideN, qView) <= 0.015) continue;
+
+          const qWorld = [
+            add(a1, scale(tDir, -halfT)),
+            add(a2, scale(tDir, -halfT)),
+            add(a2, scale(tDir, halfT)),
+            add(a1, scale(tDir, halfT)),
+          ];
+          const qCam = qWorld.map(p => worldToCamera(p, cam));
+          const qScr = qCam.map(p => projectPoint(p, width, height));
+          const ex = qScr[1].x - qScr[0].x, ey = qScr[1].y - qScr[0].y;
+          const eLen = Math.hypot(ex, ey);
+          const slabPx = eLen > 1 ? Math.abs((qScr[3].x - qScr[0].x) * (-ey) + (qScr[3].y - qScr[0].y) * ex) / eLen : 0;
+          if (slabPx < 0.35) continue;
+
+          let minX = 1e9, maxX = -1e9, minY = 1e9, maxY = -1e9;
+          let minZ = 1e9, maxZ = -1e9, sumZ = 0;
+          for (let k = 0; k < 4; k++) {
+            const sc = qScr[k];
+            if (sc.x < minX) minX = sc.x; if (sc.x > maxX) maxX = sc.x;
+            if (sc.y < minY) minY = sc.y; if (sc.y > maxY) maxY = sc.y;
+            const cz = qCam[k].z;
+            if (cz < minZ) minZ = cz; if (cz > maxZ) maxZ = cz;
+            sumZ += cz;
+          }
+          const qCamCenter = polyCentroid(qCam);
+          let qCamN = polyNormal(qCam);
+          if (dot(qCamN, scale(qCamCenter, -1)) < 0) qCamN = scale(qCamN, -1);
+          const shaded = shadePaperColor(edgeCoreRgb, sideN, qView, item.layerKey, true, isDark, studioLights);
+          let sqMin = Infinity, sqMax = -Infinity;
+          for (const qp of qWorld) {
+            const z = (qp.z || 0) * eyeSideZ;
+            if (z < sqMin) sqMin = z;
+            if (z > sqMax) sqMax = z;
+          }
+          spineItems.push({
+            worldPts: qWorld,
+            worldNormal: sideN,
+            scrPts: qScr,
+            camPts: qCam,
+            camCenter: qCamCenter,
+            camNormal: qCamN,
+            minX, maxX, minY, maxY,
+            minZ, maxZ,
+            avgZ: sumZ * 0.25,
+            layerKey: item.layerKey - 0.02,
+            parentLayerKey: item.layerKey,
+            shaded,
+            frontFacing: false,
+            isSpine: true,
+            isEdgeSlab: true,
+            origFace: item.origFace,
+            sideZMin: sqMin,
+            sideZMax: sqMax,
+          });
+        }
+      }
+    }
+
     for (let i = 0; i < spineItems.length; i++) renderItems.push(spineItems[i]);
   }
 
@@ -1491,11 +1675,11 @@ export function renderOrigami3D(ctx, width, height, frameData, options = {}) {
     if (it.isSpine || it.origFace.bent) return;
     const pts = it.scrPts;
     const n = pts.length;
-    const kinds = it.edgeKinds;
     const ridges = it.ridgeEdges;
+    if (!ridges) return;
     let any = false;
     for (let e = 0; e < n; e++) {
-      if ((ridges && ridges[e]) || kinds[e] === 'border') { any = true; break; }
+      if (ridges[e]) { any = true; break; }
     }
     if (!any) return;
     let cx = 0, cy = 0;
@@ -1505,20 +1689,14 @@ export function renderOrigami3D(ctx, width, height, frameData, options = {}) {
     // Faces seen nearly edge-on get no bands (they would smear)
     const facing = Math.abs(it.camNormal ? it.camNormal.z : 1);
     if (facing < 0.25) return;
-    const ridgeW = Math.max(3, Math.min(13, pxPerUnit * 0.038)) * facing;
-    const rimW = Math.max(1.1, Math.min(3, pxPerUnit * 0.008)) * facing;
-    const hlRidge = isDark ? 0.14 : (it.frontFacing ? 0.30 : 0.42);
-    const shRidge = (isDark ? 0.28 : 0.14) + Math.min(0.14, stackSpan * 0.015);
-    const hlRim = isDark ? 0.10 : (it.frontFacing ? 0.22 : 0.30);
+    const ridgeW = Math.max(1.4, Math.min(3.8, pxPerUnit * 0.010)) * facing;
 
     ctx.save();
     ctx.beginPath();
     tracePoly(pts);
     ctx.clip();
     for (let e = 0; e < n; e++) {
-      const isRidge = !!(ridges && ridges[e]);
-      const isRim = !isRidge && kinds[e] === 'border';
-      if (!isRidge && !isRim) continue;
+      if (!ridges[e]) continue;
       const a = pts[e], b = pts[(e + 1) % n];
       const ex = b.x - a.x, ey = b.y - a.y;
       const el = Math.hypot(ex, ey);
@@ -1526,82 +1704,26 @@ export function renderOrigami3D(ctx, width, height, frameData, options = {}) {
       let nx = -ey / el, ny = ex / el;
       const mx = (a.x + b.x) * 0.5, my = (a.y + b.y) * 0.5;
       if ((cx - mx) * nx + (cy - my) * ny < 0) { nx = -nx; ny = -ny; }
-      const w = isRidge ? (ridgeW * (stackSpan >= 2 ? 1.25 : 1.0)) : rimW;
-      const g = ctx.createLinearGradient(mx, my, mx + nx * w, my + ny * w);
-      if (isRidge) {
-        // Rounded ridge: catch-light, then the curve rolling away from the light + deeper multi-layer pocket AO
-        const facingLight = Math.max(0, nx * lightDirX + ny * lightDirY);
-        const hl = hlRidge * (0.55 + 0.45 * (1 - facingLight));
-        g.addColorStop(0, `rgba(255,252,244,${hl})`);
-        g.addColorStop(0.16, `rgba(255,252,244,${hl * 0.25})`);
-        g.addColorStop(0.42, isDark ? `rgba(0,0,0,${shRidge})` : `rgba(48,28,12,${shRidge})`);
-        g.addColorStop(1, 'rgba(50,30,12,0)');
-      } else {
-        // Cut-edge thickness rim, brighter on the edges facing the light
-        const towardLight = Math.max(0, -(nx * lightDirX + ny * lightDirY));
-        const a0 = hlRim * (0.45 + 0.55 * towardLight);
-        g.addColorStop(0, `rgba(255,253,248,${a0})`);
+      const g = ctx.createLinearGradient(mx, my, mx + nx * ridgeW, my + ny * ridgeW);
+      const lightDot = -(nx * lightDirX + ny * lightDirY);
+      if (lightDot > 0) {
+        const a0 = (isDark ? 0.06 : 0.13) * (0.35 + 0.65 * lightDot);
+        g.addColorStop(0, `rgba(255,253,248,${a0.toFixed(3)})`);
         g.addColorStop(1, 'rgba(255,253,248,0)');
+      } else {
+        const a0 = (isDark ? 0.14 : 0.085) * (0.35 + 0.65 * (-lightDot));
+        g.addColorStop(0, `rgba(42,28,16,${a0.toFixed(3)})`);
+        g.addColorStop(1, 'rgba(42,28,16,0)');
       }
       ctx.beginPath();
       ctx.moveTo(a.x, a.y);
       ctx.lineTo(b.x, b.y);
-      ctx.lineTo(b.x + nx * w, b.y + ny * w);
-      ctx.lineTo(a.x + nx * w, a.y + ny * w);
+      ctx.lineTo(b.x + nx * ridgeW, b.y + ny * ridgeW);
+      ctx.lineTo(a.x + nx * ridgeW, a.y + ny * ridgeW);
       ctx.closePath();
       ctx.fillStyle = g;
       ctx.fill();
     }
-    ctx.restore();
-  };
-
-  const drawFoldRim = (it, e, partner) => {
-    const pts = it.scrPts;
-    const n = pts.length;
-    const a = pts[e], b = pts[(e + 1) % n];
-    const pa = partner.s1, pb = partner.s2;
-    const ex = b.x - a.x, ey = b.y - a.y;
-    const el = Math.hypot(ex, ey);
-    if (el < 2) return;
-    let cx = 0, cy = 0;
-    for (let k = 0; k < n; k++) { cx += pts[k].x; cy += pts[k].y; }
-    cx /= n; cy /= n;
-    let nx = -ey / el, ny = ex / el;
-    if ((cx - (a.x + b.x) * 0.5) * nx + (cy - (a.y + b.y) * 0.5) * ny > 0) { nx = -nx; ny = -ny; } // outward
-    const gap = Math.max(Math.hypot(pa.x - a.x, pa.y - a.y), Math.hypot(pb.x - b.x, pb.y - b.y));
-    if (gap > 26) return; // layers far apart on screen: not a tight flat fold
-    const pxPerUnit = it.avgScale || 200;
-    const w = Math.max(2.2, Math.min(6.5, gap + 1.4 + pxPerUnit * 0.004));
-    // centre line of the bend, bulging slightly past the fold line
-    const out = w * 0.22;
-    const c1 = { x: (a.x + pa.x) * 0.5 + nx * out, y: (a.y + pa.y) * 0.5 + ny * out };
-    const c2 = { x: (b.x + pb.x) * 0.5 + nx * out, y: (b.y + pb.y) * 0.5 + ny * out };
-    ctx.save();
-    ctx.lineCap = 'round';
-    // the wrapped paper surface
-    ctx.beginPath();
-    ctx.moveTo(c1.x, c1.y);
-    ctx.lineTo(c2.x, c2.y);
-    ctx.strokeStyle = it.shaded.fill;
-    ctx.lineWidth = w;
-    ctx.stroke();
-    // soft outer silhouette where the bend turns away from view
-    const so = w * 0.5;
-    ctx.beginPath();
-    ctx.moveTo(c1.x + nx * so, c1.y + ny * so);
-    ctx.lineTo(c2.x + nx * so, c2.y + ny * so);
-    ctx.strokeStyle = isDark ? 'rgba(0,0,0,0.30)' : 'rgba(60,40,24,0.20)';
-    ctx.lineWidth = 0.8;
-    ctx.stroke();
-    // catch-light on the curved top of the bend, stronger when facing the light
-    const facingLight = Math.max(0, -(nx * lightDirX + ny * lightDirY));
-    const hl = isDark ? 0.16 : (0.30 + 0.30 * facingLight);
-    ctx.beginPath();
-    ctx.moveTo(c1.x - nx * w * 0.08, c1.y - ny * w * 0.08);
-    ctx.lineTo(c2.x - nx * w * 0.08, c2.y - ny * w * 0.08);
-    ctx.strokeStyle = `rgba(255,253,247,${hl})`;
-    ctx.lineWidth = Math.max(0.8, w * 0.32);
-    ctx.stroke();
     ctx.restore();
   };
 
@@ -1747,6 +1869,9 @@ export function renderOrigami3D(ctx, width, height, frameData, options = {}) {
         tracePoly(first.scrPts);
         ctx.fillStyle = first.shaded.fill;
         ctx.fill();
+        ctx.strokeStyle = first.shaded.fill;
+        ctx.lineWidth = first.isEdgeSlab ? 0.35 : 0.55;
+        ctx.stroke();
         idx++;
         continue;
       }
@@ -1883,18 +2008,14 @@ export function renderOrigami3D(ctx, width, height, frameData, options = {}) {
         }
       }
 
-      // Pass 4b': Paper-material edge shading inside each face
-      //   - fold ridges: the sheet rolls over a hairline-radius bend, so a bright
-      //     catch-light sits right on the ridge and the surface darkens slightly as
-      //     it curves away before flattening out;
-      //   - cut edges: the paper's thickness catches a thin light rim.
+      // Pass 4b': Subtle micro-radius light roll-off along folded ridges only
       if (paperMaterial) {
         for (let r = idx; r < end; r++) {
           drawPaperEdgeShading(drawSeq[r]);
         }
       }
 
-      // Pass 4c: Physically distinct edge strokes (delicate embossed crease vs crisp border/fold)
+      // Pass 4c: Physically distinct fine edge strokes (embossed crease vs natural cut edge vs open fold hinge)
       let hasCrease = false, hasBorder = false, hasFold = false;
       ctx.beginPath();
       for (let r = idx; r < end; r++) {
@@ -1918,13 +2039,13 @@ export function renderOrigami3D(ctx, width, height, frameData, options = {}) {
       if (hasCrease) {
         // Pressed-in crease memory: soft dark groove + a light lip offset toward the light
         ctx.strokeStyle = first.shaded.creaseStroke;
-        ctx.lineWidth = 0.9;
+        ctx.lineWidth = 0.85;
         ctx.stroke();
         if (paperMaterial) {
           ctx.save();
           ctx.translate(lightOffX, lightOffY);
           ctx.strokeStyle = isDark ? 'rgba(255,255,255,0.07)' : 'rgba(255,252,245,0.30)';
-          ctx.lineWidth = 0.7;
+          ctx.lineWidth = 0.65;
           ctx.stroke();
           ctx.restore();
         }
@@ -1944,22 +2065,13 @@ export function renderOrigami3D(ctx, width, height, frameData, options = {}) {
             }
           }
         }
-        // Stacked paper edge rim: warm white paper-core glint + fine dark separator on oblique thick sheets
-        if (stackSpan >= 2 && !heavyModel && Math.abs(first.camNormal?.z ?? 1) < 0.96) {
-          ctx.strokeStyle = isDark ? 'rgba(245,240,232,0.42)' : 'rgba(255,250,242,0.68)';
-          ctx.lineWidth = 1.65;
-          ctx.stroke();
-          ctx.strokeStyle = isDark ? 'rgba(0,0,0,0.42)' : 'rgba(58,40,24,0.34)';
-          ctx.lineWidth = 0.72;
-          ctx.stroke();
-        } else {
-          ctx.strokeStyle = first.shaded.borderStroke;
-          ctx.lineWidth = 0.82;
-          ctx.stroke();
-        }
+        ctx.strokeStyle = first.shaded.borderStroke;
+        ctx.lineWidth = 0.55;
+        ctx.stroke();
       }
 
       if (hasFold) {
+        ctx.save();
         ctx.beginPath();
         for (let r = idx; r < end; r++) {
           const it = drawSeq[r];
@@ -1967,36 +2079,19 @@ export function renderOrigami3D(ctx, width, height, frameData, options = {}) {
           const kinds = it.edgeKinds;
           for (let e = 0; e < pts.length; e++) {
             if (kinds[e] === 'fold') {
-              if ((it.rimPartner && it.rimPartner[e]) || (it.hasCurvedSpine && it.hasCurvedSpine[e])) continue;
+              if (it.hasCurvedSpine && it.hasCurvedSpine[e]) continue;
               const a = pts[e], b = pts[(e + 1) % pts.length];
               ctx.moveTo(a.x, a.y);
               ctx.lineTo(b.x, b.y);
             }
           }
         }
+        ctx.globalAlpha = 0.48;
         ctx.strokeStyle = first.shaded.foldStroke;
-        ctx.lineWidth = 0.88;
+        ctx.lineWidth = 0.6;
         ctx.stroke();
-
-        // Subtle soft paper-bend catchlight along folded ridges
-        ctx.strokeStyle = first.shaded.foldHighlight;
-        ctx.lineWidth = 0.55;
-        ctx.stroke();
+        ctx.restore();
       }
-
-      // Pass 4d: flat folds — the sheet wraps round the fold line in one rounded bend that
-      // joins the two layers (drawn once both of them are down, so the upper one covers it right)
-      for (let r = idx; r < end; r++) {
-        const it = drawSeq[r];
-        if (it.rimPartner) {
-          for (let e = 0; e < it.rimPartner.length; e++) {
-            if (it.hasCurvedSpine && it.hasCurvedSpine[e]) continue;
-            const pr = it.rimPartner[e];
-            if (pr && pr.item._drawn) drawFoldRim(it, e, pr);
-          }
-        }
-      }
-      for (let r = idx; r < end; r++) drawSeq[r]._drawn = true;
 
       idx = end;
     }

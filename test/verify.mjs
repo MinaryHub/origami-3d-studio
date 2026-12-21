@@ -1547,5 +1547,108 @@ console.log('\n=== 26. Interactive 3D Techniques: Squash, Petal, Tuck & Swivel (
   console.log('  [OK] Squash, Petal, Tuck & Swivel techniques verified');
 }
 
+console.log('\n=== 27. Meeting Corners: Single-Corner Unfold & Single-Corner Fold (v2.5.0) ===');
+{
+  const uvAreaTotal = (faces) => faces.reduce((acc, f) => {
+    let a = 0;
+    for (let i = 0; i < f.uvs.length; i++) {
+      const p = f.uvs[i], q = f.uvs[(i + 1) % f.uvs.length];
+      a += p.u * q.v - q.u * p.v;
+    }
+    return acc + Math.abs(a) * 0.5;
+  }, 0);
+  const hasCornerAt = (faces, cx, cy, eps = 1e-2) =>
+    faces.some(f => f.pts.some(p => Math.hypot(p.x - cx, p.y - cy, p.z || 0) < eps));
+
+  // 27a. Blintz (4 corners meeting at (0, 0)): unfoldHints exposes 4 independent sub-flaps & unfolds ONE at a time
+  const blintzStep = {
+    type: 'multiFold',
+    label: 'Blintz Fold (4 Corners)',
+    folds: [
+      { p1: [0, 1], p2: [1, 0], side: 1, foldType: 'valley', angleDeg: 180, layerScope: 'all' },
+      { p1: [-1, 0], p2: [0, 1], side: 1, foldType: 'valley', angleDeg: 180, layerScope: 'all' },
+      { p1: [-1, 0], p2: [0, -1], side: -1, foldType: 'valley', angleDeg: 180, layerScope: 'all' },
+      { p1: [0, -1], p2: [1, 0], side: -1, foldType: 'valley', angleDeg: 180, layerScope: 'all' },
+    ],
+  };
+  const tlBlintz = compilePlanarTimeline({ width: 2, height: 2 }, [blintzStep]);
+  assert(tlBlintz.unfoldHints.length === 4, `27a: Blintz exposes 4 independent unfoldHints (got ${tlBlintz.unfoldHints.length})`);
+  const dests = tlBlintz.unfoldHints.map(h => h.pairs[0]?.unfolded).filter(Boolean);
+  assert(dests.length === 4, '27a: all 4 Blintz hints carry an unfolded corner destination');
+  for (const [cx, cy] of [[1, 1], [-1, 1], [-1, -1], [1, -1]]) {
+    assert(dests.some(d => Math.hypot(d.x - cx, d.y - cy) < 0.05), `27a: Blintz unfoldHints covers corner (${cx}, ${cy})`);
+  }
+  const hitTR = findUnfoldTargetForUV(tlBlintz, { u: 0.9, v: 0.9 });
+  assert(hitTR && hitTR.type === 'unfoldTarget' && Number.isInteger(hitTR.targetSubFoldIdx),
+    `27a: findUnfoldTargetForUV targets a specific Blintz sub-flap (got ${JSON.stringify(hitTR)})`);
+  const tlBlintzOne = compilePlanarTimeline({ width: 2, height: 2 }, [
+    blintzStep,
+    { type: 'unfoldTarget', targetFoldId: hitTR.targetFoldId, targetSubFoldIdx: hitTR.targetSubFoldIdx },
+  ]);
+  assert(Math.abs(uvAreaTotal(tlBlintzOne.finalState.faces) - 1.0) < 1e-4, '27a: unfolding 1 Blintz flap keeps UV area 1.0');
+  assert(hasCornerAt(tlBlintzOne.finalState.faces, 1, 1), '27a: TR corner (1, 1) restored flat');
+  assert(!hasCornerAt(tlBlintzOne.finalState.faces, -1, 1), '27a: TL corner remains folded');
+  assert(!hasCornerAt(tlBlintzOne.finalState.faces, -1, -1), '27a: BL corner remains folded');
+  assert(!hasCornerAt(tlBlintzOne.finalState.faces, 1, -1), '27a: BR corner remains folded');
+  assert(tlBlintzOne.unfoldHints.length === 3, `27a: 3 remaining Blintz unfoldHints after 1 unfolded (got ${tlBlintzOne.unfoldHints.length})`);
+
+  const tlBlintzRest = compilePlanarTimeline({ width: 2, height: 2 }, [
+    blintzStep,
+    { type: 'unfoldTarget', targetFoldId: hitTR.targetFoldId, targetSubFoldIdx: hitTR.targetSubFoldIdx },
+    { type: 'unfoldLast' },
+  ]);
+  assert(tlBlintzRest.activeFoldCount === 0 && Math.abs(uvAreaTotal(tlBlintzRest.finalState.faces) - 1.0) < 1e-4,
+    '27a: unfoldLast cleanly unfolds remaining 3 Blintz flaps to flat 1.0 square');
+
+  // 27b. Two separate steps meeting at (0, 0): unfold either one & fold just one corner
+  const twoSteps = [
+    { type: 'valley', p1: [0, 1], p2: [1, 0], side: 1, angleDeg: 180 },
+    { type: 'valley', p1: [-1, 0], p2: [0, -1], side: -1, angleDeg: 180 },
+  ];
+  const tlTwo = compilePlanarTimeline({ width: 2, height: 2 }, twoSteps);
+  assert(tlTwo.unfoldHints.length === 2, `27b: 2 separate corners meeting at (0,0) expose 2 unfoldHints (got ${tlTwo.unfoldHints.length})`);
+  const tlTwoUnfoldFirst = compilePlanarTimeline({ width: 2, height: 2 }, [
+    ...twoSteps,
+    { type: 'unfoldTarget', targetFoldId: 0 },
+  ]);
+  assert(hasCornerAt(tlTwoUnfoldFirst.finalState.faces, 1, 1) && !hasCornerAt(tlTwoUnfoldFirst.finalState.faces, -1, -1),
+    '27b: unfolding first corner restores TR while keeping BL folded at (0, 0)');
+  const gTwo = suggestGrabLayer(tlTwo.finalState.faces, { x: 0, y: 0, z: 0 }, 1);
+  assert(gTwo !== null, `27b: suggestGrabLayer isolates top layer when 2 corners meet at (0,0) (got ${gTwo})`);
+  const trOnlyFold = compilePlanarStep(tlTwo.finalState, {
+    type: 'valley', p1: [0.25, -0.5], p2: [0.25, 0.5], side: -1, angleDeg: 180,
+    layerScope: 'top', targetLayer: gTwo, seedPoint: [0.08, 0.08],
+  });
+  assert(!trOnlyFold.blocked, '27b: single-corner fold on TR tip compiles unblocked');
+  assert(trOnlyFold.endState.faces.some(f => f.uvs.some(u => u.u < 0.05 && u.v < 0.05) && f.pts.some(p => Math.hypot(p.x, p.y) < 1e-2)),
+    '27b: BL corner remains undisturbed at (0, 0) while TR tip folds alone');
+
+  // 27c. Two side-by-side meeting corners without a base sheet beneath
+  const P = (x, y) => ({ x, y, z: 0 });
+  const U = (u, v) => ({ u, v });
+  const sideBySide = [
+    { pts: [P(0, 0), P(1, 0), P(0, 1)], uvs: [U(0, 0), U(0.5, 0), U(0, 0.5)], layer: 0 },
+    { pts: [P(0, 0), P(-1, 0), P(0, -1)], uvs: [U(1, 1), U(0.5, 1), U(1, 0.5)], layer: 0 },
+  ];
+  const sbsInfo = analyzeGrabPoint(sideBySide, P(0, 0), 1);
+  assert(sbsInfo[0].cornerCount === 2, `27c: analyzeGrabPoint reports cornerCount=2 (got ${sbsInfo[0].cornerCount})`);
+  assert(suggestGrabLayer(sideBySide, P(0, 0), 1) === 0, '27c: suggestGrabLayer isolates layer when 2 corners meet with no base sheet');
+
+  // 27d. Vertically stacked shared corner: explicit layerScope: 'top' folds only top sheet
+  const tlHalf = compilePlanarTimeline({ width: 2, height: 2 }, [
+    { type: 'valley', p1: [0, -1], p2: [0, 1], side: -1, angleDeg: 180 },
+  ]);
+  const topCornerFold = compilePlanarStep(tlHalf.finalState, {
+    type: 'valley', p1: [-1, 0.2], p2: [-0.2, 1], side: 1, angleDeg: 180,
+    layerScope: 'top', targetLayer: 0.5, seedPoint: [-1, 1],
+  });
+  assert(!topCornerFold.blocked, '27d: stacked corner top-only fold compiles unblocked');
+  const bottomStillThere = topCornerFold.endState.faces.some(f => f.layer < 0 && f.pts.some(p => Math.hypot(p.x - (-1), p.y - 1) < 1e-2));
+  const topFoldedAway = !topCornerFold.endState.faces.some(f => f.layer >= 0 && f.pts.some(p => Math.hypot(p.x - (-1), p.y - 1) < 1e-2));
+  assert(bottomStillThere && topFoldedAway, '27d: top-layer corner folds alone while bottom corner (-1, 1) stays flat');
+
+  console.log('  [OK] Meeting corners single-flap unfold & single-corner fold verified');
+}
+
 console.log(`\nSUMMARY: ${passed} passed, ${failed} failed`);
 if (failed > 0) process.exit(1);
