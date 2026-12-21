@@ -3563,4 +3563,412 @@ details.panel-fold > summary .fold-summary { margin-left: 0; }
   overflow-wrap: break-word;
 }
 
+/* ---- v2.3.0: Fold Style Visual Cards, Inline How-To Guide & Fold Guide Modal ---- */
+.section-help-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 1px solid var(--border, rgba(120, 100, 80, 0.22));
+  background: var(--card, #ffffff);
+  color: var(--muted-foreground, #57534e);
+  font-size: 10.5px;
+  font-weight: 650;
+  padding: 2px 8px 2px 6px;
+  border-radius: 999px;
+  cursor: pointer;
+  text-transform: none;
+  letter-spacing: 0;
+  transition: all 0.14s ease;
+}
+.section-help-btn:hover {
+  border-color: #cf4436;
+  color: #cf4436;
+  background: rgba(207, 68, 54, 0.06);
+}
+.section-help-btn .help-ico {
+  display: block;
+  flex-shrink: 0;
+}
+
+.fold-style-card {
+  border: 1px solid var(--border, rgba(120, 100, 80, 0.16));
+  background: var(--card, #ffffff);
+  border-radius: 10px;
+  padding: 10px 10px;
+  gap: 7px;
+}
+.style-sub-label {
+  margin-top: 2px;
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--muted-foreground, #78716c);
+  letter-spacing: 0.02em;
+}
+.style-basic-seg {
+  gap: 4px;
+  background: transparent;
+  padding: 0;
+}
+.style-basic-seg .style-btn,
+.style-skill-grid .style-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  padding: 7px 4px 6px;
+  border-radius: 8px;
+  border: 1px solid var(--border, rgba(120, 100, 80, 0.2));
+  background: var(--background, #f8f5ef);
+  color: var(--foreground, #292524);
+  font-size: 11px;
+  font-weight: 650;
+  line-height: 1.2;
+  cursor: pointer;
+  transition: all 0.14s ease;
+  white-space: nowrap;
+}
+.style-basic-seg .style-btn:hover,
+.style-skill-grid .style-btn:hover {
+  border-color: rgba(207, 68, 54, 0.45);
+  background: rgba(207, 68, 54, 0.05);
+}
+.style-basic-seg .style-btn.active,
+.style-skill-grid .style-btn.active {
+  background: #cf4436;
+  border-color: #cf4436;
+  color: #ffffff;
+  box-shadow: 0 2px 6px rgba(207, 68, 54, 0.24);
+}
+.style-ico {
+  display: block;
+  flex-shrink: 0;
+}
+.style-skill-grid {
+  gap: 5px;
+}
+.style-skill-grid .style-btn {
+  flex-direction: row;
+  justify-content: flex-start;
+  gap: 6px;
+  padding: 7px 8px;
+  font-size: 11.2px;
+}
+
+/* Inline How-To Card beneath Fold Style grid */
+.tool-guide-card {
+  margin-top: 2px;
+  padding: 9px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(207, 68, 54, 0.24);
+  background: rgba(207, 68, 54, 0.045);
+  font-size: 11.5px;
+  line-height: 1.42;
+  color: var(--foreground, #292524);
+  word-break: keep-all;
+  overflow-wrap: break-word;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.tg-head {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.tg-title {
+  font-size: 12px;
+  font-weight: 750;
+  color: #b43628;
+}
+.tg-use {
+  font-size: 11px;
+  color: var(--muted-foreground, #57534e);
+}
+.tg-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.tg-step {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  font-size: 11px;
+}
+.tg-num {
+  flex-shrink: 0;
+  width: 16px;
+  height: 16px;
+  border-radius: 999px;
+  background: #cf4436;
+  color: #ffffff;
+  font-size: 10px;
+  font-weight: 700;
+  display: inline-grid;
+  place-items: center;
+  margin-top: 1px;
+}
+.tool-guide-warn {
+  padding: 5px 8px;
+  border-radius: 6px;
+  background: rgba(217, 119, 6, 0.12);
+  border: 1px solid rgba(217, 119, 6, 0.3);
+  color: #92400e;
+  font-size: 10.8px;
+  font-weight: 600;
+}
+.tool-guide-actions {
+  display: flex;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+.tg-action-btn {
+  flex: 1;
+  min-width: 96px;
+  border: 1px solid var(--border, rgba(120, 100, 80, 0.24));
+  background: var(--card, #ffffff);
+  color: var(--foreground, #292524);
+  font-size: 11px;
+  font-weight: 650;
+  padding: 5px 8px;
+  border-radius: 7px;
+  cursor: pointer;
+  transition: all 0.13s ease;
+  white-space: nowrap;
+}
+.tg-action-btn:hover {
+  border-color: #cf4436;
+  color: #cf4436;
+}
+.tg-action-btn.primary {
+  background: #cf4436;
+  border-color: #cf4436;
+  color: #ffffff;
+}
+.tg-action-btn.primary:hover {
+  background: #b9382b;
+  color: #ffffff;
+}
+
+/* Recommended skill highlight dot in floating ready-line context bar */
+.ctx-chip.ctx-rec {
+  position: relative;
+  border-color: rgba(15, 118, 110, 0.48);
+  background: rgba(15, 118, 110, 0.1);
+  color: #0f766e;
+  font-weight: 700;
+}
+.ctx-chip.ctx-rec::before {
+  content: '';
+  display: inline-block;
+  width: 5px;
+  height: 5px;
+  border-radius: 999px;
+  background: #0d9488;
+  margin-right: 4px;
+  vertical-align: middle;
+}
+.ctx-chip.ctx-rec.active-skill {
+  background: #0f766e;
+  color: #ffffff;
+  border-color: #0f766e;
+}
+.ctx-chip.ctx-rec.active-skill::before {
+  background: #ffffff;
+}
+
+/* Fold Guide Modal */
+.fold-guide-card-modal {
+  max-width: 680px;
+  width: min(94vw, 680px);
+  max-height: 86vh;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+.fold-guide-body {
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding-right: 2px;
+}
+.fg-sec-title {
+  font-size: 11.5px;
+  font-weight: 750;
+  color: var(--muted-foreground, #78716c);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  margin-bottom: 6px;
+}
+.fg-gestures-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 8px;
+}
+.fg-gesture-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 9px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--border, rgba(120, 100, 80, 0.16));
+  background: var(--background, #f8f5ef);
+  word-break: keep-all;
+  overflow-wrap: break-word;
+}
+.fg-g-ico {
+  flex-shrink: 0;
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  background: rgba(207, 68, 54, 0.1);
+  color: #cf4436;
+  display: grid;
+  place-items: center;
+}
+.fg-g-title {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--foreground, #1f1b18);
+  margin-bottom: 2px;
+}
+.fg-g-desc {
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--muted-foreground, #57534e);
+}
+.fg-tech-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.fg-tech-item {
+  display: grid;
+  grid-template-columns: 38px 1fr auto;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 11px;
+  border-radius: 10px;
+  border: 1px solid var(--border, rgba(120, 100, 80, 0.16));
+  background: var(--background, #f8f5ef);
+  word-break: keep-all;
+  overflow-wrap: break-word;
+}
+.fg-t-ico {
+  width: 38px;
+  height: 38px;
+  border-radius: 9px;
+  background: var(--card, #ffffff);
+  border: 1px solid var(--border, rgba(120, 100, 80, 0.18));
+  color: #cf4436;
+  display: grid;
+  place-items: center;
+}
+.fg-t-title {
+  font-size: 12.5px;
+  font-weight: 750;
+  color: var(--foreground, #1f1b18);
+}
+.fg-t-use {
+  font-size: 11px;
+  color: var(--muted-foreground, #57534e);
+  margin-top: 1px;
+}
+.fg-t-how {
+  font-size: 10.8px;
+  color: var(--muted-foreground, #57534e);
+  margin-top: 3px;
+  opacity: 0.92;
+}
+.fg-t-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.fg-t-actions .tg-action-btn {
+  min-width: 78px;
+  padding: 4px 8px;
+  font-size: 10.8px;
+}
+
+/* Dark mode parity */
+:root.dark .fold-style-card {
+  background: #232026;
+  border-color: rgba(255, 255, 255, 0.1);
+}
+:root.dark .style-basic-seg .style-btn,
+:root.dark .style-skill-grid .style-btn {
+  background: #2c2831;
+  border-color: rgba(255, 255, 255, 0.12);
+  color: #f5f5f4;
+}
+:root.dark .style-basic-seg .style-btn.active,
+:root.dark .style-skill-grid .style-btn.active {
+  background: #cf4436;
+  border-color: #cf4436;
+  color: #ffffff;
+}
+:root.dark .tool-guide-card {
+  background: rgba(207, 68, 54, 0.12);
+  border-color: rgba(248, 113, 113, 0.3);
+  color: #f5f5f4;
+}
+:root.dark .tg-title { color: #fca5a5; }
+:root.dark .tg-use { color: #d6d3d1; }
+:root.dark .tool-guide-warn {
+  background: rgba(245, 158, 11, 0.14);
+  border-color: rgba(245, 158, 11, 0.34);
+  color: #fcd34d;
+}
+:root.dark .tg-action-btn {
+  background: #2c2831;
+  border-color: rgba(255, 255, 255, 0.14);
+  color: #f5f5f4;
+}
+:root.dark .ctx-chip.ctx-rec {
+  background: rgba(45, 212, 191, 0.14);
+  border-color: rgba(45, 212, 191, 0.42);
+  color: #5eead4;
+}
+:root.dark .fg-gesture-item,
+:root.dark .fg-tech-item {
+  background: #232026;
+  border-color: rgba(255, 255, 255, 0.1);
+}
+:root.dark .fg-t-ico {
+  background: #2c2831;
+  border-color: rgba(255, 255, 255, 0.12);
+  color: #fca5a5;
+}
+:root.dark .fg-g-title,
+:root.dark .fg-t-title { color: #fafaf9; }
+:root.dark .fg-g-desc,
+:root.dark .fg-t-use,
+:root.dark .fg-t-how { color: #d6d3d1; }
+:root.dark .section-help-btn {
+  background: #2c2831;
+  border-color: rgba(255, 255, 255, 0.14);
+  color: #d6d3d1;
+}
+:root.dark .section-help-btn:hover {
+  border-color: #f87171;
+  color: #fca5a5;
+}
+
+@media (max-width: 580px) {
+  .fg-gestures-grid {
+    grid-template-columns: 1fr;
+  }
+  .fg-tech-item {
+    grid-template-columns: 34px 1fr;
+  }
+  .fg-t-actions {
+    grid-column: 1 / -1;
+    flex-direction: row;
+  }
+}
+
 

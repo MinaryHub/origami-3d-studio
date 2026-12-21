@@ -5,7 +5,7 @@
 //           Mobile Bottom Sheet Drawer, Timeline Scrubber & Full-Process GIF
 // ============================================================================
 
-import { v3, sub, dot, cross, norm, polyNormal, screenToPlane, worldToCamera, projectPoint, splitPolygonByPlane } from './math3d.js';
+import { v3, sub, dot, cross, norm, polyNormal, polyArea3D, screenToPlane, worldToCamera, projectPoint, splitPolygonByPlane } from './math3d.js';
 import { compilePlanarTimeline, compilePlanarStep, computeSnapPoints, computeAngleBisectorTargets, getScaleTicks, analyzeLineFoldSides, createInitialPaper, estimateBendRadius, bendTipOffset, paperAreaBySide, suggestGrabLayer, findUnfoldTargetForUV, uvPolyCentroid } from './planarEngine.js';
 import { ORIGAMI_CATALOG, PAPER_PRESETS } from './kinematicModels.js';
 import { renderOrigami3D, renderCreasePattern2D, computeLayerThick, isScreenPointOccluded, pick3DCreaseAtPoint, PAPER_PATTERNS } from './renderer3d.js';
@@ -240,6 +240,7 @@ export function initOrigamiStudio() {
     }
     applyStaticI18n();
     renderPaperSwatches();
+    if ($('fold-guide-modal')?.classList.contains('open')) renderFoldGuideModal();
     syncUI();
   }
 
@@ -576,14 +577,25 @@ export function initOrigamiStudio() {
     syncUI();
   }
 
+  function syncOptionsSummary() {
+    if (!$('options-summary')) return;
+    const parts = [];
+    if (state.freeAngle !== 180) parts.push(`${state.freeAngle}°`);
+    if (state.lineScaleMode !== 'tenth') parts.push(state.lineScaleMode === 'third' ? t('scaleThird') : t('scaleEighth'));
+    if (state.freeLayerScope === 'top') parts.push(t('layerTop'));
+    else if (state.freeLayerScope === 'bottom') parts.push(t('layerBottom'));
+    if (state.freeInteractMode === 'line') parts.push(t('inputLineOnly'));
+    else if (state.freeInteractMode === 'orbit') parts.push(t('inputOrbitOnly'));
+    $('options-summary').textContent = parts.length ? parts.join(' · ') : t('optDefault');
+    $('options-summary').classList.toggle('has-active', parts.length > 0);
+  }
+
   function setFreeAngle(deg) {
     const clamped = Math.max(15, Math.min(180, Math.round(Number(deg) || 180)));
     state.freeAngle = clamped;
     if ($('free-angle-slider')) $('free-angle-slider').value = String(clamped);
     if ($('free-angle-val')) $('free-angle-val').textContent = `${clamped}°`;
-    if ($('options-summary')) {
-      $('options-summary').textContent = `${clamped}°${state.freeMirror ? ' · ' + t('mirrorShort') : ''}`;
-    }
+    syncOptionsSummary();
     document.querySelectorAll('[data-angle]').forEach(b => {
       b.classList.toggle('active', Number(b.dataset.angle) === clamped);
     });
@@ -621,6 +633,205 @@ export function initOrigamiStudio() {
 
   function closeShortcutsModal() {
     if ($('shortcuts-modal')) $('shortcuts-modal').classList.remove('open');
+  }
+
+  // ---- v2.3.0: Fold Style Discoverability, Inline How-To Card, Demos & Fold Guide Modal ----
+  const TOOL_DEMO_MODEL_MAP = {
+    fold: 'tech-valley',
+    precrease: 'tech-precrease',
+    pleat: 'tech-pleat',
+    insideReverse: 'tech-reverse',
+    outsideReverse: 'tech-outside-reverse',
+    sink: 'tech-open-sink',
+    rabbitEar: 'tech-rabbit-ear',
+  };
+
+  const TOOL_ICON_SVGS = {
+    fold: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h10l6 6v8H4Z"/><path d="M14 5v6h6"/></svg>',
+    precrease: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="1.5"/><path d="M5 19 19 5" stroke-dasharray="2.8 2.8"/></svg>',
+    pleat: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 16 8.5 8l7 8L21 8"/></svg>',
+    insideReverse: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 18 11 6l5 6-4 6"/><path d="M19 6 14 11m0-3.5V11h3.5"/></svg>',
+    outsideReverse: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 18 11 8l4 10"/><path d="M7 8a6 6 0 0 1 11 2.5"/><path d="M19.5 7.5 18 11l-3.2-1.6"/></svg>',
+    sink: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 18 9 11h6l5 7"/><path d="M12 4v10m-3-3 3 3 3-3"/></svg>',
+    rabbitEar: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4 4 19h16Z"/><path d="M12 4v10m-8 5 8-5m8 5-8-5" stroke-dasharray="2.4 2.2"/></svg>',
+  };
+
+  const GESTURE_ICON_SVGS = [
+    '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 19 19 5"/><path d="M12 5h7v7"/></svg>',
+    '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12h16" stroke-dasharray="3 3"/><rect x="7" y="4" width="10" height="5" rx="2.5"/></svg>',
+    '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v18"/><path d="m8 7 4-4 4 4"/><path d="m8 17 4 4 4-4"/></svg>',
+    '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 14 4 9l5-5"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/></svg>',
+  ];
+
+  function getCurrentMaxStackLayers() {
+    const faces = state.compiledPlanar?.finalState?.faces;
+    if (!Array.isArray(faces) || faces.length === 0) return 1;
+    const layers = new Set();
+    for (const f of faces) layers.add(Math.round(f.layer || 0));
+    return Math.max(1, layers.size);
+  }
+
+  function detectLineHasTriangle(p1, p2, surfNormal) {
+    if (!p1 || !p2 || !state.compiledPlanar?.finalState?.faces?.length) return false;
+    const nrm = computeLinePlaneNormal(p1, p2, surfNormal);
+    const faces = state.compiledPlanar.finalState.faces;
+    const maxLayer = Math.max(...faces.map(f => f.layer || 0));
+    const topFaces = faces.filter(f => (f.layer || 0) >= maxLayer - 0.5);
+    for (const f of topFaces) {
+      const { pos, neg } = splitPolygonByPlane(f.pts, f.uvs, p1, nrm);
+      if (pos && pos.pts.length === 3 && polyArea3D(pos.pts) > 0.015) return true;
+      if (neg && neg.pts.length === 3 && polyArea3D(neg.pts) > 0.015) return true;
+    }
+    return false;
+  }
+
+  let lastToolGuideSig = '';
+  function syncToolGuideCard() {
+    const card = $('tool-guide-card');
+    if (!card) return;
+    const isPlain = state.freeTool === 'valley' || state.freeTool === 'mountain';
+    const hide = state.mode !== 'free' || state.freeInteractMode === 'cut' || isPlain;
+    if (hide) {
+      card.style.display = 'none';
+      lastToolGuideSig = '';
+      return;
+    }
+    const guides = UI_STRINGS[state.lang]?.toolGuide || {};
+    const g = guides[state.freeTool];
+    if (!g) {
+      card.style.display = 'none';
+      lastToolGuideSig = '';
+      return;
+    }
+    const needsPrep = !!g.needsMulti && getCurrentMaxStackLayers() < 2;
+    const sig = `${state.lang}|${state.freeTool}|${needsPrep ? 1 : 0}`;
+    card.style.display = 'flex';
+    if (sig === lastToolGuideSig) return;
+    lastToolGuideSig = sig;
+    card.innerHTML = `
+      <div class="tg-head">
+        <div class="tg-title">${g.title}</div>
+        <div class="tg-use">${g.useCase}</div>
+      </div>
+      <div class="tg-steps">
+        <div class="tg-step"><span class="tg-num">1</span><span>${g.step1}</span></div>
+        <div class="tg-step"><span class="tg-num">2</span><span>${g.step2}</span></div>
+      </div>
+      ${needsPrep ? `<div class="tool-guide-warn">${t('toolNeedsMultiHint')}</div>` : ''}
+      <div class="tool-guide-actions">
+        ${needsPrep ? `<button id="btn-tool-prep-demo" class="tg-action-btn primary" type="button" data-tool-prep="${state.freeTool}">${t('btnPrepDemo')}</button>` : ''}
+        <button id="btn-tool-watch-demo" class="tg-action-btn" type="button" data-tool-demo="${state.freeTool}">${t('btnWatch3dDemo')}</button>
+      </div>
+    `;
+  }
+
+  function watchToolDemo(tool) {
+    closeFoldGuideModal();
+    closeSheet();
+    const targetId = TOOL_DEMO_MODEL_MAP[tool] || 'tech-valley';
+    selectLibraryModel(targetId, true);
+    showToast(t('toastDemoOpened'), 2600);
+  }
+
+  function prepareDemoForTool(tool) {
+    finishSettleNow();
+    if (state.freeSteps.length > 0) {
+      state.freeResetBackup = {
+        steps: JSON.parse(JSON.stringify(state.freeSteps)),
+        redo: JSON.parse(JSON.stringify(state.freeRedo)),
+        title: state.freeTitle,
+        paper: JSON.parse(JSON.stringify(state.freePaper)),
+      };
+    }
+    const hw = (state.freePaper?.width || 2) * 0.5;
+    const hh = (state.freePaper?.height || 2) * 0.5;
+    state.freeSteps = [{
+      type: 'valley',
+      p1: [-hw, hh],
+      p2: [hw, -hh],
+      side: 1,
+      angleDeg: 180,
+      labelEn: 'Diagonal Half Fold (Sample)',
+      labelKo: '대각선 반 접기 (예시)',
+      techniqueEn: 'Valley Fold',
+      techniqueKo: '계곡 접기',
+    }];
+    state.freeRedo = [];
+    state.freeInteractMode = 'smart';
+    state.freeTool = tool;
+    state.dismissedPostFoldStepIdx = -1;
+    clearInteractiveDraft();
+    rebuildCompiledTimeline();
+    state.playing = false;
+    state.playPos = state.freeSteps.length;
+    const bounds = getCurrentPaperBounds();
+    state.targetCamera = {
+      yaw: 0.25,
+      pitch: 0.18,
+      distance: idealDistanceForRadius(bounds.radius),
+      target: bounds.center,
+    };
+    saveFreeDraft();
+    syncUI();
+    showToast(t('toastPrepDemo'), 2800);
+  }
+
+  function renderFoldGuideModal() {
+    const body = $('fold-guide-body');
+    if (!body) return;
+    const gestures = UI_STRINGS[state.lang]?.fgGestures || [];
+    const guides = UI_STRINGS[state.lang]?.toolGuide || {};
+    const toolOrder = ['fold', 'precrease', 'pleat', 'insideReverse', 'outsideReverse', 'sink', 'rabbitEar'];
+    body.innerHTML = `
+      <div>
+        <div class="fg-sec-title">${t('fgSecGestures')}</div>
+        <div class="fg-gestures-grid">
+          ${gestures.map((g, i) => `
+            <div class="fg-gesture-item">
+              <div class="fg-g-ico">${GESTURE_ICON_SVGS[i] || ''}</div>
+              <div>
+                <div class="fg-g-title">${g.title}</div>
+                <div class="fg-g-desc">${g.desc}</div>
+              </div>
+            </div>
+          `).join('')}
+        </div>
+      </div>
+      <div>
+        <div class="fg-sec-title">${t('fgSecTechniques')}</div>
+        <div class="fg-tech-list">
+          ${toolOrder.map((key) => {
+            const info = guides[key];
+            if (!info) return '';
+            return `
+              <div class="fg-tech-item">
+                <div class="fg-t-ico">${TOOL_ICON_SVGS[key] || ''}</div>
+                <div>
+                  <div class="fg-t-title">${info.title}</div>
+                  <div class="fg-t-use">${info.useCase}</div>
+                  <div class="fg-t-how">① ${info.step1} &nbsp;② ${info.step2}</div>
+                </div>
+                <div class="fg-t-actions">
+                  <button class="tg-action-btn primary" type="button" data-guide-use="${key}">${t('btnUseTool')}</button>
+                  <button class="tg-action-btn" type="button" data-guide-demo="${key}">${t('btnWatch3dDemo')}</button>
+                </div>
+              </div>
+            `;
+          }).join('')}
+        </div>
+      </div>
+    `;
+  }
+
+  function openFoldGuideModal() {
+    closeSheet();
+    renderFoldGuideModal();
+    if ($('fold-guide-modal')) $('fold-guide-modal').classList.add('open');
+    if ($('fold-guide-body')) $('fold-guide-body').scrollTop = 0;
+  }
+
+  function closeFoldGuideModal() {
+    if ($('fold-guide-modal')) $('fold-guide-modal').classList.remove('open');
   }
 
   // ---- Active Work Helpers ----
@@ -3960,7 +4171,8 @@ export function initOrigamiStudio() {
     if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT' || e.target.tagName === 'TEXTAREA') {
       // Escape still closes an open dialog or blurs search input cleanly.
       if (e.key === 'Escape') {
-        if ($('shortcuts-modal')?.classList.contains('open')) { e.target.blur(); closeShortcutsModal(); }
+        if ($('fold-guide-modal')?.classList.contains('open')) { e.target.blur(); closeFoldGuideModal(); }
+        else if ($('shortcuts-modal')?.classList.contains('open')) { e.target.blur(); closeShortcutsModal(); }
         else if ($('gif-modal')?.classList.contains('open')) { e.target.blur(); closeGifModal(); }
         else if ($('works-modal')?.classList.contains('open')) { e.target.blur(); closeWorksModal(); }
         else if ($('cp-modal')?.classList.contains('open')) { e.target.blur(); closeCpModal(); }
@@ -3997,6 +4209,7 @@ export function initOrigamiStudio() {
     const key = e.key.toLowerCase();
 
     if (e.key === 'Escape') {
+      if ($('fold-guide-modal')?.classList.contains('open')) { closeFoldGuideModal(); return; }
       if ($('shortcuts-modal')?.classList.contains('open')) { closeShortcutsModal(); return; }
       if ($('gif-modal')?.classList.contains('open')) { closeGifModal(); return; }
       if ($('works-modal')?.classList.contains('open')) { closeWorksModal(); return; }
@@ -4462,8 +4675,10 @@ export function initOrigamiStudio() {
       bar.style.display = 'flex';
       const sides = getCurrentLineSides();
       const hasMulti = (sides?.pos?.layerCount || 0) >= 2 || (sides?.neg?.layerCount || 0) >= 2;
+      const hasTri = detectLineHasTriangle(state.pickP1, state.pickP2, state.pickSurfaceNormal);
       const showStackSkills = hasMulti || ['insideReverse', 'outsideReverse', 'sink'].includes(state.freeTool);
-      const sig = `ready:${state.lang}:${showStackSkills ? 1 : 0}`;
+      const recLbl = t('ctxRecBadge');
+      const sig = `ready:${state.lang}:${showStackSkills ? 1 : 0}:${hasMulti ? 1 : 0}:${hasTri ? 1 : 0}`;
       if (sig !== lastCtxBarSig) {
         lastCtxBarSig = sig;
         bar.innerHTML = `
@@ -4476,11 +4691,11 @@ export function initOrigamiStudio() {
           <span class="ctx-sep"></span>
           <button class="ctx-chip" data-ctx-skill="fold">${t('ctxSkillFold')}</button>
           ${showStackSkills ? `
-            <button class="ctx-chip" data-ctx-skill="insideReverse">${t('ctxSkillInRev')}</button>
-            <button class="ctx-chip" data-ctx-skill="outsideReverse">${t('ctxSkillOutRev')}</button>
-            <button class="ctx-chip" data-ctx-skill="sink">${t('ctxSkillSink')}</button>
+            <button class="ctx-chip${hasMulti ? ' ctx-rec' : ''}" data-ctx-skill="insideReverse"${hasMulti ? ` title="${recLbl}: ${t('toolInRevName')}"` : ''}>${t('ctxSkillInRev')}</button>
+            <button class="ctx-chip${hasMulti ? ' ctx-rec' : ''}" data-ctx-skill="outsideReverse"${hasMulti ? ` title="${recLbl}: ${t('toolOutRevName')}"` : ''}>${t('ctxSkillOutRev')}</button>
+            <button class="ctx-chip${hasMulti ? ' ctx-rec' : ''}" data-ctx-skill="sink"${hasMulti ? ` title="${recLbl}: ${t('toolSinkName')}"` : ''}>${t('ctxSkillSink')}</button>
           ` : ''}
-          <button class="ctx-chip" data-ctx-skill="rabbitEar">${t('ctxSkillRabbit')}</button>
+          <button class="ctx-chip${hasTri ? ' ctx-rec' : ''}" data-ctx-skill="rabbitEar"${hasTri ? ` title="${recLbl}: ${t('toolRabbitName')}"` : ''}>${t('ctxSkillRabbit')}</button>
           <button class="ctx-chip" data-ctx-skill="pleat">${t('ctxSkillPleat')}</button>
           <button class="ctx-chip ctx-cancel" data-ctx-clear="1" aria-label="Cancel">✕</button>
         `;
@@ -4635,12 +4850,29 @@ export function initOrigamiStudio() {
         textEl.textContent = t('bannerCutIdle');
       }
     } else {
+      const toolBannerMap = {
+        precrease: 'bannerToolPrecrease',
+        pleat: 'bannerToolPleat',
+        insideReverse: 'bannerToolInRev',
+        outsideReverse: 'bannerToolOutRev',
+        sink: 'bannerToolSink',
+        rabbitEar: 'bannerToolRabbit',
+      };
+      const toolNameMap = {
+        precrease: 'toolPrecreaseName',
+        insideReverse: 'toolInRevName',
+        outsideReverse: 'toolOutRevName',
+        sink: 'toolSinkName',
+        rabbitEar: 'toolRabbitName',
+      };
       if (state.angleScrubActive) {
         textEl.textContent = t('bannerHoldAngle', state.angleScrubDeg);
       } else if (state.freeTool === 'pleat' && (state.pleatFirstLine || (state.pickP1 && state.pickP2))) {
         textEl.textContent = t('bannerPleatLine2');
       } else if (!state.pickP1) {
-        if (isSmartMode() && state.hoverCorner) {
+        if (toolBannerMap[state.freeTool]) {
+          textEl.textContent = t(toolBannerMap[state.freeTool]);
+        } else if (isSmartMode() && state.hoverCorner) {
           textEl.textContent = t('bannerSmartCornerHover');
         } else if (isSmartMode()) {
           textEl.textContent = canUnfold
@@ -4653,6 +4885,8 @@ export function initOrigamiStudio() {
         }
       } else if (!state.pickP2) {
         textEl.textContent = t('bannerLine2');
+      } else if (toolNameMap[state.freeTool]) {
+        textEl.textContent = t('bannerLine3Skill', t(toolNameMap[state.freeTool]));
       } else {
         const sides = getCurrentLineSides();
         const hasMulti = (sides?.pos?.layerCount || 0) >= 2 || (sides?.neg?.layerCount || 0) >= 2;
@@ -4897,27 +5131,9 @@ export function initOrigamiStudio() {
       if ($('free-angle-slider')) $('free-angle-slider').value = String(state.freeAngle);
       if ($('free-angle-val')) $('free-angle-val').textContent = `${state.freeAngle}°`;
 
-      // Summary badge on Advanced & Fine Angle accordion shows active specialist state at a glance
-      if ($('options-summary')) {
-        const advToolNames = {
-          precrease: t('toolPrecreaseName'),
-          pleat: t('toolPleatName'),
-          insideReverse: t('toolInRevName'),
-          outsideReverse: t('toolOutRevName'),
-          sink: t('toolSinkName'),
-          rabbitEar: t('toolRabbitName'),
-        };
-        const parts = [];
-        if (advToolNames[state.freeTool]) parts.push(advToolNames[state.freeTool]);
-        if (state.freeAngle !== 180) parts.push(`${state.freeAngle}°`);
-        if (state.lineScaleMode !== 'tenth') parts.push(state.lineScaleMode === 'third' ? t('scaleThird') : t('scaleEighth'));
-        if (state.freeLayerScope === 'top') parts.push(t('layerTop'));
-        else if (state.freeLayerScope === 'bottom') parts.push(t('layerBottom'));
-        if (state.freeInteractMode === 'line') parts.push(t('inputLineOnly'));
-        else if (state.freeInteractMode === 'orbit') parts.push(t('inputOrbitOnly'));
-        $('options-summary').textContent = parts.length ? parts.join(' · ') : t('optDefault');
-        $('options-summary').classList.toggle('has-active', parts.length > 0);
-      }
+      // Summary badge on Angle · Snap · Layers accordion reflects only controls inside that accordion
+      syncOptionsSummary();
+      syncToolGuideCard();
       if ($('paper-summary')) {
         const ps = state.freePaper || {};
         const presetKey = PAPER_SIZE_PRESETS[ps.presetId]?.nameKey;
@@ -6358,6 +6574,43 @@ export function initOrigamiStudio() {
   if ($('shortcuts-close-btn')) $('shortcuts-close-btn').addEventListener('click', closeShortcutsModal);
   if ($('shortcuts-modal')) {
     $('shortcuts-modal').addEventListener('click', (e) => { if (e.target === $('shortcuts-modal')) closeShortcutsModal(); });
+  }
+  // Fold Guide Modal & Inline Tool Guide Card controls
+  if ($('btn-fold-guide')) $('btn-fold-guide').addEventListener('click', openFoldGuideModal);
+  if ($('fold-guide-close-btn')) $('fold-guide-close-btn').addEventListener('click', closeFoldGuideModal);
+  if ($('fold-guide-modal')) {
+    $('fold-guide-modal').addEventListener('click', (e) => { if (e.target === $('fold-guide-modal')) closeFoldGuideModal(); });
+  }
+  if ($('fold-guide-body')) {
+    $('fold-guide-body').addEventListener('click', (e) => {
+      const useBtn = e.target.closest('[data-guide-use]');
+      if (useBtn) {
+        const tool = useBtn.dataset.guideUse;
+        closeFoldGuideModal();
+        if (state.mode !== 'free') switchMode('free');
+        state.freeInteractMode = 'smart';
+        setFoldTool(tool === 'fold' ? state.freeFoldDir : tool);
+        closeSheet();
+        return;
+      }
+      const demoBtn = e.target.closest('[data-guide-demo]');
+      if (demoBtn) {
+        watchToolDemo(demoBtn.dataset.guideDemo);
+      }
+    });
+  }
+  if ($('tool-guide-card')) {
+    $('tool-guide-card').addEventListener('click', (e) => {
+      const prepBtn = e.target.closest('[data-tool-prep]');
+      if (prepBtn) {
+        prepareDemoForTool(prepBtn.dataset.toolPrep);
+        return;
+      }
+      const demoBtn = e.target.closest('[data-tool-demo]');
+      if (demoBtn) {
+        watchToolDemo(demoBtn.dataset.toolDemo);
+      }
+    });
   }
 
   // Unified Export Studio Modal controls (GIF · PNG · SVG)
