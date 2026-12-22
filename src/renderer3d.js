@@ -1174,12 +1174,13 @@ export function renderOrigami3D(ctx, width, height, frameData, options = {}) {
     // thickness offset (layer * up, projected on the face normal facing the camera).
     const nCam = frontFacing ? normal : scale(normal, -1);
     const layerKey = (f.layer || 0) * dot(up, nCam);
+    const showFrontColor = frontFacing || !!f.bothColored;
     const shaded = shadePaperColor(
-      frontFacing ? frontRgb : backRgb,
+      showFrontColor ? frontRgb : backRgb,
       normal,
       viewDir,
       layerKey,
-      !frontFacing,
+      !showFrontColor,
       isDark,
       studioLights
     );
@@ -1204,7 +1205,7 @@ export function renderOrigami3D(ctx, width, height, frameData, options = {}) {
       avgZ: sumZ / camPts.length,
       layerKey,
       shaded,
-      frontFacing,
+      frontFacing: showFrontColor,
       isSpine: false,
       edgeKinds: new Array(f.pts.length).fill('fold'),
       origFace: f,

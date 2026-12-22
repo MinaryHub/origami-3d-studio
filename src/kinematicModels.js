@@ -838,7 +838,7 @@ const PAPER_CRANE_MODEL = {
     { label: '목과 꼬리 가늘게 접기', technique: '계곡 접기', desc: '아래쪽 두 갈래 다리의 양옆을 중심선으로 한 번 더 접어 날씬한 목과 꼬리를 만듭니다.' },
     { label: '목 & 꼬리 안쪽 뒤집어 접기', technique: '안쪽 뒤집어 접기', desc: '양옆 갈래를 안쪽 뒤집어 접기로 비스듬히 위로 세워 우아한 목과 꼬리를 만듭니다.' },
     { label: '머리/부리 안쪽 뒤집어 접기', technique: '안쪽 뒤집어 접기', desc: '목 끝부분을 다시 한 번 안쪽 뒤집어 접어 학의 머리와 부리를 완성합니다.' },
-    { label: '양쪽 날개 펼치기 (종이학 완성!)', technique: '3D 입체 성형', desc: '앞뒤 두 날개를 부드럽게 바깥쪽으로 펼쳐 입체 종이학을 완성합니다!' },
+    { label: '양쪽 날개 펼치기 (종이학 완성!)', technique: '3D 입체 성형', desc: '앞뒤 두 날개를 바깥쪽으로 부드럽게 당겨 펼치면 종이 장력으로 등이 볼록하게 부풀며 입체 종이학이 완성됩니다!' },
   ],
   evaluate(stepIdx, t) {
     const e = easeInOutCubic(t);
@@ -994,136 +994,197 @@ function evaluateCraneUpperSteps(stepIdx, e, creases) {
   const headT = stepIdx < 8 ? 0 : stepIdx === 8 ? e : 1.0;
   const wingT = stepIdx < 9 ? 0 : e;
 
-  // Body geometry (authentic Bird Base proportions, scaled cleanly to ~[-1.3, 1.3]):
-  // Center body diamond:
-  //   Waist left WL, Waist right WR, Front-body ridge BF, Back-body ridge BB, Bottom keel BK
-  const bodyW = 0.44 * (1 - 0.16 * narrowT) + 0.14 * wingT; // chest puffs gently when wings spread!
-  const bodyZ = 0.04 + 0.24 * wingT;                        // 3D inflated crane back!
-  const keelY = -0.34 + 0.08 * wingT;
-  const shoulderY = 0.16;
+  // --- INEXTENSIBLE PAPER-TENSION BODY KINEMATICS ---
+  // Pulling the two wings apart opens the front/back shoulders in +-Z (bodyZ).
+  // Because real paper does not stretch, conserving the diagonal shoulder-to-waist
+  // length draws NeckBase and TailBase INWARD along X, lifts the bottom Keel to
+  // conserve |Shoulder - Keel|, pops the central back diamond UPWARD into a 3D
+  // inflated pillow dome (BackApex), and subtly lifts the neck and tail!
+  const L_diag = 0.46 * (1 - 0.14 * narrowT);
+  const bodyZ = 0.018 + 0.305 * wingT;
+  const bodyW = Math.sqrt(Math.max(0.045, L_diag * L_diag - 0.62 * bodyZ * bodyZ));
+  const shoulderY = 0.15 - 0.03 * wingT;
+  const backApexY = shoulderY + 0.16 * Math.pow(wingT, 0.85);
+  const L_keel = 0.50;
+  const keelY = shoulderY - Math.sqrt(Math.max(0.06, L_keel * L_keel - bodyZ * bodyZ));
+  const waistY = -0.05 + 0.025 * wingT;
 
-  // Key body anchor vertices (left = tail side -X, right = neck/head side +X)
+  // Shared watertight body vertices (ZERO gaps between body, back dome, wings, neck & tail!)
   const F_center = v3(0, shoulderY, bodyZ);
   const B_center = v3(0, shoulderY, -bodyZ);
+  const BackApex = v3(0, backApexY, 0);
   const Keel = v3(0, keelY, 0);
-  const NeckBase = v3(bodyW, -0.05, 0);
-  const TailBase = v3(-bodyW, -0.05, 0);
+  const NeckBase = v3(bodyW, waistY, 0);
+  const TailBase = v3(-bodyW, waistY, 0);
 
-  // Side lower narrowing flaps (Step 6 animates them folding smoothly inward from wide Bird Base!)
+  // Side lower narrowing flaps guide width
   const legW = 0.34 * (1 - 0.56 * narrowT);
 
-  // --- NECK & HEAD (Right side, +X) ---
-  // Before Step 7 (reverseNeckT = 0): neck leg points straight DOWN along (-Y) at +X side!
-  // During Step 7: Inside Reverse Fold lifts neck from angle -82° up to +56° (graceful crane neck!)
-  const neckLen = 1.18;
-  const neckAng = (-82 + 138 * reverseNeckT) * DEG; // -82° -> +56°
+  // --- NECK & HEAD (Right side, +X — welded directly into body chest/waist pocket!) ---
+  const neckLen = 1.16;
+  const neckAng = (-82 + 134 * reverseNeckT + 7 * wingT) * DEG; // -82° -> +52° -> +59° on wing pull!
   const neckDir = v3(Math.cos(neckAng), Math.sin(neckAng), 0);
-  const neckPerp = v3(-Math.sin(neckAng), Math.cos(neckAng), 0);
+  const neckPerp = v3(-Math.sin(neckAng), Math.cos(neckAng), 0); // points upward-inward (toward back)
 
-  // Head/Beak pivot sits at 74% along the neck!
+  // Welded anchor points on body shoulders & keel so neck emerges seamlessly with zero gap
+  const neckRootF = lerp3(NeckBase, F_center, 0.24);
+  const neckRootB = lerp3(NeckBase, B_center, 0.24);
+  const neckRootLow = lerp3(NeckBase, Keel, 0.28);
+
   const headPivotFrac = 0.72;
   const HeadPivot = add(NeckBase, scale(neckDir, neckLen * headPivotFrac));
-  const neckHalfW = 0.11 * (1 - 0.35 * narrowT);
-  const NeckTopEdge = add(NeckBase, scale(neckPerp, neckHalfW));
-  const NeckBotEdge = add(NeckBase, scale(neckPerp, -neckHalfW));
+  const neckMid = add(NeckBase, scale(neckDir, neckLen * 0.36));
+  const neckHalfW = 0.105 * (1 - 0.32 * narrowT);
+  const neckMidOuter = add(neckMid, scale(neckPerp, -neckHalfW * 0.65)); // throat ridge (closed outer spine!)
+  const neckMidInner = add(neckMid, scale(neckPerp, neckHalfW * 0.78));  // upper V-channel edge
+  const HeadCrown = add(HeadPivot, scale(neckPerp, neckHalfW * 0.62));
+  const HeadThroat = add(HeadPivot, scale(neckPerp, -neckHalfW * 0.52));
 
-  // Beak tip: before Step 8 points straight along neckDir; during Step 8 Inside Reverse Folds forward-down (-125°)!
-  const beakLen = neckLen * (1 - headPivotFrac) * 1.12;
-  const beakAng = neckAng - (108 * headT) * DEG; // bends forward & slightly downward like a real crane beak!
+  // Beak tip: Inside Reverse Folds cleanly forward-down during Step 8!
+  const beakLen = neckLen * (1 - headPivotFrac) * 1.15;
+  const beakAng = neckAng - (112 * headT) * DEG;
   const BeakTip = add(HeadPivot, v3(Math.cos(beakAng) * beakLen, Math.sin(beakAng) * beakLen, 0));
-  const HeadCrown = add(HeadPivot, scale(neckPerp, 0.085));
-  const HeadThroat = add(HeadPivot, scale(neckPerp, -0.065));
 
-  // Neck 3D thickness (V-channel opening slightly during reverse fold)
-  const neckZ = 0.032 + 0.035 * Math.sin(Math.PI * reverseNeckT);
-  const nF = (p) => v3(p.x, p.y, p.z + neckZ);
-  const nB = (p) => v3(p.x, p.y, p.z - neckZ);
+  // V-channel width: closed along outer throat/back spine (z=0), gently open along inner edges
+  const neckZ = 0.024 + 0.022 * Math.sin(Math.PI * reverseNeckT) + 0.012 * wingT;
+  const nF = (p, zScale = 1) => v3(p.x, p.y, p.z + neckZ * zScale);
+  const nB = (p, zScale = 1) => v3(p.x, p.y, p.z - neckZ * zScale);
+  const HeadRidge = add(HeadPivot, scale(neckPerp, neckHalfW * 0.72)); // closed top crown ridge (z=0)
 
-  // --- TAIL (Left side, -X) ---
-  // Before Step 7: tail leg points straight DOWN along (-Y) at -X side!
-  // During Step 7: Inside Reverse Fold lifts tail from -98° up to +132° (graceful counter-balanced tail!)
+  // --- TAIL (Left side, -X — welded directly into body pocket!) ---
   const tailLen = 1.24;
-  const tailAng = (-98 - 130 * reverseNeckT) * DEG; // sweeps through -180° to +132° (-228°)
+  const tailAng = (-98 - 126 * reverseNeckT - 6 * wingT) * DEG; // -98° -> +136° -> +130° on wing pull!
   const tailDir = v3(Math.cos(tailAng), Math.sin(tailAng), 0);
-  const tailPerp = v3(Math.sin(tailAng), -Math.cos(tailAng), 0);
-  const TailTip = add(TailBase, scale(tailDir, tailLen));
-  const TailMidTop = add(TailBase, add(scale(tailDir, tailLen * 0.38), scale(tailPerp, 0.10)));
-  const TailMidBot = add(TailBase, add(scale(tailDir, tailLen * 0.38), scale(tailPerp, -0.09)));
+  const tailPerp = v3(Math.sin(tailAng), -Math.cos(tailAng), 0); // points upward-inward (toward back)
 
-  // --- WINGS (Front wing +Z, Back wing -Z) ---
-  // In Bird Base (wingT = 0): both wings point straight UP along +Y (length ~1.25)!
-  // In Step 9 (wingT: 0 -> 1): Front wing folds outward toward +Z (76°), Back wing folds outward toward -Z (76°),
-  // with subtle realistic secondary feather droop at the wingtip!
-  const wingSpread = 76 * wingT * DEG;
-  const wingLen = 1.22;
-  const wingHalfBase = bodyW * 0.92;
+  const tailRootF = lerp3(TailBase, F_center, 0.24);
+  const tailRootB = lerp3(TailBase, B_center, 0.24);
+  const tailRootLow = lerp3(TailBase, Keel, 0.28);
+
+  const TailTip = add(TailBase, scale(tailDir, tailLen));
+  const tailMid = add(TailBase, scale(tailDir, tailLen * 0.40));
+  const tailMidOuter = add(tailMid, scale(tailPerp, -neckHalfW * 0.65)); // closed outer spine (z=0)
+  const tailMidInner = add(tailMid, scale(tailPerp, neckHalfW * 0.72));  // inner V-channel edge
+
+  // --- WELDED, V-ROOT TENSIONED CURVED WINGS (Front +Z, Back -Z) ---
+  // Each wing is directly welded to the 3 body root vertices (TailBase, Shoulder, NeckBase)!
+  // As wingT increases from 0 -> 1, the wing unfolds outward with smooth multi-segment
+  // paper camber (inner gusset tension -> mid arch -> graceful arched wingtip) and ZERO gaps!
+  const wingLen = 1.26;
+  const ang1 = 56 * wingT * DEG;  // root -> inner wing (rises out of puffed shoulder!)
+  const ang2 = 76 * wingT * DEG;  // inner -> mid wing (graceful paper arch)
+  const ang3 = 96 * wingT * DEG;  // mid -> wingtip (classic gentle downward feather curve)
 
   const makeWing = (zSign) => {
-    const rootCenter = v3(0, shoulderY, zSign * bodyZ);
-    const rootR = v3(wingHalfBase, 0.02, zSign * (bodyZ * 0.55));
-    const rootL = v3(-wingHalfBase, 0.02, zSign * (bodyZ * 0.55));
-    // Mid-wing & tip rotate around X-axis (rootL -> rootR) outward toward zSign!
-    const ax = v3(1, 0, 0);
-    const rotAng = zSign * wingSpread;
-    const midFlat = v3(0, shoulderY + wingLen * 0.48, zSign * bodyZ);
-    const midRFlat = v3(wingHalfBase * 0.56, shoulderY + wingLen * 0.36, zSign * bodyZ);
-    const midLFlat = v3(-wingHalfBase * 0.56, shoulderY + wingLen * 0.36, zSign * bodyZ);
-    const tipFlat = v3(0, shoulderY + wingLen, zSign * bodyZ);
+    const rootC = zSign > 0 ? F_center : B_center;
+    const rootL = TailBase;
+    const rootR = NeckBase;
 
-    const mid = rotateAroundAxis(midFlat, rootCenter, ax, rotAng);
-    const midR = rotateAroundAxis(midRFlat, rootCenter, ax, rotAng);
-    const midL = rotateAroundAxis(midLFlat, rootCenter, ax, rotAng);
-    // Gentle outer wingtip curve (graceful origami crane wing arch!)
-    const tipBase = rotateAroundAxis(tipFlat, rootCenter, ax, rotAng);
-    const tip = rotateAroundAxis(tipBase, mid, ax, zSign * (18 * wingT * DEG));
+    const dir1 = v3(0, Math.cos(ang1), zSign * Math.sin(ang1));
+    const dir2 = v3(0, Math.cos(ang2), zSign * Math.sin(ang2));
+    const dir3 = v3(0, Math.cos(ang3), zSign * Math.sin(ang3));
 
-    // Correct winding so colored exterior faces OUTWARD & UPWARD when wings spread!
+    const seg1 = wingLen * 0.34;
+    const seg2 = wingLen * 0.34;
+    const seg3 = wingLen * 0.32;
+
+    // Center spine of the wing (continuous 3-segment smooth curve!)
+    const inC = add(rootC, scale(dir1, seg1));
+    const midC = add(inC, scale(dir2, seg2));
+    const tip = add(midC, scale(dir3, seg3));
+
+    // Leading (+X) & trailing (-X) wing edges taper smoothly like the real Bird Base wing
+    // along the smooth arched wing surface (no artificial crinkle, crisp authentic center crease!)
+    const wIn = bodyW * 0.72;
+    const wMid = bodyW * 0.36;
+    const inL = v3(-wIn, inC.y - 0.035 * wingT, inC.z - zSign * 0.015 * wingT);
+    const inR = v3(+wIn, inC.y - 0.035 * wingT, inC.z - zSign * 0.015 * wingT);
+    const midL = v3(-wMid, midC.y - 0.015 * wingT, midC.z);
+    const midR = v3(+wMid, midC.y - 0.015 * wingT, midC.z);
+
+    // Every facet is a 100% planar triangle whose normal points UPWARD (+Y) & OUTWARD (±Z).
+    // Real Bird Base crane wings are folded double-layered pockets with colored paper on BOTH
+    // outer faces (top & underside when spread, and outer faces when upright in Steps 7–9).
+    const wingTri = (pts, layer) => ({ ...face(pts, layer), bothColored: true });
     if (zSign > 0) {
       return [
-        face([rootR, rootL, mid, midR], 4),
-        face([rootL, midL, mid], 4),
-        face([mid, midL, tip], 5),
-        face([midR, mid, tip], 5),
+        // Root-to-inner tensioned gusset (directly welded to TailBase, F_center, NeckBase!)
+        wingTri([rootC, rootL, inC], 4),
+        wingTri([inC, rootL, inL], 4),
+        wingTri([rootR, rootC, inC], 4),
+        wingTri([inR, rootR, inC], 4),
+        // Inner-to-mid arched wing
+        wingTri([inC, inL, midC], 4.5),
+        wingTri([midC, inL, midL], 4.5),
+        wingTri([inR, inC, midC], 4.5),
+        wingTri([midR, inR, midC], 4.5),
+        // Mid-to-tip tapered feather tip
+        wingTri([midC, midL, tip], 5),
+        wingTri([midR, midC, tip], 5),
       ];
     } else {
       return [
-        face([rootL, rootR, mid, midL], -4),
-        face([rootR, midR, mid], -4),
-        face([mid, midR, tip], -5),
-        face([midL, mid, tip], -5),
+        // Symmetric back wing (-Z): normals point UPWARD (+Y) & OUTWARD (-Z) -> colored exterior!
+        wingTri([rootL, rootC, inC], -4),
+        wingTri([rootL, inC, inL], -4),
+        wingTri([rootC, rootR, inC], -4),
+        wingTri([rootR, inR, inC], -4),
+        wingTri([inL, inC, midC], -4.5),
+        wingTri([inL, midC, midL], -4.5),
+        wingTri([inC, inR, midC], -4.5),
+        wingTri([inR, midR, midC], -4.5),
+        wingTri([midL, midC, tip], -5),
+        wingTri([midC, midR, tip], -5),
       ];
     }
   };
 
   const faces = [
-    // 3D Sculpted Body (front & back chest facets)
-    face([TailBase, Keel, NeckBase, F_center], 2),
-    face([NeckBase, Keel, TailBase, B_center], -2),
-    // Inflated top back diamond (visible when wings open!)
-    ...(wingT > 0.05
+    // 1. Watertight 3D Lower Chest / Belly (4 outward-colored planar triangles)
+    face([TailBase, Keel, F_center], 2),
+    face([F_center, Keel, NeckBase], 2),
+    face([NeckBase, Keel, B_center], -2),
+    face([B_center, Keel, TailBase], -2),
+
+    // 2. 3D Inflated Puffed Crane Back Dome (4 upward-colored planar triangles!)
+    //    Pops smoothly upward as wingT pulls the shoulders apart!
+    ...(wingT > 0.02
       ? [
-          face([TailBase, NeckBase, F_center], 1.5),
-          face([NeckBase, TailBase, B_center], -1.5),
+          face([TailBase, F_center, BackApex], 3),
+          face([F_center, NeckBase, BackApex], 3),
+          face([NeckBase, B_center, BackApex], -3),
+          face([B_center, TailBase, BackApex], -3),
         ]
       : []),
 
-    // Neck (front & back folded channel)
-    face([nF(NeckBotEdge), nF(HeadThroat), nF(HeadCrown), nF(NeckTopEdge)], 2.5),
-    face([nB(NeckTopEdge), nB(HeadCrown), nB(HeadThroat), nB(NeckBotEdge)], -2.5),
-    // Head / Beak (front & back)
-    face([nF(HeadThroat), BeakTip, nF(HeadCrown)], 3),
-    face([nB(HeadCrown), BeakTip, nB(HeadThroat)], -3),
+    // 3. Welded 3D V-Channel Neck (100% planar triangles, closed along outer spine!)
+    face([neckRootLow, neckMidOuter, neckRootF], 2.5),
+    face([neckMidOuter, nF(neckMidInner), neckRootF], 2.5),
+    face([neckMidOuter, HeadThroat, nF(neckMidInner)], 2.6),
+    face([HeadThroat, HeadRidge, nF(neckMidInner)], 2.6),
+    face([neckRootLow, neckRootB, neckMidOuter], -2.5),
+    face([neckMidOuter, neckRootB, nB(neckMidInner)], -2.5),
+    face([neckMidOuter, nB(neckMidInner), HeadThroat], -2.6),
+    face([HeadThroat, nB(neckMidInner), HeadRidge], -2.6),
 
-    // Tail (front & back folded channel — exterior colored outward)
-    face([nF(TailBase), nF(TailMidTop), TailTip, nF(TailMidBot)], 2.5),
-    face([nB(TailBase), nB(TailMidBot), TailTip, nB(TailMidTop)], -2.5),
+    // 4. Inside-Reverse Folded Head & Beak (colored exterior, subtle white interior at throat)
+    face([nF(HeadThroat, 0.7), BeakTip, HeadRidge], 3.2),
+    face([HeadRidge, BeakTip, nB(HeadThroat, 0.7)], -3.2),
 
-    // Both Wings!
+    // 5. Welded 3D V-Channel Tail (100% planar triangles, closed along outer spine!)
+    face([tailRootLow, tailRootF, tailMidOuter], 2.5),
+    face([tailMidOuter, tailRootF, nF(tailMidInner)], 2.5),
+    face([tailMidOuter, nF(tailMidInner), TailTip], 2.6),
+    face([tailRootLow, tailMidOuter, tailRootB], -2.5),
+    face([tailMidOuter, nB(tailMidInner), tailRootB], -2.5),
+    face([tailMidOuter, TailTip, nB(tailMidInner)], -2.6),
+
+    // 6. Both Welded Tensioned Curved Wings!
     ...makeWing(1),
     ...makeWing(-1),
   ];
 
-  // Show contextual fold guide for the active step
+  // Contextual fold guide for the active step
   let guides = [];
   if (stepIdx === 6) {
     guides = [
@@ -1138,7 +1199,10 @@ function evaluateCraneUpperSteps(stepIdx, e, creases) {
   } else if (stepIdx === 8) {
     guides = [{ p1: HeadCrown, p2: HeadThroat, type: 'valley' }];
   } else if (stepIdx === 9) {
-    guides = [{ p1: v3(-bodyW, shoulderY, bodyZ), p2: v3(bodyW, shoulderY, bodyZ), type: 'valley' }];
+    guides = [
+      { p1: TailBase, p2: F_center, type: 'valley' },
+      { p1: F_center, p2: NeckBase, type: 'valley' },
+    ];
   }
 
   return { faces, creases, guides };

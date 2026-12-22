@@ -3450,15 +3450,27 @@ function compilePlanarStepRaw(baseState, step) {
         return { faces: outFaces, creases: baseState.creases, guides };
       }
 
+      // Inextensible paper conservation: puffing out by zAmp in +-Z physically draws
+      // the perimeter inward along X/Y by sqrt(1 - (zAmp / span)^2) so paper stretches less
+      // and creates authentic tensioned 3D volume (just like pulling a crane's wings apart!).
+      const zAmp = d * 0.44 * e;
+      const inflateScale = Math.sqrt(Math.max(0.72, 1 - Math.pow(zAmp / Math.max(0.25, d * 1.08), 2)));
+
       const outFaces = splitPieces.map(f => {
         const sideZ = f.layer >= midL ? 1 : -1;
+        const isTiltedFlap = Math.abs((f.up && f.up.z) ?? 1) < 0.85;
         const pts = f.pts.map((p, k) => {
           const nx = (p.x - cx) / d;
           const ny = (p.y - cy) / d;
-          const bx = mode === 'inflate' ? cx + (p.x - cx) * (1 - 0.08 * e) : cx + (p.x - cx) * (1 + 0.18 * e);
-          const by = mode === 'inflate' ? cy + (p.y - cy) * (1 - 0.08 * e) : cy + (p.y - cy) * (1 - 0.10 * e);
-          const dome = Math.cos(Math.min(1, Math.hypot(nx, ny)) * Math.PI * 0.5);
-          const zPuff = onPinned(f.uvs[k]) ? 0 : sideZ * d * 0.42 * e * (0.35 + 0.65 * dome);
+          const rNorm = Math.min(1, Math.hypot(nx, ny));
+          const dome = Math.cos(rNorm * Math.PI * 0.5);
+          const bx = mode === 'inflate'
+            ? cx + (p.x - cx) * inflateScale
+            : cx + (p.x - cx) * (1 + 0.18 * e);
+          const by = mode === 'inflate'
+            ? cy + (p.y - cy) * inflateScale - (isTiltedFlap ? 0.05 * d * e * rNorm * rNorm : 0)
+            : cy + (p.y - cy) * (1 - 0.10 * e);
+          const zPuff = onPinned(f.uvs[k]) ? 0 : sideZ * zAmp * (0.35 + 0.65 * dome);
           return v3(bx, by, (p.z || 0) + zPuff);
         });
         const fn = polyNormal(pts);

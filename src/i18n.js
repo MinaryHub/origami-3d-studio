@@ -1235,7 +1235,7 @@ export const CATALOG_EN = {
       ['Narrow Neck & Tail', 'Valley Fold', 'Fold the outer edges of the lower split legs inward to slim the neck and tail.'],
       ['Neck & Tail Inside Reverse', 'Inside Reverse Fold', 'Reverse-fold both slender tips diagonally upward to form the graceful neck and tail.'],
       ['Head & Beak Reverse Fold', 'Inside Reverse Fold', 'Apply a small Inside Reverse Fold at the tip of the neck to shape the crane’s head and beak.'],
-      ['Spread Wings (Crane Complete!)', '3D Shaping', 'Gently pull both wings outward to finish the 3D Traditional Paper Crane!'],
+      ['Spread Wings (Crane Complete!)', '3D Shaping', 'Gently pull both wings apart so paper tension inflates the 3D diamond back and completes the crane!'],
     ],
   },
   'model-boat': {

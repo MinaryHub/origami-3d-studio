@@ -1785,7 +1785,7 @@ console.log('\n=== 28. Camera-Angle Depth Sort Stability & Zero Layer Inversions
   for (const id of ['model-cup', 'model-kabuto', 'model-heart', 'model-airplane', 'model-boat', 'model-crane']) {
     const m = ORIGAMI_CATALOG.find(x => x.id === id);
     const fd = typeof m.evaluate === 'function'
-      ? m.evaluate(1.0)
+      ? m.evaluate(m.steps.length - 1, 1.0)
       : compilePlanarTimeline(m.paper || { width: 2, height: 2 }, m.steps).finalState;
     checkDepthStability(id, fd);
   }
@@ -1952,6 +1952,23 @@ console.log('\n=== 29. Paper Boat & Paper Crane Complete Free-Fold Techniques (v
   const tlFlatHull = compilePlanarTimeline({ width: 2, height: 2 }, [{ type: 'shape3d', mode: 'boatHull' }]);
   assert(tlFlatPocket.compiledSteps[0].blocked === 'needsMulti', '29e: pocketOpen requires 2+ overlapping layers');
   assert(tlFlatHull.compiledSteps[0].blocked === 'needsMulti', '29e: shape3d requires 2+ overlapping layers');
+
+  // 29f. Paper Crane inextensible wing-pull tension, watertight body-to-wing welding & colored 3D back dome
+  const craneModel = ORIGAMI_CATALOG.find(m => m.id === 'model-crane');
+  const cr0 = craneModel.evaluate(9, 0.0);
+  const cr1 = craneModel.evaluate(9, 1.0);
+  const bXs0 = cr0.faces.slice(0, 4).flatMap(f => f.pts.map(p => p.x));
+  const bZs0 = cr0.faces.slice(0, 4).flatMap(f => f.pts.map(p => p.z));
+  const bXs1 = cr1.faces.slice(0, 4).flatMap(f => f.pts.map(p => p.x));
+  const bZs1 = cr1.faces.slice(0, 4).flatMap(f => f.pts.map(p => p.z));
+  assert((Math.max(...bXs1) - Math.min(...bXs1)) < (Math.max(...bXs0) - Math.min(...bXs0)) - 0.1,
+    '29f: spreading crane wings draws waist inward under inextensible paper tension');
+  assert((Math.max(...bZs1) - Math.min(...bZs1)) > (Math.max(...bZs0) - Math.min(...bZs0)) + 0.5,
+    '29f: spreading crane wings inflates body thickness in +-Z');
+  const domeFaces = cr1.faces.slice(4, 8);
+  assert(domeFaces.every(f => polyNormal(f.pts).y > 0.3), '29f: inflated 3D crane back dome faces upward (colored exterior)');
+  const wingFaces = cr1.faces.slice(-20);
+  assert(wingFaces.every(f => polyNormal(f.pts).y > 0.05), '29f: spread crane wing tops face upward (colored exterior)');
 
   console.log('  [OK] Paper Boat & Paper Crane complete Free-Fold techniques verified');
 }
