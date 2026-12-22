@@ -980,8 +980,9 @@ export function estimateBendRadius(foldProgress, absTargetAng, maxS, paperHalf =
   }
   const mat = getPaperMaterial(physicsOpts.materialId);
   const pCurve = physicsOpts.isUnfolding ? Math.pow(p, 0.72) : p;
-  const stackMul = 1 + 0.14 * Math.min(8, Math.max(0, (physicsOpts.stackDepth || 1) - 1));
-  const r = paperHalf * BEND_RADIUS_FRAC * mat.bendRadiusMul * stackMul * Math.sin(Math.PI * pCurve);
+  const stackMul = 1 + 0.08 * Math.min(8, Math.max(0, (physicsOpts.stackDepth || 1) - 1));
+  const effMul = Math.min(1.65, mat.bendRadiusMul * stackMul);
+  const r = paperHalf * BEND_RADIUS_FRAC * effMul * Math.sin(Math.PI * pCurve);
   return Math.max(0, Math.min(r, (maxS * 0.46) / ang));
 }
 

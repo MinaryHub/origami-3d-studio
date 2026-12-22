@@ -1095,6 +1095,7 @@ export function initOrigamiStudio() {
     state.activeCamPreset = '3d';
     state.userZoomScale = 1.0;
     clearInteractiveDraft();
+    clearUnpressedSpringback();
     rebuildCompiledTimeline();
     state.playPos = 0;
     state.stepHoldTimer = 0;
@@ -1478,12 +1479,14 @@ export function initOrigamiStudio() {
       state.frontColor = snap.frontColor;
       state.backColor = snap.backColor;
       state.paperPattern = snap.paperPattern || 'washi';
+      state.paperMaterial = getPaperMaterial(snap.paperMaterial).id;
       hydrateCustomTexture('front', snap.customFrontTexUrl || '');
       hydrateCustomTexture('back', snap.customBackTexUrl || '');
       state.activeWorkId = snap.activeWorkId || null;
       if ($('color-front')) $('color-front').value = state.frontColor;
       if ($('color-back')) $('color-back').value = state.backColor;
       clearInteractiveDraft();
+      clearUnpressedSpringback();
       rebuildCompiledTimeline();
       state.playing = false;
       state.playPos = state.freeSteps.length;
@@ -1496,6 +1499,7 @@ export function initOrigamiStudio() {
     if (state.freeSteps.length === 0) return;
     state.freeRedo.push(state.freeSteps.pop());
     clearInteractiveDraft();
+    clearUnpressedSpringback();
     rebuildCompiledTimeline();
     state.playing = false;
     state.playPos = state.freeSteps.length;
@@ -1513,6 +1517,7 @@ export function initOrigamiStudio() {
     // Push removed tail onto redo stack in reverse order so Ctrl+Y / Redo restores step-by-step!
     state.freeRedo = removed.slice().reverse();
     clearInteractiveDraft();
+    clearUnpressedSpringback();
     rebuildCompiledTimeline();
     state.playing = false;
     state.playPos = state.freeSteps.length;
@@ -1594,6 +1599,7 @@ export function initOrigamiStudio() {
     state.userZoomScale = 1.0;
     state.restoredStepCount = 0;
     clearInteractiveDraft();
+    clearUnpressedSpringback();
     rebuildCompiledTimeline();
     state.playing = false;
     state.playPos = 0;
@@ -1653,6 +1659,7 @@ export function initOrigamiStudio() {
     state.userZoomScale = 1.0;
     state.restoredStepCount = 0;
     clearInteractiveDraft();
+    clearUnpressedSpringback();
     rebuildCompiledTimeline();
     state.playing = false;
     state.playPos = 0;
@@ -2890,7 +2897,16 @@ export function initOrigamiStudio() {
         const f = creaseFromTip(S, aim);
         if (!f) break;
         const prog = Math.min(1, f.theta / targetRad);
-        const r = estimateBendRadius(prog, targetRad, f.radius, paperHalf);
+        const liveMoveCount = (state.dragLiveCompiled && state.dragLiveCompiled.evaluate)
+          ? Math.max(1, (state.freeLayerScope === 'top' || state.dragAutoFlap) ? 1 : (state.compiledPlanar?.activeFoldCount || 1))
+          : 1;
+        const r = estimateBendRadius(
+          prog,
+          targetRad,
+          f.radius,
+          paperHalf,
+          state.paperPhysics ? { materialId: state.paperMaterial, stackDepth: liveMoveCount, isUnfolding: !!state.dragIsUnfold } : null
+        );
         const off = bendTipOffset(prog * targetRad, r);
         aim = lockToDir(v3(
           P.x - f.u.x * off.du,
@@ -6925,7 +6941,7 @@ export function initOrigamiStudio() {
   });
   $('btn-prev').addEventListener('click', () => jumpToStep(Math.max(0, Math.ceil(state.playPos) - 1)));
   $('btn-next').addEventListener('click', () => jumpToStep(Math.min(getActiveModel().steps.length, Math.floor(state.playPos) + 1)));
-  $('timeline-slider').addEventListener('input', (e) => { state.playing = false; state.playPos = Number(e.target.value); syncPlaybackControls(); syncPracticeToPlayPos(); });
+  $('timeline-slider').addEventListener('input', (e) => { clearUnpressedSpringback(); state.playing = false; state.playPos = Number(e.target.value); syncPlaybackControls(); syncPracticeToPlayPos(); });
   $('speed-select').addEventListener('change', (e) => { state.playbackSpeed = Number(e.target.value); });
   if ($('btn-loop')) $('btn-loop').addEventListener('click', toggleLoopPlay);
 
@@ -6968,6 +6984,7 @@ export function initOrigamiStudio() {
   document.querySelectorAll('[data-material]').forEach(btn => {
     btn.addEventListener('click', () => {
       state.paperMaterial = getPaperMaterial(btn.dataset.material).id;
+      clearUnpressedSpringback();
       saveFreeDraft();
       syncUI();
     });

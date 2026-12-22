@@ -170,7 +170,13 @@ export function applyCreaseMemoryRelief(faces, creases, materialId = 'origami', 
     }
   }
   if (hasBent) return faces;
-  if (!opts.force && (maxZ - minZ) > 0.35) return faces;
+  if (!opts.force) {
+    if ((maxZ - minZ) > 0.03) return faces;
+    for (let i = 0; i < faces.length; i++) {
+      const up = faces[i].up;
+      if (up && Math.abs(up.z) < 0.96) return faces;
+    }
+  }
 
   const stackSpan = Math.max(1, Number.isFinite(maxL - minL) ? maxL - minL + 1 : 1);
   // Subtle tent relief scaled by material memory & damped across thicker stacks
@@ -620,6 +626,23 @@ export function solveInextensibleDeform(baseFaces, creases = [], options = {}) {
   const progress = physClamp(Number.isFinite(options.progress) ? options.progress : 1, 0, 1);
   if (progress <= 1e-4 || !baseFaces || baseFaces.length === 0) {
     if (options.preserveTopology && baseFaces && baseFaces.length > 0) {
+      if ((mode === 'inflate' || mode === 'pullApart') && baseFaces.length <= 4) {
+        let minL0 = Infinity, maxL0 = -Infinity;
+        for (let i = 0; i < baseFaces.length; i++) {
+          const l = baseFaces[i].layer || 0;
+          if (l < minL0) minL0 = l;
+          if (l > maxL0) maxL0 = l;
+        }
+        if ((maxL0 - minL0) <= 1.05) {
+          return baseFaces.map(f => ({
+            pts: f.pts.map(p => v3(p.x, p.y, p.z || 0)),
+            uvs: f.uvs.map(u => ({ ...u })),
+            layer: f.layer,
+            up: f.up || v3(0, 0, 1),
+            moving: true,
+          }));
+        }
+      }
       return new OrigamiXPBDSolver(baseFaces, creases, {
         paperWidth: options.paperWidth || 2,
         paperHeight: options.paperHeight || 2,
@@ -661,11 +684,70 @@ export function solveInextensibleDeform(baseFaces, creases = [], options = {}) {
   const midL = Number.isFinite(options.midLayer) ? options.midLayer : (minL + maxL) * 0.5;
   const halfLSpan = Math.max(0.5, (maxL - minL) * 0.5);
 
-  if (mode === 'inflate') {
-    const pinnedTest = typeof options.pinnedTest === 'function' ? options.pinnedTest : null;
+  if (mode === 'inflate' || mode === 'pullApart') {
+    const pinnedTest = mode === 'inflate' && typeof options.pinnedTest === 'function' ? options.pinnedTest : null;
+    const isCrossArr = new Uint8Array(verts.length);
+    let crossCount = 0;
+    for (let i = 0; i < verts.length; i++) {
+      const v = verts[i];
+      if (v.layerMin < midL && v.layerMax >= midL) {
+        isCrossArr[i] = 1;
+        crossCount++;
+      }
+    }
+
+    // 2-layer single-fold sheet (e.g., folded in half once): open cleanly like a real
+    // card / tent around its cross-shell fold hinge without distorting XY or pinning a corner!
+    if (crossCount >= 2 && (maxL - minL) <= 1.05 && baseFaces.length <= 4) {
+      const openDeg = mode === 'pullApart' ? 42 : 34;
+      const openAng = (openDeg * Math.PI / 180) * progress;
+      const cosO = Math.cos(openAng);
+      const sinO = Math.sin(openAng);
+      // Fit hinge origin & unit axis from the cross-shell seam vertices
+      let hx = 0, hy = 0, hz = 0;
+      const seamPts = [];
+      for (let i = 0; i < verts.length; i++) {
+        if (!isCrossArr[i]) continue;
+        hx += verts[i].ox; hy += verts[i].oy; hz += verts[i].oz;
+        seamPts.push(verts[i]);
+      }
+      hx /= crossCount; hy /= crossCount; hz /= crossCount;
+      let ax = 1, ay = 0, bestD2 = -1;
+      for (let i = 0; i < seamPts.length; i++) {
+        for (let j = i + 1; j < seamPts.length; j++) {
+          const dx = seamPts[j].ox - seamPts[i].ox;
+          const dy = seamPts[j].oy - seamPts[i].oy;
+          const d2 = dx * dx + dy * dy;
+          if (d2 > bestD2) { bestD2 = d2; ax = dx; ay = dy; }
+        }
+      }
+      const aLen = Math.hypot(ax, ay) || 1;
+      ax /= aLen; ay /= aLen;
+      return baseFaces.map(f => {
+        const sideZ = (f.layer || 0) >= midL ? 1 : -1;
+        const pts = f.pts.map(p => {
+          const rx = p.x - hx, ry = p.y - hy;
+          const along = rx * ax + ry * ay;
+          const px = rx - along * ax;
+          const py = ry - along * ay;
+          const pLen = Math.hypot(px, py);
+          if (pLen < 1e-4) return v3(p.x, p.y, p.z || 0);
+          return v3(
+            hx + along * ax + px * cosO,
+            hy + along * ay + py * cosO,
+            (p.z || 0) + sideZ * pLen * sinO
+          );
+        });
+        const fn = polyNormal(pts);
+        const up = dot(fn, f.up || v3(0, 0, 1)) >= 0 ? fn : scale(fn, -1);
+        return { pts, uvs: f.uvs.map(u => ({ ...u })), layer: f.layer, up, moving: true };
+      });
+    }
+
     const pressure = new Array(verts.length);
-    const zAmp = d * 0.34 * progress;
-    const inflateScale = Math.sqrt(Math.max(0.78, 1 - Math.pow(zAmp / Math.max(0.25, d * 1.15), 2)));
+    const ampFrac = mode === 'inflate' ? 0.34 : 0.36;
+    const zAmp = d * ampFrac * progress;
+    const xyScale = Math.sqrt(Math.max(mode === 'inflate' ? 0.78 : 0.76, 1 - Math.pow(zAmp / Math.max(0.25, d * 1.15), 2)));
 
     let centerIdx = 0, bestDC = Infinity;
     for (let i = 0; i < verts.length; i++) {
@@ -679,7 +761,7 @@ export function solveInextensibleDeform(baseFaces, creases = [], options = {}) {
     for (let i = 0; i < verts.length; i++) {
       const v = verts[i];
       if (v.invM === 0) continue;
-      const isCrossSeam = (v.layerMin < midL && v.layerMax >= midL);
+      const isCrossSeam = isCrossArr[i] === 1;
       const isSeam = isCrossSeam || (pinnedTest ? pinnedTest({ u: v.u, v: v.v }) : false);
       const sideZ = v.layerMin >= midL ? 1 : -1;
       const layerNorm = physClamp(((v.layerMin + v.layerMax) * 0.5 - midL) / halfLSpan, -1, 1);
@@ -687,73 +769,18 @@ export function solveInextensibleDeform(baseFaces, creases = [], options = {}) {
       isSeamArr[i] = isSeam ? 1 : 0;
       sideArr[i] = isSeam ? 0 : sideZ;
       const rNorm = Math.min(1, Math.hypot((v.x - cx) / d, (v.y - cy) / d));
-      const dome = Math.cos(rNorm * Math.PI * 0.5);
-      v.x = cx + (v.ox - cx) * inflateScale;
-      v.y = cy + (v.oy - cy) * inflateScale;
+      const shapeFactor = mode === 'inflate'
+        ? (0.35 + 0.65 * Math.cos(rNorm * Math.PI * 0.5))
+        : (0.28 + 0.72 * Math.cos(rNorm * Math.PI * 0.48));
+      v.x = cx + (v.ox - cx) * xyScale;
+      v.y = cy + (v.oy - cy) * xyScale;
       if (isSeam) {
         v.z = v.oz;
       } else {
-        const tz = v.oz + layerSigned * zAmp * (0.35 + 0.65 * dome);
+        const tz = v.oz + layerSigned * zAmp * shapeFactor;
         v.z = tz;
         solver.setTargetAnchor(i, v3(v.x, v.y, tz));
-        pressure[i] = v3(0, 0, layerSigned * 0.35 * progress * (0.35 + 0.65 * dome));
-      }
-    }
-    const clampHalfSpace = () => {
-      for (let i = 0; i < verts.length; i++) {
-        const v = verts[i];
-        if (v.invM === 0) continue;
-        if (isSeamArr[i]) {
-          v.z = v.oz;
-        } else if (sideArr[i] > 0 && v.z < v.oz) {
-          v.z = v.oz;
-        } else if (sideArr[i] < 0 && v.z > v.oz) {
-          v.z = v.oz;
-        }
-      }
-    };
-    solver.setInflationPressure(pressure);
-    for (let s = 0; s < 6; s++) {
-      solver.step(1 / 60, 2, 12);
-      clampHalfSpace();
-    }
-    solver.enforceEdgeLengths(20, clampHalfSpace);
-  } else if (mode === 'pullApart') {
-    const pressure = new Array(verts.length);
-    const pullDist = d * 0.36 * progress;
-    const drawIn = Math.sqrt(Math.max(0.76, 1 - Math.pow(pullDist / Math.max(0.3, d * 1.15), 2)));
-
-    let centerIdx = 0, bestDC = Infinity;
-    for (let i = 0; i < verts.length; i++) {
-      const dd = Math.hypot(verts[i].x - cx, verts[i].y - cy);
-      if (dd < bestDC) { bestDC = dd; centerIdx = i; }
-    }
-    solver.pinVertex(centerIdx, v3(verts[centerIdx].ox, verts[centerIdx].oy, verts[centerIdx].oz));
-
-    const isSeamArr = new Uint8Array(verts.length);
-    const sideArr = new Int8Array(verts.length);
-    for (let i = 0; i < verts.length; i++) {
-      const v = verts[i];
-      if (v.invM === 0) continue;
-      const isCrossSeam = (v.layerMin < midL && v.layerMax >= midL);
-      const sideZ = v.layerMin >= midL ? 1 : -1;
-      const layerNorm = physClamp(((v.layerMin + v.layerMax) * 0.5 - midL) / halfLSpan, -1, 1);
-      const layerSigned = sideZ * Math.max(0.32, Math.abs(layerNorm));
-      isSeamArr[i] = isCrossSeam ? 1 : 0;
-      sideArr[i] = isCrossSeam ? 0 : sideZ;
-      const rNorm = Math.min(1, Math.hypot((v.x - cx) / d, (v.y - cy) / d));
-      const targetX = cx + (v.ox - cx) * drawIn;
-      const targetY = cy + (v.oy - cy) * drawIn;
-      v.x = targetX;
-      v.y = targetY;
-      if (isCrossSeam) {
-        v.z = v.oz;
-      } else {
-        const pullFactor = 0.28 + 0.72 * Math.cos(rNorm * Math.PI * 0.48);
-        const targetZ = v.oz + layerSigned * pullDist * pullFactor;
-        solver.setTargetAnchor(i, v3(targetX, targetY, targetZ));
-        v.z = targetZ;
-        pressure[i] = v3(0, 0, layerSigned * 0.35 * progress * pullFactor);
+        pressure[i] = v3(0, 0, layerSigned * 0.35 * progress * shapeFactor);
       }
     }
     const clampHalfSpace = () => {

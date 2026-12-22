@@ -2221,6 +2221,36 @@ console.log('\n=== 30. Real Paper Physics Engine (Phase 1 + Phase 2 XPBD, v2.7.0
   assert(faErr < 0.08, `30e: XPBD foldAll stays near-isometric (maxRelErr=${faErr.toFixed(4)})`);
   checkPhysicsDepth('xpbd-foldAll', tlFoldAll.finalState);
 
+  // 30f. Folding bug audit regressions (v2.7.1)
+  // 1) 2-layer single-fold sheet opens cleanly like a tent/card in both inflate & pullApart (no XY skew, 0 inversions)
+  const tlHalfInf = compilePlanarTimeline({ width: 2, height: 2 }, [
+    { type: 'valley', p1: [-1, 0], p2: [1, 0], side: 1, angleDeg: 180 },
+    { type: 'shape3d', mode: 'inflate' },
+  ]);
+  const tlHalfPull = compilePlanarTimeline({ width: 2, height: 2 }, [
+    { type: 'valley', p1: [-1, 0], p2: [1, 0], side: 1, angleDeg: 180 },
+    { type: 'physicsDeform', mode: 'pullApart' },
+  ]);
+  for (const [nm, tl] of [['half-inflate', tlHalfInf], ['half-pull', tlHalfPull]]) {
+    const f = tl.finalState.faces;
+    const zs = f.flatMap(fc => fc.pts.map(p => p.z || 0));
+    const ys = f.flatMap(fc => fc.pts.map(p => p.y));
+    assert(Math.max(...zs) - Math.min(...zs) > 0.85, `30f: ${nm} opens wide in +-Z (zSpan=${(Math.max(...zs) - Math.min(...zs)).toFixed(3)})`);
+    assert(Math.min(...ys) > -1.05 && Math.max(...ys) < 0.05, `30f: ${nm} keeps hinge anchored without XY kite skew`);
+    assert(maxRelEdgeErr(f) < 0.01, `30f: ${nm} is isometric (err=${maxRelEdgeErr(f).toFixed(5)})`);
+    checkPhysicsDepth(nm, tl.finalState);
+    // Crease memory relief must skip already-3D inflated shapes (0 inversions)
+    const frMem = tl.evaluate(1, 1.0, { physics: true, materialId: 'foil' });
+    checkPhysicsDepth(`${nm}+foil-mem`, frMem);
+  }
+  // 2) Cardstock mid-fold stability on model-boat s7@0.5 & model-airplane s5@0.5
+  for (const [id, sIdx] of [['model-boat', 7], ['model-airplane', 5]]) {
+    const m = ORIGAMI_CATALOG.find(x => x.id === id);
+    const tlM = compilePlanarTimeline(m.paper || { width: 2, height: 2 }, m.steps);
+    const frMid = tlM.evaluate(sIdx, 0.5, { physics: true, materialId: 'cardstock' });
+    checkPhysicsDepth(`${id}-s${sIdx}-cardstock-mid`, frMid);
+  }
+
   console.log('  [OK] Real Paper Physics Engine (Phase 1 + Phase 2 XPBD) verified');
 }
 
