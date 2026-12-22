@@ -1715,8 +1715,8 @@ console.log('\n=== 28. Camera-Angle Depth Sort Stability & Zero Layer Inversions
     const layerThick = computeLayerThick(faces);
     let inversions = 0;
     let firstDetail = '';
-    const yaws = [-1.5, -1.0, -0.5, 0, 0.5, 1.0, 1.5];
-    const pitches = [-0.8, -0.4, 0, 0.4, 0.8];
+    const yaws = [-1.5, -1.15, -1.0, -0.5, 0, 0.5, 1.0, 1.15, 1.5];
+    const pitches = [-0.8, -0.55, -0.4, 0, 0.4, 0.55, 0.8];
 
     for (const yaw of yaws) {
       for (const pitch of pitches) {
@@ -1791,19 +1791,30 @@ console.log('\n=== 28. Camera-Angle Depth Sort Stability & Zero Layer Inversions
 
   // Tilted flap over multi-layer flat Blintz stack (matches user's bug report geometry)
   const tlBlintzTilted = compilePlanarTimeline({ width: 2, height: 2 }, [
-    { p1: [0, 1], p2: [1, 0], dir: 1, angle: 180, sidePoint: [1, 1] },
-    { p1: [-1, 0], p2: [0, 1], dir: 1, angle: 180, sidePoint: [-1, 1] },
-    { p1: [0, -1], p2: [-1, 0], dir: 1, angle: 180, sidePoint: [-1, -1] },
-    { p1: [1, 0], p2: [0, -1], dir: 1, angle: 110, sidePoint: [1, -1] },
+    { type: 'valley', p1: [0, 1], p2: [1, 0], side: 1, angleDeg: 180 },
+    { type: 'valley', p1: [-1, 0], p2: [0, 1], side: 1, angleDeg: 180 },
+    { type: 'valley', p1: [-1, 0], p2: [0, -1], side: -1, angleDeg: 180 },
+    { type: 'valley', p1: [0, -1], p2: [1, 0], side: -1, angleDeg: 180 },
+    { type: 'valley', p1: [0.3, -1], p2: [0.3, 1], side: -1, angleDeg: 100 },
   ]);
   checkDepthStability('blintz-tilted', tlBlintzTilted.finalState);
 
   const tlTwoFoldTilted = compilePlanarTimeline({ width: 2, height: 2 }, [
-    { p1: [-1, 0], p2: [1, 0], dir: 1, angle: 180, sidePoint: [0, 1] },
-    { p1: [0, -1], p2: [0, 1], dir: 1, angle: 180, sidePoint: [1, 0] },
-    { p1: [0, -1], p2: [-1, 0], dir: 1, angle: 115, sidePoint: [-1, -1] },
+    { type: 'valley', p1: [-1, 0], p2: [1, 0], side: 1, angleDeg: 180 },
+    { type: 'valley', p1: [0, -1], p2: [0, 1], side: 1, angleDeg: 180 },
+    { type: 'valley', p1: [-0.2, -1], p2: [-0.2, 1], side: -1, angleDeg: 115 },
   ]);
   checkDepthStability('blintz-2fold-tilted', tlTwoFoldTilted.finalState);
+
+  const tlBlintzHalfTilted = compilePlanarTimeline({ width: 2, height: 2 }, [
+    { type: 'valley', p1: [0, 1], p2: [1, 0], side: 1, angleDeg: 180 },
+    { type: 'valley', p1: [-1, 0], p2: [0, 1], side: 1, angleDeg: 180 },
+    { type: 'valley', p1: [-1, 0], p2: [0, -1], side: -1, angleDeg: 180 },
+    { type: 'valley', p1: [0, -1], p2: [1, 0], side: -1, angleDeg: 180 },
+    { type: 'valley', p1: [0, -1], p2: [0, 1], side: 1, angleDeg: 180 },
+    { type: 'valley', p1: [-0.5, -1], p2: [-0.5, 1], side: -1, angleDeg: 100 },
+  ]);
+  checkDepthStability('blintz-half-tilted', tlBlintzHalfTilted.finalState);
 
   console.log('  [OK] Camera-angle depth sort stability verified (0 inversions across all tested angles)');
 }
