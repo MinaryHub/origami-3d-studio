@@ -4,7 +4,7 @@
 // ============================================================================
 
 import {
-  v3, add, sub, scale, dot, norm, polyNormal, polyCentroid,
+  v3, add, sub, scale, dot, cross, norm, dist, polyNormal, polyCentroid,
   buildCamera, worldToCamera, projectPoint,
 } from './math3d.js';
 
@@ -795,37 +795,25 @@ function sortFacesBackToFront(items, view = null) {
       return;
     }
 
-    // Nested curved U-spines: draw inner fold spine before outer wrapping spine
-    if (A.isSpine && B.isSpine && !A.isEdgeSlab && !B.isEdgeSlab) {
-      if (A.spineMinLayerKey < B.spineMinLayerKey - 0.05 && A.spineMaxLayerKey > B.spineMaxLayerKey + 0.05) {
-        adj[j].push(i); indeg[i]++; return;
-      }
-      if (B.spineMinLayerKey < A.spineMinLayerKey - 0.05 && B.spineMaxLayerKey > A.spineMaxLayerKey + 0.05) {
-        adj[i].push(j); indeg[j]++; return;
-      }
-    }
-
-    // Spine / edge slab vs sheet: keep buried seams cleanly behind covering front sheets
-    if (A.isSpine !== B.isSpine) {
-      const spine = A.isSpine ? A : B;
-      const sheet = A.isSpine ? B : A;
-      const spineIdx = A.isSpine ? i : j;
-      const sheetIdx = A.isSpine ? j : i;
-      if (spine.isEdgeSlab) {
-        if (sheet.layerKey >= spine.parentLayerKey - 0.02) {
-          adj[spineIdx].push(sheetIdx); indeg[sheetIdx]++; return;
-        }
-        if (sheet.layerKey < spine.parentLayerKey - 0.05) {
-          adj[sheetIdx].push(spineIdx); indeg[spineIdx]++; return;
-        }
-      } else {
-        if (sheet.layerKey >= spine.spineMaxLayerKey - 0.04) {
-          adj[spineIdx].push(sheetIdx); indeg[sheetIdx]++; return;
-        }
-        if (sheet.layerKey < spine.spineMinLayerKey - 0.05) {
-          adj[sheetIdx].push(spineIdx); indeg[spineIdx]++; return;
+    // Same-plane / parallel-stack ordering for spines, edge slabs, and sheets:
+    // use each item's host plane normal (never the curved strip's radial normal) and
+    // order strictly by monotonic orderKey so cycles can NEVER form in a stack.
+    if (A.isSpine || B.isSpine) {
+      const nA = A.hostCamNormal || A.camNormal;
+      const nB = B.hostCamNormal || B.camNormal;
+      if (Math.abs(dot(nA, nB)) > 0.96) {
+        const planeDist = Math.abs(dot(sub(A.camCenter, B.camCenter), nB));
+        if (planeDist < stackTol) {
+          const kA = A.orderKey ?? A.layerKey;
+          const kB = B.orderKey ?? B.layerKey;
+          if (Math.abs(kA - kB) > 1e-4) {
+            if (kA < kB) { adj[i].push(j); indeg[j]++; }
+            else { adj[j].push(i); indeg[i]++; }
+          }
+          return;
         }
       }
+      // Different tilted planes: fall through to standard plane/depth test below
     }
 
     // Parallel stacked paper sheets -> order strictly by layerKey (immune to large-vs-small avgZ distortion!)
@@ -1300,7 +1288,7 @@ export function renderOrigami3D(ctx, width, height, frameData, options = {}) {
     const spineItems = [];
     const seenPairs = new Set();
 
-    const pushSpineQuad = (qWorld, qNorm, avgLayerKey, spineMinLayerKey, spineMaxLayerKey, baseRgb, outerIsFront, outerOrigFace, stripFrac) => {
+    const pushSpineQuad = (qWorld, qNorm, avgLayerKey, spineMinLayerKey, spineMaxLayerKey, baseRgb, outerIsFront, outerOrigFace, hostCamNormal, stripFrac) => {
       const qCam = qWorld.map(p => worldToCamera(p, cam));
       const qScr = qCam.map(p => projectPoint(p, width, height));
       let minX = 1e9, maxX = -1e9, minY = 1e9, maxY = -1e9;
@@ -1326,8 +1314,7 @@ export function renderOrigami3D(ctx, width, height, frameData, options = {}) {
         if (z < sqMin) sqMin = z;
         if (z > sqMax) sqMax = z;
       }
-      const spanLK = Math.max(0.02, spineMaxLayerKey - spineMinLayerKey);
-      const lk = Math.min(spineMaxLayerKey - 0.01, spineMinLayerKey + stripFrac * spanLK - 0.03);
+      const orderKey = spineMaxLayerKey - 0.04 + (stripFrac - 0.5) * 0.004;
       spineItems.push({
         worldPts: qWorld,
         worldNormal: qNorm,
@@ -1335,10 +1322,12 @@ export function renderOrigami3D(ctx, width, height, frameData, options = {}) {
         camPts: qCam,
         camCenter: qCamCenter,
         camNormal: qCamN,
+        hostCamNormal,
         minX, maxX, minY, maxY,
         minZ, maxZ,
         avgZ: sumZ * 0.25,
-        layerKey: lk,
+        layerKey: orderKey,
+        orderKey,
         spineMinLayerKey,
         spineMaxLayerKey,
         shaded,
@@ -1373,6 +1362,10 @@ export function renderOrigami3D(ctx, width, height, frameData, options = {}) {
         (itemA.ridgeEdges || (itemA.ridgeEdges = []))[eiA] = true;
         (itemB.ridgeEdges || (itemB.ridgeEdges = []))[eiB] = true;
       }
+
+      // 180° U-turn curved wrap only applies to flat-folded / nearly parallel stacks,
+      // not open 80°–90° dihedral hinges where a bulging tube would pierce adjacent sheets.
+      if (Math.abs(normDot) < 0.85) return;
 
       const gapDist = Math.max(dist(a1, b1), dist(a2, b2));
       const xyErr = Math.max(Math.hypot(a1.x - b1.x, a1.y - b1.y), Math.hypot(a2.x - b2.x, a2.y - b2.y));
@@ -1445,7 +1438,7 @@ export function renderOrigami3D(ctx, width, height, frameData, options = {}) {
       for (let s = 0; s < numStrips; s++) {
         const qWorld = [arcPts1[s], arcPts2[s], arcPts2[s + 1], arcPts1[s + 1]];
         const qNorm = norm(add(arcNorms[s], arcNorms[s + 1]));
-        pushSpineQuad(qWorld, qNorm, avgLayerKey, spineMinLayerKey, spineMaxLayerKey, baseRgb, outerIsFront, outerItem.origFace, (s + 0.5) / numStrips);
+        pushSpineQuad(qWorld, qNorm, avgLayerKey, spineMinLayerKey, spineMaxLayerKey, baseRgb, outerIsFront, outerItem.origFace, outerItem.camNormal, (s + 0.5) / numStrips);
       }
     };
 
@@ -1577,6 +1570,7 @@ export function renderOrigami3D(ctx, width, height, frameData, options = {}) {
             if (z < sqMin) sqMin = z;
             if (z > sqMax) sqMax = z;
           }
+          const orderKey = item.layerKey - 0.02;
           spineItems.push({
             worldPts: qWorld,
             worldNormal: sideN,
@@ -1584,10 +1578,12 @@ export function renderOrigami3D(ctx, width, height, frameData, options = {}) {
             camPts: qCam,
             camCenter: qCamCenter,
             camNormal: qCamN,
+            hostCamNormal: item.camNormal,
             minX, maxX, minY, maxY,
             minZ, maxZ,
             avgZ: sumZ * 0.25,
-            layerKey: item.layerKey - 0.02,
+            layerKey: orderKey,
+            orderKey,
             parentLayerKey: item.layerKey,
             shaded,
             frontFacing: false,

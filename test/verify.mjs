@@ -7,7 +7,7 @@ import { dist, polyNormal, dot, sub, cross, buildCamera, worldToCamera, projectP
 import { encodeWorkShareHash, decodeWorkShareHash, parseWorkJsonText } from '../src/studioStorage.js';
 import { buildCreasePatternSvg } from '../src/studioExporters.js';
 import { extractStepPracticeGuides, matchStrokeToPracticeGuides } from '../src/practiceMode.js';
-import { PAPER_PATTERNS, computeLayerThick } from '../src/renderer3d.js';
+import { PAPER_PATTERNS, computeLayerThick, renderOrigami3D } from '../src/renderer3d.js';
 
 let passed = 0;
 let failed = 0;
@@ -1648,6 +1648,164 @@ console.log('\n=== 27. Meeting Corners: Single-Corner Unfold & Single-Corner Fol
   assert(bottomStillThere && topFoldedAway, '27d: top-layer corner folds alone while bottom corner (-1, 1) stays flat');
 
   console.log('  [OK] Meeting corners single-flap unfold & single-corner fold verified');
+}
+
+console.log('\n=== 28. Camera-Angle Depth Sort Stability & Zero Layer Inversions (v2.5.1) ===');
+{
+  const polysOverlap2DTest = (ptsA, ptsB) => {
+    const nA = ptsA.length, nB = ptsB.length;
+    if (nA < 3 || nB < 3) return false;
+    const eps = 2.0;
+    for (let pass = 0; pass < 2; pass++) {
+      const poly = pass === 0 ? ptsA : ptsB;
+      for (let i = 0; i < poly.length; i++) {
+        const a = poly[i], b = poly[(i + 1) % poly.length];
+        const ex = b.x - a.x, ey = b.y - a.y;
+        const len = Math.hypot(ex, ey);
+        if (len < 1e-4) continue;
+        const nx = -ey / len, ny = ex / len;
+        let minA = Infinity, maxA = -Infinity;
+        for (let k = 0; k < nA; k++) { const p = ptsA[k].x * nx + ptsA[k].y * ny; if (p < minA) minA = p; if (p > maxA) maxA = p; }
+        let minB = Infinity, maxB = -Infinity;
+        for (let k = 0; k < nB; k++) { const p = ptsB[k].x * nx + ptsB[k].y * ny; if (p < minB) minB = p; if (p > maxB) maxB = p; }
+        if (maxA <= minB + eps || maxB <= minA + eps) return false;
+      }
+    }
+    return true;
+  };
+
+  const makeRecordingCtx = () => {
+    const drawn = [];
+    let curPath = [];
+    const noop = () => {};
+    const grad = { addColorStop: noop };
+    const api = {
+      beginPath: () => { curPath = []; },
+      moveTo: (x, y) => { curPath = [{ x, y }]; },
+      lineTo: (x, y) => { curPath.push({ x, y }); },
+      closePath: noop,
+      fill: () => {
+        if (curPath.length >= 3) drawn.push(curPath.slice());
+      },
+      createLinearGradient: () => grad,
+      createRadialGradient: () => grad,
+      createPattern: () => null,
+      getTransform: () => ({ a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 }),
+      measureText: () => ({ width: 10 }),
+      getImageData: () => ({ data: new Uint8ClampedArray(4) }),
+      putImageData: noop,
+      canvas: { width: 800, height: 600 },
+    };
+    const ctx = new Proxy(api, {
+      get: (t, p) => (p in t ? t[p] : noop),
+      set: (t, p, v) => { t[p] = v; return true; },
+    });
+    return { ctx, drawn };
+  };
+
+  const centroid2D = (pts) => {
+    let x = 0, y = 0;
+    for (const p of pts) { x += p.x; y += p.y; }
+    return { x: x / pts.length, y: y / pts.length };
+  };
+
+  const checkDepthStability = (label, frameData) => {
+    const W = 800, H = 600;
+    const faces = frameData.faces;
+    const layerThick = computeLayerThick(faces);
+    let inversions = 0;
+    let firstDetail = '';
+    const yaws = [-1.5, -1.0, -0.5, 0, 0.5, 1.0, 1.5];
+    const pitches = [-0.8, -0.4, 0, 0.4, 0.8];
+
+    for (const yaw of yaws) {
+      for (const pitch of pitches) {
+        const { ctx, drawn } = makeRecordingCtx();
+        renderOrigami3D(ctx, W, H, frameData, {
+          yaw, pitch, zoom: 1.0, showGrid: false, showCreases: false, isDark: true, flapShadows: false,
+        });
+        const cam = buildCamera(yaw, pitch, 1.0, frameData);
+        const expected = faces.map((f, idx) => {
+          const up = f.up || { x: 0, y: 0, z: 1 };
+          const off = (f.layer || 0) * layerThick;
+          const worldPts = f.pts.map(p => ({ x: p.x + up.x * off, y: p.y + up.y * off, z: (p.z || 0) + up.z * off }));
+          const wn = polyNormal(worldPts);
+          const camPts = worldPts.map(p => worldToCamera(p, cam));
+          const scrPts = camPts.map(p => projectPoint(p, W, H));
+          const cc = camPts.reduce((a, p) => ({ x: a.x + p.x / camPts.length, y: a.y + p.y / camPts.length, z: a.z + p.z / camPts.length }), { x: 0, y: 0, z: 0 });
+          let cn = polyNormal(camPts);
+          if (dot(cn, { x: -cc.x, y: -cc.y, z: -cc.z }) < 0) cn = { x: -cn.x, y: -cn.y, z: -cn.z };
+          const nCam = dot(wn, { x: cam.eye.x - worldPts[0].x, y: cam.eye.y - worldPts[0].y, z: cam.eye.z - worldPts[0].z }) >= 0
+            ? wn : { x: -wn.x, y: -wn.y, z: -wn.z };
+          const layerKey = (f.layer || 0) * dot(up, nCam);
+          return { idx, scrPts, cent: centroid2D(scrPts), cc, cn, layerKey, drawOrder: -1 };
+        });
+
+        // Map each filled polygon back to its source face (ignoring thin 4-pt spines/slabs)
+        for (let d = 0; d < drawn.length; d++) {
+          const poly = drawn[d];
+          const pc = centroid2D(poly);
+          let bestIdx = -1, bestDist = 1.5;
+          for (let i = 0; i < expected.length; i++) {
+            const ex = expected[i];
+            if (ex.drawOrder !== -1 || ex.scrPts.length !== poly.length) continue;
+            const dc = Math.hypot(pc.x - ex.cent.x, pc.y - ex.cent.y);
+            if (dc < bestDist) {
+              bestDist = dc;
+              bestIdx = i;
+            }
+          }
+          if (bestIdx !== -1) expected[bestIdx].drawOrder = d;
+        }
+
+        for (let a = 0; a < expected.length; a++) {
+          const A = expected[a];
+          if (A.drawOrder < 0) continue;
+          for (let b = 0; b < expected.length; b++) {
+            if (a === b) continue;
+            const B = expected[b];
+            if (B.drawOrder < 0 || A.drawOrder >= B.drawOrder) continue;
+            if (A.layerKey > B.layerKey + 0.08 && Math.abs(dot(A.cn, B.cn)) > 0.992) {
+              const pd = Math.abs(dot(sub(A.cc, B.cc), B.cn));
+              if (pd < 0.05 && polysOverlap2DTest(A.scrPts, B.scrPts)) {
+                inversions++;
+                if (!firstDetail) {
+                  firstDetail = `yaw=${yaw} pitch=${pitch} f${A.idx}(lk=${A.layerKey.toFixed(2)}) before f${B.idx}(lk=${B.layerKey.toFixed(2)})`;
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+    assert(inversions === 0, `28: ${label} has 0 camera-angle layer inversions (got ${inversions}${firstDetail ? ': ' + firstDetail : ''})`);
+  };
+
+  for (const id of ['model-cup', 'model-kabuto', 'model-heart', 'model-airplane', 'model-crane']) {
+    const m = ORIGAMI_CATALOG.find(x => x.id === id);
+    const fd = typeof m.evaluate === 'function'
+      ? m.evaluate(1.0)
+      : compilePlanarTimeline(m.paper || { width: 2, height: 2 }, m.steps).finalState;
+    checkDepthStability(id, fd);
+  }
+
+  // Tilted flap over multi-layer flat Blintz stack (matches user's bug report geometry)
+  const tlBlintzTilted = compilePlanarTimeline({ width: 2, height: 2 }, [
+    { p1: [0, 1], p2: [1, 0], dir: 1, angle: 180, sidePoint: [1, 1] },
+    { p1: [-1, 0], p2: [0, 1], dir: 1, angle: 180, sidePoint: [-1, 1] },
+    { p1: [0, -1], p2: [-1, 0], dir: 1, angle: 180, sidePoint: [-1, -1] },
+    { p1: [1, 0], p2: [0, -1], dir: 1, angle: 110, sidePoint: [1, -1] },
+  ]);
+  checkDepthStability('blintz-tilted', tlBlintzTilted.finalState);
+
+  const tlTwoFoldTilted = compilePlanarTimeline({ width: 2, height: 2 }, [
+    { p1: [-1, 0], p2: [1, 0], dir: 1, angle: 180, sidePoint: [0, 1] },
+    { p1: [0, -1], p2: [0, 1], dir: 1, angle: 180, sidePoint: [1, 0] },
+    { p1: [0, -1], p2: [-1, 0], dir: 1, angle: 115, sidePoint: [-1, -1] },
+  ]);
+  checkDepthStability('blintz-2fold-tilted', tlTwoFoldTilted.finalState);
+
+  console.log('  [OK] Camera-angle depth sort stability verified (0 inversions across all tested angles)');
 }
 
 console.log(`\nSUMMARY: ${passed} passed, ${failed} failed`);
