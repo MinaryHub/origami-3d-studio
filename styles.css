@@ -3014,13 +3014,13 @@ details.panel-fold > summary .fold-summary { margin-left: 0; }
   color: #ffffff;
 }
 
-/* Press Crease (Springback) Floating Action Pill */
+/* Press Crease (Springback) Floating Action Pill & Unified Context Chip */
 .press-crease-pill {
   position: absolute;
   left: 50%;
-  bottom: 68px;
+  bottom: 88px;
   transform: translateX(-50%);
-  z-index: 18;
+  z-index: 19;
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -3046,9 +3046,39 @@ details.panel-fold > summary .fold-summary { margin-left: 0; }
   transform: translateX(-50%) scale(0.97);
 }
 
+.ctx-chip.ctx-press-crease {
+  background: #cf4436;
+  border-color: #cf4436;
+  color: #ffffff;
+  font-weight: 700;
+  box-shadow: 0 2px 8px rgba(207, 68, 54, 0.28);
+}
+
+.ctx-chip.ctx-press-crease:hover {
+  background: #b8372a;
+  border-color: #b8372a;
+  color: #ffffff;
+}
+
+.fold-card .style-basic-seg {
+  margin-top: 8px;
+}
+
+.fold-card .switch-compact {
+  margin-top: 8px;
+}
+
+.paper-feel-card .material-grid {
+  margin-top: 2px;
+}
+
+#fold-3d-skills .style-skill-grid {
+  margin-top: 2px;
+}
+
 @media (max-width: 760px) {
   .press-crease-pill {
-    bottom: 84px;
+    bottom: 92px;
     padding: 6px 12px;
     font-size: 11.5px;
   }

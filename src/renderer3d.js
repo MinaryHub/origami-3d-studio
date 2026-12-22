@@ -392,18 +392,39 @@ function projectCreaseUVTo3DSegments(crease, faces, layerThick = 0.0014) {
 
 /**
  * Hit-test a 3D viewport screen point (sx, sy) against projected crease segments.
- * Returns { crease, index, distPx } or null.
+ * When opts.onlyUnfolded is true, skips creases coinciding with active folded ridges/borders
+ * or occluded by upper paper layers, returning { crease, index, distPx, seg3d, scrA, scrB }.
  */
-export function pick3DCreaseAtPoint(sx, sy, frameData, cam, width, height, maxDistPx = 12) {
+export function pick3DCreaseAtPoint(sx, sy, frameData, cam, width, height, maxDistPx = 12, opts = {}) {
   if (!frameData || !cam || !Array.isArray(frameData.creases) || frameData.creases.length === 0) return null;
   const faces = frameData.faces || [];
   if (faces.length === 0) return null;
   const layerThick = computeLayerThick(faces);
   const creases = frameData.creases;
+  const onlyUnfolded = !!opts.onlyUnfolded;
+  const paperItems = Array.isArray(cam.paperItems) ? cam.paperItems : null;
+  const viewSideZ = cam.eye && cam.eye.z < -1e-5 ? -1 : 1;
+
+  let activeStructuralEdges = null;
+  if (onlyUnfolded && paperItems && paperItems.length > 0) {
+    activeStructuralEdges = [];
+    for (let i = 0; i < paperItems.length; i++) {
+      const it = paperItems[i];
+      const pts = it.scrPts;
+      const kinds = it.edgeKinds || [];
+      for (let e = 0; e < pts.length; e++) {
+        if (kinds[e] === 'fold' || kinds[e] === 'border') {
+          activeStructuralEdges.push([pts[e], pts[(e + 1) % pts.length]]);
+        }
+      }
+    }
+  }
+
   let best = null;
   let bestDistSq = maxDistPx * maxDistPx;
   for (let i = 0; i < creases.length; i++) {
     const cr = creases[i];
+    if (!cr) continue;
     const segs = projectCreaseUVTo3DSegments(cr, faces, layerThick);
     for (const seg of segs) {
       const c1 = worldToCamera(seg.p1, cam);
@@ -411,11 +432,33 @@ export function pick3DCreaseAtPoint(sx, sy, frameData, cam, width, height, maxDi
       if (c1.z <= 0.1 || c2.z <= 0.1) continue;
       const a = projectPoint(c1, width, height);
       const b = projectPoint(c2, width, height);
+      const segLenPx = Math.hypot(b.x - a.x, b.y - a.y);
+      if (segLenPx < 10) continue;
       const d2 = distToSegmentSq2D(sx, sy, a.x, a.y, b.x, b.y);
-      if (d2 <= bestDistSq) {
-        bestDistSq = d2;
-        best = { crease: cr, index: i, distPx: Math.sqrt(d2) };
+      if (d2 > bestDistSq) continue;
+
+      if (onlyUnfolded) {
+        const mx = (a.x + b.x) * 0.5;
+        const my = (a.y + b.y) * 0.5;
+        if (paperItems && isScreenPointOccluded(mx, my, (seg.layer || 0) * viewSideZ, paperItems)) {
+          continue;
+        }
+        if (activeStructuralEdges) {
+          let onActiveEdge = false;
+          for (let k = 0; k < activeStructuralEdges.length; k++) {
+            const [ea, eb] = activeStructuralEdges[k];
+            if (distToSegmentSq2D(a.x, a.y, ea.x, ea.y, eb.x, eb.y) < 22 &&
+                distToSegmentSq2D(b.x, b.y, ea.x, ea.y, eb.x, eb.y) < 22) {
+              onActiveEdge = true;
+              break;
+            }
+          }
+          if (onActiveEdge) continue;
+        }
       }
+
+      bestDistSq = d2;
+      best = { crease: cr, index: i, distPx: Math.sqrt(d2), seg3d: seg, scrA: a, scrB: b };
     }
   }
   return best;
@@ -2098,22 +2141,84 @@ export function renderOrigami3D(ctx, width, height, frameData, options = {}) {
       }
 
       if (hasBorder) {
+        const openLipEdges = [];
+        const checkOpenLips = (paperMaterial || showShadow) && isRaised && !heavyModel;
         ctx.beginPath();
         for (let r = idx; r < end; r++) {
           const it = drawSeq[r];
           const pts = it.scrPts;
           const kinds = it.edgeKinds;
+          let cx = 0, cy = 0;
+          if (checkOpenLips) {
+            for (let k = 0; k < pts.length; k++) { cx += pts[k].x; cy += pts[k].y; }
+            cx /= pts.length; cy /= pts.length;
+          }
           for (let e = 0; e < pts.length; e++) {
             if (kinds[e] === 'border') {
               const a = pts[e], b = pts[(e + 1) % pts.length];
               ctx.moveTo(a.x, a.y);
               ctx.lineTo(b.x, b.y);
+              if (checkOpenLips) {
+                const ex = b.x - a.x, ey = b.y - a.y;
+                const el = Math.hypot(ex, ey);
+                if (el >= 6) {
+                  let outX = -ey / el, outY = ex / el;
+                  const mx = (a.x + b.x) * 0.5, my = (a.y + b.y) * 0.5;
+                  if ((mx - cx) * outX + (my - cy) * outY < 0) { outX = -outX; outY = -outY; }
+                  // Test if a lower paper layer lies immediately underneath this open cut edge
+                  const probeInX = mx - outX * 1.4, probeInY = my - outY * 1.4;
+                  const probeOutX = mx + outX * 1.8, probeOutY = my + outY * 1.8;
+                  let hasLowerUnder = false;
+                  for (let pi = 0; pi < paperItems.length; pi++) {
+                    const low = paperItems[pi];
+                    if (low.layerKey >= it.layerKey - 0.12) continue;
+                    if (probeInX >= low.minX - 2 && probeInX <= low.maxX + 2 &&
+                        probeInY >= low.minY - 2 && probeInY <= low.maxY + 2 &&
+                        (pointInScrPoly(probeInX, probeInY, low.scrPts) || pointInScrPoly(probeOutX, probeOutY, low.scrPts))) {
+                      hasLowerUnder = true;
+                      break;
+                    }
+                  }
+                  if (hasLowerUnder) openLipEdges.push({ a, b, outX, outY });
+                }
+              }
             }
           }
         }
         ctx.strokeStyle = first.shaded.borderStroke;
         ctx.lineWidth = 0.45;
         ctx.stroke();
+
+        // Open stacked-sheet Contact AO + crisp paper-core cut rim (distinguishes open flaps from smooth folded spines!)
+        if (openLipEdges.length > 0) {
+          const thickMul = activeMaterial.thicknessMul || 1.0;
+          ctx.save();
+          ctx.lineCap = 'round';
+          // 1. Warm dark inter-sheet separation shadow slightly outside/below the open cut lip
+          ctx.beginPath();
+          for (let k = 0; k < openLipEdges.length; k++) {
+            const { a, b, outX, outY } = openLipEdges[k];
+            const ox = outX * 1.05 * thickMul, oy = outY * 1.05 * thickMul;
+            ctx.moveTo(a.x + ox, a.y + oy);
+            ctx.lineTo(b.x + ox, b.y + oy);
+          }
+          ctx.strokeStyle = isDark ? 'rgba(0, 0, 0, 0.44)' : 'rgba(38, 22, 12, 0.23)';
+          ctx.lineWidth = 1.65 * thickMul;
+          ctx.stroke();
+
+          // 2. Crisp paper-core cut-edge highlight right along the top sheet's open edge
+          ctx.beginPath();
+          for (let k = 0; k < openLipEdges.length; k++) {
+            const { a, b, outX, outY } = openLipEdges[k];
+            const ox = -outX * 0.35, oy = -outY * 0.35;
+            ctx.moveTo(a.x + ox, a.y + oy);
+            ctx.lineTo(b.x + ox, b.y + oy);
+          }
+          ctx.strokeStyle = isDark ? 'rgba(255, 250, 240, 0.20)' : 'rgba(255, 253, 247, 0.62)';
+          ctx.lineWidth = 0.95;
+          ctx.stroke();
+          ctx.restore();
+        }
       }
 
       if (hasFold) {
@@ -2252,30 +2357,106 @@ export function renderOrigami3D(ctx, width, height, frameData, options = {}) {
     ctx.restore();
   }
 
-  // 5b. Faint embossed lines for imported .fold crease patterns (so they read on flat 3D paper)
-  if (Array.isArray(frameData?.creases) && frameData.creases.some(c => c && c.imported)) {
-    ctx.save();
-    ctx.lineCap = 'round';
-    for (const cr of frameData.creases) {
-      if (!cr || !cr.imported) continue;
-      const segs = projectCreaseUVTo3DSegments(cr, faces, layerThick);
-      const isM = cr.type === 'mountain';
-      ctx.setLineDash(isM ? [8, 4, 2, 4] : [6, 5]);
-      ctx.strokeStyle = isM ? 'rgba(220, 38, 38, 0.72)' : 'rgba(37, 99, 235, 0.72)';
-      ctx.lineWidth = 1.6;
-      for (const seg of segs) {
-        const c1 = worldToCamera(seg.p1, cam);
-        const c2 = worldToCamera(seg.p2, cam);
-        if (c1.z <= 0.1 || c2.z <= 0.1) continue;
-        const s1 = projectPoint(c1, width, height);
-        const s2 = projectPoint(c2, width, height);
-        ctx.beginPath();
-        ctx.moveTo(s1.x, s1.y);
-        ctx.lineTo(s2.x, s2.y);
-        ctx.stroke();
+  // 5b. Physical 3D surface crease scars (unfolded & pre-creased fiber embossing, plus imported .fold dashed patterns)
+  if (Array.isArray(frameData?.creases) && frameData.creases.length > 0 && !showWireframe && !showXRay) {
+    const hasImported = frameData.creases.some(c => c && c.imported);
+    const showNaturalScars = paperMaterial && frameData.creases.some(c => c && !c.imported);
+
+    if (hasImported) {
+      ctx.save();
+      ctx.lineCap = 'round';
+      for (const cr of frameData.creases) {
+        if (!cr || !cr.imported) continue;
+        const segs = projectCreaseUVTo3DSegments(cr, faces, layerThick);
+        const isM = cr.type === 'mountain';
+        ctx.setLineDash(isM ? [8, 4, 2, 4] : [6, 5]);
+        ctx.strokeStyle = isM ? 'rgba(220, 38, 38, 0.72)' : 'rgba(37, 99, 235, 0.72)';
+        ctx.lineWidth = 1.6;
+        for (const seg of segs) {
+          const c1 = worldToCamera(seg.p1, cam);
+          const c2 = worldToCamera(seg.p2, cam);
+          if (c1.z <= 0.1 || c2.z <= 0.1) continue;
+          const s1 = projectPoint(c1, width, height);
+          const s2 = projectPoint(c2, width, height);
+          ctx.beginPath();
+          ctx.moveTo(s1.x, s1.y);
+          ctx.lineTo(s2.x, s2.y);
+          ctx.stroke();
+        }
       }
+      ctx.restore();
     }
-    ctx.restore();
+
+    if (showNaturalScars && frameData.creases.length <= 64) {
+      const activeStructSegs = [];
+      for (let i = 0; i < paperItems.length; i++) {
+        const it = paperItems[i];
+        const pts = it.scrPts;
+        const kinds = it.edgeKinds || [];
+        for (let e = 0; e < pts.length; e++) {
+          if (kinds[e] === 'fold' || kinds[e] === 'border') {
+            activeStructSegs.push([pts[e], pts[(e + 1) % pts.length]]);
+          }
+        }
+      }
+      const memScale = Math.min(1.65, Math.max(0.55, (activeMaterial.creaseMemoryDeg || 5.5) / 5.5));
+      ctx.save();
+      ctx.lineCap = 'round';
+      for (const cr of frameData.creases) {
+        if (!cr || cr.imported) continue;
+        const segs = projectCreaseUVTo3DSegments(cr, faces, layerThick);
+        const effMtn = viewSideZ >= 0 ? (cr.type === 'mountain') : (cr.type !== 'mountain');
+        for (const seg of segs) {
+          const c1 = worldToCamera(seg.p1, cam);
+          const c2 = worldToCamera(seg.p2, cam);
+          if (c1.z <= 0.1 || c2.z <= 0.1) continue;
+          const s1 = projectPoint(c1, width, height);
+          const s2 = projectPoint(c2, width, height);
+          const dx = s2.x - s1.x, dy = s2.y - s1.y;
+          const sLen = Math.hypot(dx, dy);
+          if (sLen < 8) continue;
+          const mx = (s1.x + s2.x) * 0.5, my = (s1.y + s2.y) * 0.5;
+          if (isScreenPointOccluded(mx, my, (seg.layer || 0) * viewSideZ, paperItems)) continue;
+
+          let onStruct = false;
+          for (let k = 0; k < activeStructSegs.length; k++) {
+            const [ea, eb] = activeStructSegs[k];
+            if (distToSegmentSq2D(s1.x, s1.y, ea.x, ea.y, eb.x, eb.y) < 18 &&
+                distToSegmentSq2D(s2.x, s2.y, ea.x, ea.y, eb.x, eb.y) < 18) {
+              onStruct = true;
+              break;
+            }
+          }
+          if (onStruct) continue;
+
+          // Orient normal (nx, ny) toward the studio key light
+          let nx = -dy / sLen, ny = dx / sLen;
+          if (nx * lightDirX + ny * lightDirY < 0) { nx = -nx; ny = -ny; }
+
+          // Mountain = convex ridge poking toward viewer (lit side bright, shadow side dark)
+          // Valley   = concave groove pressed away (near lip shaded, far inner lip catches light)
+          const hlSign = effMtn ? 0.85 : -0.85;
+          const shSign = effMtn ? -0.85 : 0.45;
+          const shAlpha = Math.min(0.42, (isDark ? 0.30 : 0.19) * memScale);
+          const hlAlpha = Math.min(0.55, (isDark ? 0.16 : 0.36) * memScale);
+
+          ctx.beginPath();
+          ctx.moveTo(s1.x + nx * shSign, s1.y + ny * shSign);
+          ctx.lineTo(s2.x + nx * shSign, s2.y + ny * shSign);
+          ctx.strokeStyle = isDark ? `rgba(0, 0, 0, ${shAlpha.toFixed(3)})` : `rgba(52, 34, 20, ${shAlpha.toFixed(3)})`;
+          ctx.lineWidth = effMtn ? 1.25 : 1.45;
+          ctx.stroke();
+
+          ctx.beginPath();
+          ctx.moveTo(s1.x + nx * hlSign, s1.y + ny * hlSign);
+          ctx.lineTo(s2.x + nx * hlSign, s2.y + ny * hlSign);
+          ctx.strokeStyle = `rgba(255, 252, 244, ${hlAlpha.toFixed(3)})`;
+          ctx.lineWidth = 1.05;
+          ctx.stroke();
+        }
+      }
+      ctx.restore();
+    }
   }
 
   // 5c. Bidirectional 2D CP <-> 3D crease highlight glow
@@ -2364,9 +2545,87 @@ export function renderOrigami3D(ctx, width, height, frameData, options = {}) {
 }
 
 function drawPracticeOverlay(ctx, width, height, cam, practice, isDark) {
-  const { guides = [], strokeStart = null, strokeEnd = null, matched = false, pulsePhase = 0, label = '' } = practice;
+  const { guides = [], cornerHint = null, strokeStart = null, strokeEnd = null, matched = false, pulsePhase = 0, label = '' } = practice;
   ctx.save();
   const pulse = 0.5 + 0.5 * Math.sin(pulsePhase * 4.5);
+
+  // Corner-drag target cue (glowing movable corner + curved trajectory arrow to landing spot)
+  if (cornerHint && cornerHint.fromPt && cornerHint.toPt && !strokeStart && !matched) {
+    const cFrom = worldToCamera(cornerHint.fromPt, cam);
+    const cTo = worldToCamera(cornerHint.toPt, cam);
+    if (cFrom.z > 0.1 && cTo.z > 0.1) {
+      const sFrom = projectPoint(cFrom, width, height);
+      const sTo = projectPoint(cTo, width, height);
+      const adx = sTo.x - sFrom.x, ady = sTo.y - sFrom.y;
+      const aLen = Math.hypot(adx, ady);
+      if (aLen > 24) {
+        const ctrlX = (sFrom.x + sTo.x) * 0.5 - ady * 0.18;
+        const ctrlY = (sFrom.y + sTo.y) * 0.5 + adx * 0.18;
+        ctx.save();
+        ctx.lineCap = 'round';
+        // Soft contrast halo so the trajectory reads clearly even over red paper
+        ctx.beginPath();
+        ctx.strokeStyle = isDark ? 'rgba(0, 0, 0, 0.55)' : 'rgba(255, 255, 255, 0.86)';
+        ctx.lineWidth = 4.4;
+        ctx.moveTo(sFrom.x, sFrom.y);
+        ctx.quadraticCurveTo(ctrlX, ctrlY, sTo.x, sTo.y);
+        ctx.stroke();
+
+        ctx.beginPath();
+        ctx.setLineDash([6, 4]);
+        ctx.strokeStyle = '#0d9488';
+        ctx.lineWidth = 2.3;
+        ctx.moveTo(sFrom.x, sFrom.y);
+        ctx.quadraticCurveTo(ctrlX, ctrlY, sTo.x, sTo.y);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        // Directional arrowhead pointing into the landing ring
+        const tx = sTo.x - ctrlX, ty = sTo.y - ctrlY;
+        const tLen = Math.hypot(tx, ty);
+        if (tLen > 1) {
+          const tux = tx / tLen, tuy = ty / tLen;
+          const tipX = sTo.x - tux * 8, tipY = sTo.y - tuy * 8;
+          ctx.beginPath();
+          ctx.moveTo(tipX, tipY);
+          ctx.lineTo(tipX - tux * 8 + tuy * 5, tipY - tuy * 8 - tux * 5);
+          ctx.lineTo(tipX - tux * 8 - tuy * 5, tipY - tuy * 8 + tux * 5);
+          ctx.closePath();
+          ctx.fillStyle = '#0d9488';
+          ctx.fill();
+          ctx.strokeStyle = '#ffffff';
+          ctx.lineWidth = 1.1;
+          ctx.stroke();
+        }
+
+        // Target landing ring
+        ctx.beginPath();
+        ctx.arc(sTo.x, sTo.y, 7.5, 0, Math.PI * 2);
+        ctx.fillStyle = 'rgba(13, 148, 136, 0.16)';
+        ctx.fill();
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 3.2;
+        ctx.stroke();
+        ctx.strokeStyle = '#0d9488';
+        ctx.lineWidth = 1.9;
+        ctx.stroke();
+
+        // Pulsing corner grab halo
+        ctx.beginPath();
+        ctx.arc(sFrom.x, sFrom.y, 12 + pulse * 4, 0, Math.PI * 2);
+        ctx.fillStyle = `rgba(13, 148, 136, ${(0.20 + pulse * 0.15).toFixed(3)})`;
+        ctx.fill();
+        ctx.beginPath();
+        ctx.arc(sFrom.x, sFrom.y, 6.8, 0, Math.PI * 2);
+        ctx.fillStyle = '#0d9488';
+        ctx.fill();
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 2.2;
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+  }
 
   for (let i = 0; i < guides.length; i++) {
     const g = guides[i];
@@ -2570,7 +2829,7 @@ function isExposedStructuralCorner(px, py, spLayerKey, paperItems) {
 
 function drawFreeStudioOverlay(ctx, width, height, cam, overlay, isDark, layerThick = 0.0014, viewSideZ = 1, paperItems = []) {
   const {
-    interactMode = 'drag',
+    interactMode = 'smart',
     snapPoints, hoveredSnap, p1, p2, hoverWorld, foldType, hoverSide, previewFaces,
     dragStart, dragCurrent, dragSnapLabel, dragCrease, dragMirrorCrease = null,
     mirrorAxisX = null, dragIsUnfold = false, unfoldGhost = null, unfoldGhostLabel = 'Unfold',
@@ -2580,15 +2839,53 @@ function drawFreeStudioOverlay(ctx, width, height, cam, overlay, isDark, layerTh
     lineBadge = '', lineReach = null, activeLineEdge = null, lineSideHints = null,
     activeBisector = null, pleatLine1 = null, angleScrub = null, unfoldHold = null,
     cmPerUnit = 7.5, hoverCorner = null, ghostFoldFaces = null,
-    backColor = '#f7f1e3',
+    backColor = '#f7f1e3', hoveredFlatCrease = null, pullHandle = null,
   } = overlay;
   cam.actionPillRects = [];
+  cam.pullHandleRect = null;
   ctx.save();
 
   const isMountain = foldType === 'mountain';
   const foldAccent = isMountain ? '#dc2626' : '#2563eb';
   const unfoldAccent = '#0d9488';
   const accent = dragIsUnfold ? unfoldAccent : foldAccent;
+
+  const drawPull3DHandle = () => {
+    if (!pullHandle || !pullHandle.worldPt || p1 || dragStart) return;
+    const cp = worldToCamera(pullHandle.worldPt, cam);
+    if (cp.z <= 0.1) return;
+    const sp = projectPoint(cp, width, height);
+    const lbl = pullHandle.label || '↔ Pull 3D';
+    const isHot = !!(pullHandle.hovered || pullHandle.active);
+    ctx.save();
+    ctx.font = '700 11.5px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+    const tw = ctx.measureText(lbl).width;
+    const bw = tw + 22, bh = 28;
+    const bx = Math.min(width - bw - 10, Math.max(10, sp.x - bw * 0.5));
+    const by = Math.min(height - bh - 56, Math.max(54, sp.y - bh * 0.5));
+
+    ctx.fillStyle = isHot
+      ? '#cf4436'
+      : (isDark ? 'rgba(30, 27, 25, 0.93)' : 'rgba(255, 252, 248, 0.96)');
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.18)';
+    ctx.shadowBlur = isHot ? 12 : 8;
+    ctx.shadowOffsetY = 2;
+    roundRect(ctx, bx, by, bw, bh, 14);
+    ctx.fill();
+    ctx.shadowColor = 'transparent';
+
+    ctx.lineWidth = isHot ? 1.8 : 1.4;
+    ctx.strokeStyle = isHot ? '#ffffff' : '#cf4436';
+    ctx.stroke();
+
+    ctx.fillStyle = isHot ? '#ffffff' : (isDark ? '#fafaf9' : '#cf4436');
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(lbl, bx + bw * 0.5, by + bh * 0.5 + 0.5);
+    ctx.restore();
+
+    cam.pullHandleRect = { x: bx, y: by, w: bw, h: bh };
+  };
 
   const drawUnfoldHoldRing = () => {
     if (!unfoldHold || !unfoldHold.pointer || !(unfoldHold.progress > 0.01)) return;
@@ -2997,6 +3294,7 @@ function drawFreeStudioOverlay(ctx, width, height, cam, overlay, isDark, layerTh
       }
     }
 
+    drawPull3DHandle();
     drawUnfoldHoldRing();
     ctx.restore();
     return;
@@ -3506,6 +3804,58 @@ function drawFreeStudioOverlay(ctx, width, height, cam, overlay, isDark, layerTh
     }
     ctx.restore();
   }
+
+  // Direct 1-click refold cue when hovering an existing flat 3D pre-crease / unfolded scar
+  if (hoveredFlatCrease && hoveredFlatCrease.seg3d && !p1 && !dragStart) {
+    const { seg3d, label = '', isMountain: crMtn = false } = hoveredFlatCrease;
+    const c1 = worldToCamera(seg3d.p1, cam);
+    const c2 = worldToCamera(seg3d.p2, cam);
+    if (c1.z > 0.1 && c2.z > 0.1) {
+      const s1 = projectPoint(c1, width, height);
+      const s2 = projectPoint(c2, width, height);
+      const crColor = crMtn ? '#dc2626' : '#2563eb';
+      ctx.save();
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(s1.x, s1.y);
+      ctx.lineTo(s2.x, s2.y);
+      ctx.strokeStyle = crMtn ? 'rgba(220, 38, 38, 0.24)' : 'rgba(37, 99, 235, 0.24)';
+      ctx.lineWidth = 9;
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.setLineDash(crMtn ? [9, 4, 2, 4] : [7, 5]);
+      ctx.strokeStyle = crColor;
+      ctx.lineWidth = 2.4;
+      ctx.moveTo(s1.x, s1.y);
+      ctx.lineTo(s2.x, s2.y);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      if (label) {
+        const mx = (s1.x + s2.x) * 0.5;
+        const my = (s1.y + s2.y) * 0.5;
+        ctx.font = '600 11px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+        const tw = ctx.measureText(label).width;
+        const bw = tw + 16, bh = 22;
+        const bx = Math.min(width - bw - 8, Math.max(8, mx - bw * 0.5));
+        const by = Math.max(52, my - 28);
+        ctx.fillStyle = isDark ? 'rgba(24, 22, 20, 0.92)' : 'rgba(255, 255, 255, 0.95)';
+        roundRect(ctx, bx, by, bw, bh, 11);
+        ctx.fill();
+        ctx.lineWidth = 1.4;
+        ctx.strokeStyle = crColor;
+        ctx.stroke();
+        ctx.fillStyle = isDark ? '#fafaf9' : '#1c1917';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(label, bx + 8, by + bh * 0.5 + 0.5);
+      }
+      ctx.restore();
+    }
+  }
+
+  // Direct on-paper 3D Pull / Open Pocket / Boat Hull interactive handle
+  drawPull3DHandle();
 
   drawUnfoldHoldRing();
   ctx.restore();

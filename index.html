@@ -176,30 +176,13 @@
             </div>
           </section>
 
-          <!-- 2. Essential Fold Controls (Direction · Mirror · Unfold) -->
-          <section class="panel-group fold-card">
+          <!-- 2. Unified Essential Fold Card (Direction · Style · Mirror · Unfold) -->
+          <section class="panel-group fold-card" id="fold-style-section">
             <div class="section-label"><span data-i18n="secFold">Fold</span></div>
             <div class="fold-side-seg">
               <button id="fold-dir-front" class="fold-side-btn front active" data-fold-dir="valley" data-i18n="foldSideFront" data-i18n-title="foldSideFrontTitle" title="Valley fold: flap folds toward you">▲ Front</button>
               <button id="fold-dir-back" class="fold-side-btn back" data-fold-dir="mountain" data-i18n="foldSideBack" data-i18n-title="foldSideBackTitle" title="Mountain fold: flap folds behind">▼ Back</button>
             </div>
-            <button id="btn-mirror-toggle" class="switch-row switch-compact" aria-pressed="false">
-              <span class="switch-label-inline">
-                <svg class="inline-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v18" stroke-dasharray="2.5 2.5"/><path d="M8 8 3 12l5 4z"/><path d="m16 8 5 4-5 4z"/></svg>
-                <span class="switch-title" data-i18n="mirrorToggleLabel">Mirror Fold</span>
-              </span>
-              <span class="switch-track" aria-hidden="true"><span class="switch-knob"></span></span>
-              <span id="mirror-state-pill" class="visually-hidden">OFF</span>
-            </button>
-            <div id="unfold-row" class="unfold-row" style="display:none;">
-              <button id="btn-unfold-last" class="unfold-btn" data-i18n="btnUnfoldLast" disabled>Unfold Last</button>
-              <button id="btn-unfold-all" class="unfold-btn" data-i18n="btnUnfoldAll" disabled>Unfold All</button>
-            </div>
-          </section>
-
-          <!-- 3. Always-visible Fold Style visual cards & inline How-To guide -->
-          <section class="panel-group fold-style-card" id="fold-style-section">
-            <div class="section-label"><span data-i18n="secFoldStyle">Fold Style</span></div>
             <div class="seg-mini seg-tri tech-seg style-basic-seg">
               <button data-tool="fold" class="style-btn" data-i18n-title="toolFoldTitle" title="Fold and keep it folded">
                 <svg class="style-ico" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h10l6 6v8H4Z"/><path d="M14 5v6h6"/></svg>
@@ -219,43 +202,72 @@
               <input id="free-pleat-offset" type="range" min="0.12" max="0.5" step="0.02" value="0.25" />
               <span id="free-pleat-val" class="inline-val">25%</span>
             </div>
-            <div class="sub-label style-sub-label" data-i18n="secAdvSkills">3D Techniques</div>
-            <div class="adv-skill-grid style-skill-grid" role="group" aria-label="Advanced Origami Skills">
-              <button class="adv-skill-btn style-btn" data-tool="insideReverse" data-i18n-title="toolInRevTitle" title="Inside Reverse Fold: tuck a folded corner inward between layers">
-                <svg class="style-ico" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 18 11 6l5 6-4 6"/><path d="M19 6 14 11m0-3.5V11h3.5"/></svg>
-                <span data-i18n="toolInRevName">In-Reverse</span>
-              </button>
-              <button class="adv-skill-btn style-btn" data-tool="outsideReverse" data-i18n-title="toolOutRevTitle" title="Outside Reverse Fold: wrap a folded corner around the outside">
-                <svg class="style-ico" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 18 11 8l4 10"/><path d="M7 8a6 6 0 0 1 11 2.5"/><path d="M19.5 7.5 18 11l-3.2-1.6"/></svg>
-                <span data-i18n="toolOutRevName">Out-Reverse</span>
-              </button>
-              <button class="adv-skill-btn style-btn" data-tool="sink" data-i18n-title="toolSinkTitle" title="Sink Fold: push a multi-layer tip inward">
-                <svg class="style-ico" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 18 9 11h6l5 7"/><path d="M12 4v10m-3-3 3 3 3-3"/></svg>
-                <span data-i18n="toolSinkName">Sink</span>
-              </button>
-              <button class="adv-skill-btn style-btn" data-tool="rabbitEar" data-i18n-title="toolRabbitTitle" title="Rabbit-Ear Fold: bisect all 3 angles of a corner triangle to stand up a flap">
-                <svg class="style-ico" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4 4 19h16Z"/><path d="M12 4v10m-8 5 8-5m8 5-8-5" stroke-dasharray="2.4 2.2"/></svg>
-                <span data-i18n="toolRabbitName">Rabbit Ear</span>
-              </button>
-              <button class="adv-skill-btn style-btn" data-tool="squash" data-i18n-title="toolSquashTitle" title="Squash Fold: open and flatten the top layer of a 2+ layer pocket">
-                <svg class="style-ico" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 4 11l8 10 8-10Z"/><path d="M12 3v18" stroke-dasharray="2.4 2.2"/><path d="M7.5 11h9"/></svg>
-                <span data-i18n="toolSquashName">Squash</span>
-              </button>
-              <button class="adv-skill-btn style-btn" data-tool="petal" data-i18n-title="toolPetalTitle" title="Petal Fold: fold triangle wings inward and lift the tip into a crane-style diamond">
-                <svg class="style-ico" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 5 18h14Z"/><path d="M12 3 8.5 18m3.5-15 3.5 15"/><path d="M12 10V4m-2.5 2.5L12 4l2.5 2.5"/></svg>
-                <span data-i18n="toolPetalName">Petal</span>
-              </button>
-              <button class="adv-skill-btn style-btn" data-tool="tuck" data-i18n-title="toolTuckTitle" title="Pocket Tuck: slide a flap inside an overlapping pocket to lock without glue">
-                <svg class="style-ico" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h10v12H4Z"/><path d="M14 6h2v12h-2" opacity="0.45"/><path d="M20 12H9m3-3-3 3 3 3"/></svg>
-                <span data-i18n="toolTuckName">Tuck</span>
-              </button>
-              <button class="adv-skill-btn style-btn" data-tool="swivel" data-i18n-title="toolSwivelTitle" title="Swivel Fold: pivot an adjacent wedge while keeping paper connected">
-                <svg class="style-ico" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="18" r="2"/><path d="M6 18 11 5l6 3-11 10"/><path d="M14 7a7 7 0 0 1 5 6.5m2-1.5-2 2-2-2"/></svg>
-                <span data-i18n="toolSwivelName">Swivel</span>
-              </button>
+            <button id="btn-mirror-toggle" class="switch-row switch-compact" aria-pressed="false">
+              <span class="switch-label-inline">
+                <svg class="inline-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v18" stroke-dasharray="2.5 2.5"/><path d="M8 8 3 12l5 4z"/><path d="m16 8 5 4-5 4z"/></svg>
+                <span class="switch-title" data-i18n="mirrorToggleLabel">Mirror Fold</span>
+              </span>
+              <span class="switch-track" aria-hidden="true"><span class="switch-knob"></span></span>
+              <span id="mirror-state-pill" class="visually-hidden">OFF</span>
+            </button>
+            <div id="unfold-row" class="unfold-row" style="display:none;">
+              <button id="btn-unfold-last" class="unfold-btn" data-i18n="btnUnfoldLast" disabled>Unfold Last</button>
+              <button id="btn-unfold-all" class="unfold-btn" data-i18n="btnUnfoldAll" disabled>Unfold All</button>
             </div>
-            <div id="tool-guide-card" class="tool-guide-card" style="display:none;" aria-live="polite"></div>
           </section>
+
+          <!-- 3. Quick Paper Feel (Physical Stiffness · Springback · Crease Memory) -->
+          <section class="panel-group paper-feel-card">
+            <div class="section-label"><span data-i18n="secPaperFeel">Paper Feel</span></div>
+            <div id="paper-material-grid" class="material-grid" role="group" aria-label="Paper Material">
+              <button class="material-btn active" data-material="origami" data-i18n="matOrigami">Origami</button>
+              <button class="material-btn" data-material="washi" data-i18n="matWashi">Washi</button>
+              <button class="material-btn" data-material="cardstock" data-i18n="matCardstock">Cardstock</button>
+              <button class="material-btn" data-material="foil" data-i18n="matFoil">Foil</button>
+            </div>
+          </section>
+
+          <!-- 4. Advanced 3D Techniques (Auto-suggested on canvas; expandable on demand) -->
+          <details class="panel-fold" id="fold-3d-skills">
+            <summary><span data-i18n="secAdvSkills">3D Techniques</span><span id="skills-summary" class="fold-summary" data-i18n="skillsSummaryAuto">Auto</span></summary>
+            <div class="panel-fold-body">
+              <div class="adv-skill-grid style-skill-grid" role="group" aria-label="Advanced Origami Skills">
+                <button class="adv-skill-btn style-btn" data-tool="insideReverse" data-i18n-title="toolInRevTitle" title="Inside Reverse Fold: tuck a folded corner inward between layers">
+                  <svg class="style-ico" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 18 11 6l5 6-4 6"/><path d="M19 6 14 11m0-3.5V11h3.5"/></svg>
+                  <span data-i18n="toolInRevName">In-Reverse</span>
+                </button>
+                <button class="adv-skill-btn style-btn" data-tool="outsideReverse" data-i18n-title="toolOutRevTitle" title="Outside Reverse Fold: wrap a folded corner around the outside">
+                  <svg class="style-ico" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 18 11 8l4 10"/><path d="M7 8a6 6 0 0 1 11 2.5"/><path d="M19.5 7.5 18 11l-3.2-1.6"/></svg>
+                  <span data-i18n="toolOutRevName">Out-Reverse</span>
+                </button>
+                <button class="adv-skill-btn style-btn" data-tool="sink" data-i18n-title="toolSinkTitle" title="Sink Fold: push a multi-layer tip inward">
+                  <svg class="style-ico" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 18 9 11h6l5 7"/><path d="M12 4v10m-3-3 3 3 3-3"/></svg>
+                  <span data-i18n="toolSinkName">Sink</span>
+                </button>
+                <button class="adv-skill-btn style-btn" data-tool="rabbitEar" data-i18n-title="toolRabbitTitle" title="Rabbit-Ear Fold: bisect all 3 angles of a corner triangle to stand up a flap">
+                  <svg class="style-ico" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4 4 19h16Z"/><path d="M12 4v10m-8 5 8-5m8 5-8-5" stroke-dasharray="2.4 2.2"/></svg>
+                  <span data-i18n="toolRabbitName">Rabbit Ear</span>
+                </button>
+                <button class="adv-skill-btn style-btn" data-tool="squash" data-i18n-title="toolSquashTitle" title="Squash Fold: open and flatten the top layer of a 2+ layer pocket">
+                  <svg class="style-ico" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 4 11l8 10 8-10Z"/><path d="M12 3v18" stroke-dasharray="2.4 2.2"/><path d="M7.5 11h9"/></svg>
+                  <span data-i18n="toolSquashName">Squash</span>
+                </button>
+                <button class="adv-skill-btn style-btn" data-tool="petal" data-i18n-title="toolPetalTitle" title="Petal Fold: fold triangle wings inward and lift the tip into a crane-style diamond">
+                  <svg class="style-ico" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 5 18h14Z"/><path d="M12 3 8.5 18m3.5-15 3.5 15"/><path d="M12 10V4m-2.5 2.5L12 4l2.5 2.5"/></svg>
+                  <span data-i18n="toolPetalName">Petal</span>
+                </button>
+                <button class="adv-skill-btn style-btn" data-tool="tuck" data-i18n-title="toolTuckTitle" title="Pocket Tuck: slide a flap inside an overlapping pocket to lock without glue">
+                  <svg class="style-ico" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h10v12H4Z"/><path d="M14 6h2v12h-2" opacity="0.45"/><path d="M20 12H9m3-3-3 3 3 3"/></svg>
+                  <span data-i18n="toolTuckName">Tuck</span>
+                </button>
+                <button class="adv-skill-btn style-btn" data-tool="swivel" data-i18n-title="toolSwivelTitle" title="Swivel Fold: pivot an adjacent wedge while keeping paper connected">
+                  <svg class="style-ico" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="18" r="2"/><path d="M6 18 11 5l6 3-11 10"/><path d="M14 7a7 7 0 0 1 5 6.5m2-1.5-2 2-2-2"/></svg>
+                  <span data-i18n="toolSwivelName">Swivel</span>
+                </button>
+              </div>
+            </div>
+          </details>
+          <div id="tool-guide-card" class="tool-guide-card" style="display:none;" aria-live="polite"></div>
 
           <!-- 4. Fine angle, snap grid, drag layers & input override neatly folded away -->
           <details class="panel-fold" id="fold-options">
@@ -381,13 +393,6 @@
                 <button class="pattern-btn" data-pattern="stripes">Stripes</button>
                 <button class="pattern-btn" data-pattern="grid">Grid</button>
                 <button class="pattern-btn" data-pattern="gradient">Ombré</button>
-              </div>
-              <div class="sub-label" data-i18n="secMaterial">Paper Material</div>
-              <div id="paper-material-grid" class="material-grid" role="group" aria-label="Paper Material">
-                <button class="material-btn active" data-material="origami" data-i18n="matOrigami">Origami</button>
-                <button class="material-btn" data-material="washi" data-i18n="matWashi">Washi</button>
-                <button class="material-btn" data-material="cardstock" data-i18n="matCardstock">Cardstock</button>
-                <button class="material-btn" data-material="foil" data-i18n="matFoil">Foil</button>
               </div>
               <div class="sub-label" data-i18n="secCustomTex">Photo Texture</div>
               <div class="custom-tex-row">
@@ -517,6 +522,7 @@
           <div id="practice-hud-bar" class="practice-hud-bar" style="display:none;" role="toolbar" aria-label="Practice Mode Controls">
             <span id="practice-progress-lbl" class="practice-badge">Practice 1/10</span>
             <button id="btn-practice-auto" class="ctx-chip" data-i18n="practiceAutoStep">Auto-fold step</button>
+            <button id="btn-practice-to-free" class="ctx-chip" style="display:none;" data-i18n="btnContinueFree">Edit in Free Fold</button>
             <button id="btn-practice-exit" class="ctx-chip ctx-cancel" data-i18n="btnPracticeExit">Exit Practice</button>
           </div>
 

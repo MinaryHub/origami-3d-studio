@@ -6,8 +6,8 @@ import { analyzeCreasePatternKawasaki, buildFoldFileObject, parseFoldFileText, h
 import { dist, polyNormal, dot, sub, cross, buildCamera, worldToCamera, projectPoint } from '../src/math3d.js';
 import { encodeWorkShareHash, decodeWorkShareHash, parseWorkJsonText } from '../src/studioStorage.js';
 import { buildCreasePatternSvg } from '../src/studioExporters.js';
-import { extractStepPracticeGuides, matchStrokeToPracticeGuides } from '../src/practiceMode.js';
-import { PAPER_PATTERNS, computeLayerThick, renderOrigami3D } from '../src/renderer3d.js';
+import { extractStepPracticeGuides, matchStrokeToPracticeGuides, extractPracticeCornerHint, matchCornerDragToPracticeGuides } from '../src/practiceMode.js';
+import { PAPER_PATTERNS, computeLayerThick, renderOrigami3D, pick3DCreaseAtPoint } from '../src/renderer3d.js';
 import {
   PAPER_MATERIALS, getPaperMaterial, createSpringState, stepDampedSpring,
   computeSpringbackDeg, applyCreaseMemoryRelief, OrigamiXPBDSolver, solveInextensibleDeform,
@@ -2280,6 +2280,113 @@ console.log('\n=== 31. Stacked Drag Scope: Single-Sheet vs Whole-Stack Unfold Hi
   const wEnd = wHints[0].evaluateUnfold(1.0, { progress: 1, bend: false });
   assert(wEnd.faces.every(f => Math.abs(f.pts[0].z || 0) < 1e-4), '31: whole-stack unfold hint cleanly opens all flaps flat');
   console.log('  [OK] Single-sheet vs whole-stack unfold hints verified');
+}
+
+console.log('\n=== 32. Direct On-Paper Manipulation, Practice Corner-Drag & 3D Surface Realism (v2.9.0) ===');
+{
+  const W = 800, H = 600;
+  const makeMockCtx = () => {
+    const noop = () => {};
+    const grad = { addColorStop: noop };
+    const api = {
+      createLinearGradient: () => grad,
+      createRadialGradient: () => grad,
+      createPattern: () => null,
+      getTransform: () => ({ a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 }),
+      measureText: (txt) => ({ width: String(txt || '').length * 6.5 }),
+      getImageData: () => ({ data: new Uint8ClampedArray(4) }),
+      putImageData: noop,
+      canvas: { width: W, height: H },
+    };
+    return new Proxy(api, {
+      get: (t, p) => (p in t ? t[p] : noop),
+      set: (t, p, v) => { t[p] = v; return true; },
+    });
+  };
+
+  // 32a. Practice Mode corner-drag hint extraction & gesture matching
+  const boat = ORIGAMI_CATALOG.find(m => m.id === 'model-boat');
+  const tlBoat = compilePlanarTimeline(boat.paper, boat.steps);
+  const boatGuides0 = extractStepPracticeGuides(boat, 0, tlBoat);
+  const boatFrame0 = tlBoat.evaluate(0, 0);
+  const cornerHint0 = extractPracticeCornerHint(boatFrame0, boatGuides0);
+  assert(!!cornerHint0 && !!cornerHint0.fromPt && !!cornerHint0.toPt && !!cornerHint0.footPt,
+    '32a: extractPracticeCornerHint locates movable corner and landing target');
+  const midRefl = {
+    x: (cornerHint0.fromPt.x + cornerHint0.toPt.x) * 0.5,
+    y: (cornerHint0.fromPt.y + cornerHint0.toPt.y) * 0.5,
+    z: ((cornerHint0.fromPt.z || 0) + (cornerHint0.toPt.z || 0)) * 0.5,
+  };
+  assert(dist(midRefl, cornerHint0.footPt) < 1e-5, '32a: Practice cornerHint target is exact reflection across guide');
+
+  const camP = buildCamera(0.0, 0.12, 4.4, { x: 0, y: 0, z: 0 });
+  const sFrom = projectPoint(worldToCamera(cornerHint0.fromPt, camP), W, H);
+  const sTo = projectPoint(worldToCamera(cornerHint0.toPt, camP), W, H);
+  const goodDrag = matchCornerDragToPracticeGuides(sFrom, sTo, boatGuides0, camP, W, H);
+  assert(goodDrag.matched && goodDrag.score >= 0.5, `32a: valid corner drag matches practice guide (score=${goodDrag.score.toFixed(3)})`);
+  const wrongDrag = matchCornerDragToPracticeGuides(sFrom, { x: sFrom.x + 120, y: sFrom.y }, boatGuides0, camP, W, H);
+  assert(!wrongDrag.matched, '32a: dragging perpendicular to required fold direction is rejected');
+
+  // 32b. pick3DCreaseAtPoint(..., { onlyUnfolded: true }) hits flat pre-creases & skips active folded hinges
+  const tlFoldAndPre = compilePlanarTimeline({ width: 2, height: 2 }, [
+    { type: 'valley', p1: [-1, 0], p2: [1, 0], side: 1, angleDeg: 180 },
+    { type: 'precrease', p1: [0.4, -1], p2: [0.4, 0], side: 1, creaseType: 'valley' },
+  ]);
+  const frFP = tlFoldAndPre.finalState;
+  const ctxMock = makeMockCtx();
+  const camRendered = renderOrigami3D(ctxMock, W, H, frFP, {
+    camera: { yaw: 0.0, pitch: 0.05, distance: 4.4, target: { x: 0, y: 0, z: 0 } },
+    paperMaterial: 'cardstock',
+    showShadow: true,
+  });
+  const preMidScr = projectPoint(worldToCamera({ x: 0.4, y: -0.5, z: 0 }, camRendered), W, H);
+  const hingeMidScr = projectPoint(worldToCamera({ x: -0.4, y: 0, z: 0 }, camRendered), W, H);
+  const preHit = pick3DCreaseAtPoint(preMidScr.x, preMidScr.y, frFP, camRendered, W, H, 14, { onlyUnfolded: true });
+  assert(!!preHit && !!preHit.seg3d && Math.abs(preHit.seg3d.p1.x - 0.4) < 0.02,
+    '32b: onlyUnfolded pick3DCreaseAtPoint detects flat 3D pre-crease scar');
+  const hingeHit = pick3DCreaseAtPoint(hingeMidScr.x, hingeMidScr.y, frFP, camRendered, W, H, 14, { onlyUnfolded: true });
+  assert(hingeHit === null, '32b: onlyUnfolded pick3DCreaseAtPoint ignores active folded hinge');
+
+  // 32c. Multi-material rendering of Open-Lip Contact AO, 3D Surface Crease Embossing, Pull-3D Handle & Practice Corner Overlay
+  const tlStar = compilePlanarTimeline({ width: 2, height: 2 }, [
+    { type: 'precrease', p1: [-1, 0], p2: [1, 0], side: 1, creaseType: 'valley' },
+    { type: 'precrease', p1: [0, -1], p2: [0, 1], side: 1, creaseType: 'mountain' },
+    { type: 'precrease', p1: [-1, -1], p2: [1, 1], side: 1, creaseType: 'valley' },
+  ]);
+  for (const mat of ['origami', 'washi', 'cardstock', 'foil']) {
+    for (const isDark of [false, true]) {
+      const camA = renderOrigami3D(ctxMock, W, H, frFP, {
+        camera: { yaw: 0.35, pitch: 0.28, distance: 4.4, target: { x: 0, y: 0, z: 0 } },
+        paperMaterial: mat,
+        isDark,
+        showShadow: true,
+        flapShadows: true,
+        paperTexture: true,
+        freeOverlay: {
+          hoveredFlatCrease: preHit ? { seg3d: preHit.seg3d, label: 'Click to fold crease', isMountain: false } : null,
+          pullHandle: { worldPt: { x: 0, y: -0.5, z: 0 }, label: '↔ Pull 3D Shape', hovered: true, active: false },
+        },
+      });
+      assert(!!camA.pullHandleRect && camA.pullHandleRect.w > 20 && camA.pullHandleRect.h >= 24,
+        `32c: pullHandleRect populated for ${mat} (dark=${isDark})`);
+
+      const camB = renderOrigami3D(ctxMock, W, H, tlStar.finalState, {
+        camera: { yaw: -0.25, pitch: 0.3, distance: 4.4, target: { x: 0, y: 0, z: 0 } },
+        paperMaterial: mat,
+        isDark,
+        showShadow: true,
+        practiceOverlay: {
+          guides: boatGuides0,
+          cornerHint: cornerHint0,
+          pulsePhase: 0.5,
+          label: 'Drag corner or trace crease',
+        },
+      });
+      assert(Array.isArray(camB.paperItems) && camB.paperItems.length >= 1,
+        `32c: embossed crease + practice corner overlay renders cleanly for ${mat}`);
+    }
+  }
+  console.log('  [OK] Practice corner-drag, 1-click 3D pre-crease pick, Pull-3D handle & surface embossing verified');
 }
 
 console.log(`\nSUMMARY: ${passed} passed, ${failed} failed`);
