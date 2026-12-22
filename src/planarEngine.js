@@ -3293,80 +3293,101 @@ function compilePlanarStepRaw(baseState, step) {
       { p1: v3(minX, cy, 0), p2: v3(maxX, cy, 0), type: 'valley' },
     ];
 
-    // Classify boatHull wings/sail via UV-seam union-find ignoring only the lower diamond boundary
-    let hasBoatWings = false;
-    const role = new Array(splitPieces.length).fill('sail');
-    const faceCentroidX = splitPieces.map(f => f.pts.reduce((s, p) => s + p.x, 0) / f.pts.length);
-    if (mode === 'boatHull') {
-      const segs = [];
-      splitPieces.forEach((f, fi) => {
-        const n = f.uvs.length;
-        for (let k = 0; k < n; k++) {
-          const a = f.uvs[k], b = f.uvs[(k + 1) % n];
-          const L = Math.hypot(b.u - a.u, b.v - a.v);
-          if (L > 1e-5) segs.push({ fi, a, b, pa: f.pts[k], pb: f.pts[(k + 1) % n], L });
-        }
-      });
-      const parent = splitPieces.map((_, i) => i);
-      const find = (i) => (parent[i] === i ? i : (parent[i] = find(parent[i])));
-      const unite = (i, j) => {
-        const a = find(i), b = find(j);
-        if (a !== b) parent[a] = b;
-      };
-      for (let i = 0; i < segs.length; i++) {
-        const s = segs[i];
-        const dx = s.b.u - s.a.u, dy = s.b.v - s.a.v;
-        const nx = -dy / s.L, ny = dx / s.L;
-        for (let j = i + 1; j < segs.length; j++) {
-          const t = segs[j];
-          if (s.fi === t.fi) continue;
-          if (Math.abs((t.a.u - s.a.u) * nx + (t.a.v - s.a.v) * ny) > 1e-4) continue;
-          if (Math.abs((t.b.u - s.a.u) * nx + (t.b.v - s.a.v) * ny) > 1e-4) continue;
-          const q1 = ((t.a.u - s.a.u) * dx + (t.a.v - s.a.v) * dy) / (s.L * s.L);
-          const q2 = ((t.b.u - s.a.u) * dx + (t.b.v - s.a.v) * dy) / (s.L * s.L);
-          const lo = Math.max(0, Math.min(q1, q2)), hi = Math.min(1, Math.max(q1, q2));
-          if ((hi - lo) * s.L < 1e-3) continue;
-          const qm = (lo + hi) * 0.5;
-          const mx = s.pa.x + (s.pb.x - s.pa.x) * qm;
-          const my = s.pa.y + (s.pb.y - s.pa.y) * qm;
-          const onLower = my < cy && Math.abs(Math.abs(mx - cx) / d + Math.abs(my - cy) / d - 1) < 2e-2;
-          if (!onLower) unite(s.fi, t.fi);
+    // Check if baseState is a Traditional Paper Boat Small Diamond #2 via exact UV-to-3D match at e=0.
+    // Mapping by UV across the 4 core squares (with brim reflection across vF/vB) guarantees:
+    //  - 0.000000 seam tear on every shared edge at every e in [0, 1]
+    //  - 100% planar faces (every face of Small Diamond #2 lies inside one affine triangle)
+    //  - Authentic wide-beam canoe hull (widest at center MF/MB in +-Z, pointed at PL/PR in +-X)
+    //    with a 3D hollow central pyramid sail (O) and continuous folded outer gunwale!
+    const lerp3 = (a, b, tt) => ({ x: a.x + (b.x - a.x) * tt, y: a.y + (b.y - a.y) * tt, z: a.z + (b.z - a.z) * tt });
+    const vF = Math.max(0, 0.5 - (baseState.width * 0.5) / Math.max(1e-4, baseState.height));
+    const vB = 1 - vF;
+    const yTopBoat = maxY;
+    const dBoat = Math.max(0.1, (maxY - minY) * 0.5);
+    const mapBoatSquare = (s, tt, C00, C10, C11, C01, Q) => {
+      let A, B, wA, wB, wQ;
+      if (tt <= s && tt <= 1 - s) { wQ = 2 * tt; wB = s - tt; wA = 1 - wQ - wB; A = C00; B = C10; }
+      else if (tt <= s && tt > 1 - s) { wQ = 2 * (1 - s); wB = tt - (1 - s); wA = 1 - wQ - wB; A = C10; B = C11; }
+      else if (tt > s && tt >= 1 - s) { wQ = 2 * (1 - tt); wB = (1 - s) - (1 - tt); wA = 1 - wQ - wB; A = C11; B = C01; }
+      else { wQ = 2 * s; wB = (1 - tt) - s; wA = 1 - wQ - wB; A = C01; B = C00; }
+      return v3(
+        wA * A.x + wB * B.x + wQ * Q.x,
+        wA * A.y + wB * B.y + wQ * Q.y,
+        wA * A.z + wB * B.z + wQ * Q.z
+      );
+    };
+    const boatP0 = {
+      O:   { x: cx,         y: yTopBoat,             z: 0 },
+      MF:  { x: cx,         y: yTopBoat - 2 * dBoat, z: 0 },
+      MB:  { x: cx,         y: yTopBoat - 2 * dBoat, z: 0 },
+      MR:  { x: cx,         y: yTopBoat - 2 * dBoat, z: 0 },
+      ML:  { x: cx,         y: yTopBoat - 2 * dBoat, z: 0 },
+      QFR: { x: cx + dBoat, y: yTopBoat - dBoat,     z: 0 },
+      QFL: { x: cx - dBoat, y: yTopBoat - dBoat,     z: 0 },
+      QBR: { x: cx + dBoat, y: yTopBoat - dBoat,     z: 0 },
+      QBL: { x: cx - dBoat, y: yTopBoat - dBoat,     z: 0 },
+      PR:  { x: cx,         y: yTopBoat,             z: 0 },
+      PL:  { x: cx,         y: yTopBoat,             z: 0 },
+    };
+    const boatP1 = {
+      O:   { x: cx,                y: yTopBoat + 0.08 * dBoat, z: 0 },
+      MF:  { x: cx,                y: yTopBoat - 1.82 * dBoat, z: +0.86 * dBoat },
+      MB:  { x: cx,                y: yTopBoat - 1.82 * dBoat, z: -0.86 * dBoat },
+      MR:  { x: cx + 0.72 * dBoat, y: yTopBoat - 1.82 * dBoat, z: 0 },
+      ML:  { x: cx - 0.72 * dBoat, y: yTopBoat - 1.82 * dBoat, z: 0 },
+      QFR: { x: cx + 0.96 * dBoat, y: yTopBoat - 1.76 * dBoat, z: +0.52 * dBoat },
+      QFL: { x: cx - 0.96 * dBoat, y: yTopBoat - 1.76 * dBoat, z: +0.52 * dBoat },
+      QBR: { x: cx + 0.96 * dBoat, y: yTopBoat - 1.76 * dBoat, z: -0.52 * dBoat },
+      QBL: { x: cx - 0.96 * dBoat, y: yTopBoat - 1.76 * dBoat, z: -0.52 * dBoat },
+      PR:  { x: cx + 2.08 * dBoat, y: yTopBoat - 0.70 * dBoat, z: 0 },
+      PL:  { x: cx - 2.08 * dBoat, y: yTopBoat - 0.70 * dBoat, z: 0 },
+    };
+    const mapBoatUV = (V, u, v) => {
+      const vr = v < vF ? 2 * vF - v : (v > vB ? 2 * vB - v : v);
+      if (vr <= 0.5) {
+        const tt = (vr - vF) / Math.max(1e-5, 0.5 - vF);
+        return u <= 0.5
+          ? mapBoatSquare(u / 0.5, tt, V.PR, V.MF, V.O, V.MR, V.QFR)
+          : mapBoatSquare((1 - u) / 0.5, tt, V.PL, V.MF, V.O, V.ML, V.QFL);
+      }
+      const tt = (vB - vr) / Math.max(1e-5, vB - 0.5);
+      return u <= 0.5
+        ? mapBoatSquare(u / 0.5, tt, V.PR, V.MB, V.O, V.MR, V.QBR)
+        : mapBoatSquare((1 - u) / 0.5, tt, V.PL, V.MB, V.O, V.ML, V.QBL);
+    };
+
+    let isRealBoatDiamond = false;
+    if (mode === 'boatHull' && baseState.faces.length >= 12 && vB - vF > 0.2) {
+      let maxErr0 = 0;
+      for (const f of baseState.faces) {
+        for (let k = 0; k < f.pts.length; k++) {
+          const q = mapBoatUV(boatP0, f.uvs[k].u, f.uvs[k].v);
+          const err = Math.hypot(q.x - f.pts[k].x, q.y - f.pts[k].y, (q.z || 0) - (f.pts[k].z || 0));
+          if (err > maxErr0) maxErr0 = err;
         }
       }
-      const comps = new Map();
-      splitPieces.forEach((_, i) => {
-        const r = find(i);
-        if (!comps.has(r)) comps.set(r, []);
-        comps.get(r).push(i);
-      });
-      for (const [, arr] of comps) {
-        let mnX = Infinity, mxX = -Infinity;
-        for (const i of arr) {
-          for (const p of splitPieces[i].pts) {
-            if (p.x < mnX) mnX = p.x;
-            if (p.x > mxX) mxX = p.x;
-          }
-        }
-        const rl = (mnX < cx - 0.02 * d && mxX > cx + 0.02 * d) ? 'sail' : ((mnX + mxX) * 0.5 > cx ? 'bowR' : 'bowL');
-        for (const i of arr) role[i] = rl;
-      }
-      hasBoatWings = role.includes('sail') && role.includes('bowR') && role.includes('bowL');
+      isRealBoatDiamond = maxErr0 < 0.05 * dBoat;
     }
 
-    const boatLayers = hasBoatWings ? (() => {
-      const uniqS = [...new Set(splitPieces.filter((_, i) => role[i] === 'sail').map(f => f.layer))].sort((a, b) => a - b);
-      const midS = (uniqS.length - 1) * 0.5;
-      const mapS = new Map(uniqS.map((v, i) => [v, i - midS]));
-      const uniqF = [...new Set(splitPieces.filter((f, i) => role[i] !== 'sail' && f.layer >= midL).map(f => f.layer))].sort((a, b) => a - b);
-      const mapF = new Map(uniqF.map((v, i) => [v, midS + 2.5 + i]));
-      const uniqB = [...new Set(splitPieces.filter((f, i) => role[i] !== 'sail' && f.layer < midL).map(f => f.layer))].sort((a, b) => b - a);
-      const mapB = new Map(uniqB.map((v, i) => [v, -(midS + 2.5 + i)]));
-      return splitPieces.map((f, i) => (role[i] === 'sail' ? mapS.get(f.layer) : (f.layer >= midL ? mapF.get(f.layer) : mapB.get(f.layer))));
-    })() : null;
+    const boatFaceLayers = isRealBoatDiamond ? baseState.faces.map(f => {
+      const cu = f.uvs.reduce((acc, u) => acc + u.u, 0) / f.uvs.length;
+      const cv = f.uvs.reduce((acc, u) => acc + u.v, 0) / f.uvs.length;
+      const isBrim = cv < vF - 1e-4 || cv > vB + 1e-4;
+      const vr = cv < vF ? 2 * vF - cv : (cv > vB ? 2 * vB - cv : cv);
+      const isFront = vr <= 0.5;
+      const tt = isFront ? (vr - vF) / Math.max(1e-5, 0.5 - vF) : (vB - vr) / Math.max(1e-5, vB - 0.5);
+      const s = cu <= 0.5 ? cu / 0.5 : (1 - cu) / 0.5;
+      let baseL;
+      if (tt <= s && tt <= 1 - s) baseL = isBrim ? 4.0 : 4.5;
+      else if (tt <= s && tt > 1 - s) baseL = isBrim ? 3.0 : 2.5;
+      else if (tt > s && tt >= 1 - s) baseL = 0.5;
+      else baseL = isBrim ? 1.0 : 1.5;
+      return isFront ? baseL : -baseL;
+    }) : null;
 
     // For inflate mode or generic boatHull fallback, pin UV segments shared across opposite sides of midL
     const pinnedSegs = [];
-    if (!hasBoatWings) {
+    if (!isRealBoatDiamond) {
       const segs = [];
       splitPieces.forEach((f, fi) => {
         const sideZ = f.layer >= midL ? 1 : -1;
@@ -3405,52 +3426,33 @@ function compilePlanarStepRaw(baseState, step) {
       return false;
     };
 
-    const lerp = (a, b, tt) => a + (b - a) * tt;
-    const B0 = { x: cx, y: cy - d }, L0 = { x: cx - d, y: cy }, R0 = { x: cx + d, y: cy }, O0 = { x: cx, y: cy + d };
-    const B1 = { x: cx, y: cy - d }, L1 = { x: cx - 1.36 * d, y: cy - 0.84 * d }, R1 = { x: cx + 1.36 * d, y: cy - 0.84 * d };
-    const Os1 = { x: cx, y: cy + 1.06 * d };
-    const Or1 = { x: cx + 2.20 * d, y: cy + 0.34 * d }, Ol1 = { x: cx - 2.20 * d, y: cy + 0.34 * d };
-    const mapTri = (p, P0, P1, P2, Q0, Q1, Q2) => {
-      const det = (P1.x - P0.x) * (P2.y - P0.y) - (P2.x - P0.x) * (P1.y - P0.y);
-      const w1 = ((p.x - P0.x) * (P2.y - P0.y) - (P2.x - P0.x) * (p.y - P0.y)) / det;
-      const w2 = ((P1.x - P0.x) * (p.y - P0.y) - (p.x - P0.x) * (P1.y - P0.y)) / det;
-      const w0 = 1 - w1 - w2;
-      return {
-        x: w0 * Q0.x + w1 * Q1.x + w2 * Q2.x,
-        y: w0 * Q0.y + w1 * Q1.y + w2 * Q2.y,
-        w0, w1, w2,
-      };
-    };
-
     const evaluate = (t, opts) => {
       const e = progressOf(t, opts);
-      const B = { x: lerp(B0.x, B1.x, e), y: lerp(B0.y, B1.y, e) };
-      const L = { x: lerp(L0.x, L1.x, e), y: lerp(L0.y, L1.y, e) };
-      const R = { x: lerp(R0.x, R1.x, e), y: lerp(R0.y, R1.y, e) };
-      const Os = { x: lerp(O0.x, Os1.x, e), y: lerp(O0.y, Os1.y, e) };
-      const Or = { x: lerp(O0.x, Or1.x, e), y: lerp(O0.y, Or1.y, e) };
-      const Ol = { x: lerp(O0.x, Ol1.x, e), y: lerp(O0.y, Ol1.y, e) };
+      if (isRealBoatDiamond) {
+        const eZ = e > 0 ? Math.pow(e, 0.85) : 0;
+        const V = {};
+        for (const k of Object.keys(boatP0)) {
+          const a = boatP0[k], b = boatP1[k];
+          V[k] = { x: a.x + (b.x - a.x) * e, y: a.y + (b.y - a.y) * e, z: a.z + (b.z - a.z) * eZ };
+        }
+        const outFaces = baseState.faces.map((f, fi) => {
+          const pts = f.uvs.map(uv => mapBoatUV(V, uv.u, uv.v));
+          const fn = polyNormal(pts);
+          const up = dot(fn, Z_UP) >= 0 ? fn : scale(fn, -1);
+          return {
+            pts,
+            uvs: f.uvs,
+            layer: e > 0.05 ? boatFaceLayers[fi] : f.layer,
+            up: e > 0.02 ? up : upOf(f),
+            moving: true,
+          };
+        });
+        return { faces: outFaces, creases: baseState.creases, guides };
+      }
 
-      const outFaces = splitPieces.map((f, fi) => {
+      const outFaces = splitPieces.map(f => {
         const sideZ = f.layer >= midL ? 1 : -1;
         const pts = f.pts.map((p, k) => {
-          if (hasBoatWings) {
-            const rl = role[fi];
-            if (rl === 'bowR') {
-              const m = mapTri(p, B0, R0, O0, B, R, Or);
-              const z = (p.z || 0) + sideZ * 0.62 * d * e * Math.max(0, 2 * Math.min(m.w0, m.w2));
-              return v3(m.x, m.y, z);
-            }
-            if (rl === 'bowL') {
-              const m = mapTri(p, B0, L0, O0, B, L, Ol);
-              const z = (p.z || 0) + sideZ * 0.62 * d * e * Math.max(0, 2 * Math.min(m.w0, m.w2));
-              return v3(m.x, m.y, z);
-            }
-            const m = faceCentroidX[fi] >= cx
-              ? mapTri(p, B0, R0, O0, B, R, Os)
-              : mapTri(p, B0, L0, O0, B, L, Os);
-            return v3(m.x, m.y, p.z || 0);
-          }
           const nx = (p.x - cx) / d;
           const ny = (p.y - cy) / d;
           const bx = mode === 'inflate' ? cx + (p.x - cx) * (1 - 0.08 * e) : cx + (p.x - cx) * (1 + 0.18 * e);
@@ -3464,7 +3466,7 @@ function compilePlanarStepRaw(baseState, step) {
         return {
           pts,
           uvs: f.uvs,
-          layer: boatLayers ? boatLayers[fi] : f.layer,
+          layer: f.layer,
           up: e > 0.02 ? up : f.up,
           moving: true,
         };
@@ -3485,7 +3487,7 @@ function compilePlanarStepRaw(baseState, step) {
       height: baseState.height,
       rotationDeg: baseState.rotationDeg,
     };
-    if (!hasBoatWings) compactLayers(endState.faces);
+    if (!isRealBoatDiamond) compactLayers(endState.faces);
     return { evaluate, endState, physicsNote: '', blocked: '' };
   }
 

@@ -1941,7 +1941,11 @@ console.log('\n=== 29. Paper Boat & Paper Crane Complete Free-Fold Techniques (v
     }
   }
   const boatZs = tlBoat.finalState.faces.flatMap(f => f.pts.map(p => p.z || 0));
-  assert(Math.max(...boatZs) - Math.min(...boatZs) > 0.25, `29d: model-boat hull opens in 3D (zSpan=${(Math.max(...boatZs) - Math.min(...boatZs)).toFixed(3)})`);
+  assert(Math.max(...boatZs) - Math.min(...boatZs) > 0.65, `29d: model-boat hull opens wide in 3D (zSpan=${(Math.max(...boatZs) - Math.min(...boatZs)).toFixed(3)})`);
+  const centerZs = tlBoat.finalState.faces.flatMap(f => f.pts.filter(p => Math.abs(p.x) < 0.05).map(p => p.z || 0));
+  assert(Math.max(...centerZs) - Math.min(...centerZs) > 0.60, `29d: model-boat hull is widest at center beam (not pinched waist; centerZSpan=${(Math.max(...centerZs) - Math.min(...centerZs)).toFixed(3)})`);
+  const tipZs = tlBoat.finalState.faces.flatMap(f => f.pts.filter(p => Math.abs(p.x) > 0.75).map(p => Math.abs(p.z || 0)));
+  assert(tipZs.length > 0 && Math.max(...tipZs) < 1e-3, '29d: model-boat bow and stern taper to crisp points on z=0');
 
   // 29e. shape3d/pocketOpen guard against flat single-layer paper
   const tlFlatPocket = compilePlanarTimeline({ width: 2, height: 2 }, [{ type: 'pocketOpen' }]);
