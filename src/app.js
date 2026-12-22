@@ -766,6 +766,14 @@ export function initOrigamiStudio() {
         techniqueEn: 'Valley Fold',
         techniqueKo: '계곡 접기',
       }];
+    } else if (tool === 'petal') {
+      state.freeSteps = [{
+        type: 'preliminaryBase',
+        labelEn: 'Square Base (Sample)',
+        labelKo: '사각 주머니 (예시)',
+        techniqueEn: 'Preliminary Base',
+        techniqueKo: '사각 주머니',
+      }];
     } else {
       state.freeSteps = [{
         type: 'valley',
@@ -1263,9 +1271,14 @@ export function initOrigamiStudio() {
       state.freeSteps.pop();
       state.freeRedo = prevRedo;
       rebuildCompiledTimeline();
-      const toastKey = lastCompiled.blocked === 'notTriangle'
-        ? 'toastNotTriangle'
-        : (lastCompiled.blocked === 'cross' ? 'toastBlockedCross' : 'toastBlockedCollide');
+      const toastMap = {
+        notTriangle: 'toastNotTriangle',
+        notSquare: 'toastBlockedNotSquare',
+        alreadyFolded: 'toastBlockedAlreadyFolded',
+        needsMulti: 'toastBlockedNeedsMulti',
+        cross: 'toastBlockedCross',
+      };
+      const toastKey = toastMap[lastCompiled.blocked] || 'toastBlockedCollide';
       showToast(t(toastKey), 3600);
       triggerHaptic([12, 40, 12]);
       syncUI();
@@ -1851,6 +1864,78 @@ export function initOrigamiStudio() {
           ],
         });
       }
+      return;
+    }
+    if (macroId === 'preliminary') {
+      addFreeStep({
+        type: 'preliminaryBase',
+        label: 'Square Base', labelEn: 'Square Base', labelKo: '사각 주머니',
+        techniqueEn: 'Preliminary Base', techniqueKo: '사각 주머니',
+      });
+      return;
+    }
+    if (macroId === 'waterbomb') {
+      addFreeStep({
+        type: 'waterbombBase',
+        label: 'Waterbomb Base', labelEn: 'Waterbomb Base', labelKo: '삼각 주머니',
+        techniqueEn: 'Waterbomb Base', techniqueKo: '삼각 주머니',
+      });
+      return;
+    }
+    if (macroId === 'birdBase') {
+      const faces = state.compiledPlanar?.finalState?.faces || [];
+      let minL = Infinity, maxL = -Infinity;
+      for (const f of faces) { if (f.layer < minL) minL = f.layer; if (f.layer > maxL) maxL = f.layer; }
+      const isFlatSingle = faces.length <= 1 || (maxL - minL < 0.5);
+      if (isFlatSingle) {
+        const ok = addFreeStep({
+          type: 'preliminaryBase',
+          label: 'Square Base', labelEn: 'Square Base', labelKo: '사각 주머니',
+          techniqueEn: 'Preliminary Base', techniqueKo: '사각 주머니',
+        });
+        if (ok === false) return;
+      }
+      const pSize = Math.min(state.freePaper?.width || 2, state.freePaper?.height || 2) * 0.5;
+      const R = pSize * Math.SQRT2 * 0.5;
+      const yK = R * (Math.SQRT2 - 1);
+      const xK = R * (2 - Math.SQRT2);
+      const fOk = addFreeStep({
+        type: 'petal', foldDir: 'valley', p1: [-xK, yK], p2: [xK, yK], side: -1, angleDeg: 180, layerScope: 'top',
+        label: 'Front Petal Fold', labelEn: 'Front Petal Fold', labelKo: '앞면 꽃잎 접기',
+        techniqueEn: 'Petal Fold', techniqueKo: '꽃잎 접기',
+      });
+      if (fOk === false) return;
+      addFreeStep({ type: 'flip', axis: 'y', label: 'Flip Paper', labelEn: 'Flip Paper', labelKo: '종이 뒤집기', techniqueEn: 'Flip', techniqueKo: '뒤집기' });
+      addFreeStep({
+        type: 'petal', foldDir: 'valley', p1: [-xK, yK], p2: [xK, yK], side: -1, angleDeg: 180, layerScope: 'top',
+        label: 'Back Petal Fold', labelEn: 'Back Petal Fold', labelKo: '뒷면 꽃잎 접기',
+        techniqueEn: 'Petal Fold', techniqueKo: '꽃잎 접기',
+      });
+      addFreeStep({ type: 'flip', axis: 'y', label: 'Flip Paper', labelEn: 'Flip Paper', labelKo: '종이 뒤집기', techniqueEn: 'Flip', techniqueKo: '뒤집기' });
+      return;
+    }
+    if (macroId === 'pocketOpen') {
+      addFreeStep({
+        type: 'pocketOpen',
+        label: 'Open Pocket', labelEn: 'Open Pocket', labelKo: '주머니 벌려 누르기',
+        techniqueEn: 'Pocket Open', techniqueKo: '주머니 벌려 누르기',
+      });
+      return;
+    }
+    if (macroId === 'boatOpen') {
+      addFreeStep({
+        type: 'shape3d', mode: 'boatHull',
+        label: 'Pull Boat Hull', labelEn: 'Pull Boat Hull', labelKo: '3D 배 펼치기',
+        techniqueEn: '3D Pull-Out', techniqueKo: '3D 배 펼치기',
+      });
+      return;
+    }
+    if (macroId === 'inflate') {
+      addFreeStep({
+        type: 'shape3d', mode: 'inflate',
+        label: '3D Inflate', labelEn: '3D Inflate', labelKo: '입체 부풀리기',
+        techniqueEn: '3D Inflate', techniqueKo: '입체 부풀리기',
+      });
       return;
     }
     const step = macros[macroId];
@@ -3269,7 +3354,10 @@ export function initOrigamiStudio() {
       if (tapWorldPt && pointDistToPaper(tapWorldPt) < 0.08) {
         seedPoint = [tapWorldPt.x, tapWorldPt.y, tapWorldPt.z || 0];
       }
-    } else if (tapWorldPt && pointDistToPaper(tapWorldPt) < 0.08 && Math.abs(tapWorldPt.z || 0) > 1e-3) {
+    } else if (tapWorldPt && (
+      ['insideReverse', 'outsideReverse', 'sink', 'squash', 'petal'].includes(uiTool) ||
+      (pointDistToPaper(tapWorldPt) < 0.08 && Math.abs(tapWorldPt.z || 0) > 1e-3)
+    )) {
       seedPoint = [tapWorldPt.x, tapWorldPt.y, tapWorldPt.z || 0];
     }
 

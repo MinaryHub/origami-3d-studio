@@ -1225,7 +1225,39 @@ const PLANAR_LIBRARY = [
     ],
   },
 
-  // ---- COMPLETE MODELS (4 planar works + 1 kinematic Paper Crane = 5 total!) ----
+  // ---- COMPLETE MODELS (5 planar works + 1 kinematic Paper Crane = 6 total!) ----
+  {
+    id: 'model-boat',
+    category: 'model',
+    name: '전통 종이배',
+    enName: 'Traditional Paper Boat',
+    badge: '완성작 · 10단계',
+    difficulty: '초급',
+    summary: '직사각형 종이(A4 비율)로 반 접기, 대칭 모서리 접기, 두 번의 3D 주머니 벌려 누르기, 양옆 잡아당겨 펼치기까지 완성하는 전통 종이배입니다.',
+    defaultCamera: { yaw: 0.52, pitch: 0.36, distance: 4.9 },
+    paper: { width: 1.68, height: 2.38, rotationDeg: 0 },
+    steps: [
+      { type: 'valley', p1: [-0.84, 0], p2: [0.84, 0], side: 1, angleDeg: 180, label: '가로 반 접기', technique: '계곡 접기', desc: 'A4 비율 직사각형 종이의 위쪽 절반을 아래로 반 접습니다.' },
+      { type: 'precrease', p1: [0, -1.19], p2: [0, 0], side: 1, foldDir: 'valley', label: '세로 중심 예비선', technique: '접었다 펴기', desc: '좌우 대칭의 기준이 될 세로 중심선을 접었다 폅니다.' },
+      {
+        type: 'multiFold',
+        label: '양쪽 위 모서리 중심선 접기',
+        technique: '대칭 계곡 접기',
+        desc: '위쪽 좌우 모서리를 중심선에 맞춰 삼각형으로 접어 모자 윗부분을 만듭니다.',
+        folds: [
+          { p1: [0, 0], p2: [-0.84, -0.84], side: -1, foldType: 'valley', angleDeg: 180 },
+          { p1: [0, 0], p2: [0.84, -0.84], side: 1, foldType: 'valley', angleDeg: 180 },
+        ],
+      },
+      { type: 'valley', p1: [-0.84, -0.84], p2: [0.84, -0.84], side: -1, angleDeg: 180, layerScope: 'top', label: '앞쪽 아래 테두리 올리기', technique: '단일 겹 접기', desc: '아래쪽 앞면 1겹 테두리를 삼각형 밑변 위로 접어 올립니다.' },
+      { type: 'mountain', p1: [-0.84, -0.84], p2: [0.84, -0.84], side: -1, angleDeg: 180, layerScope: 'bottom', label: '뒤쪽 아래 테두리 올리기 (모자)', technique: '단일 겹 산 접기', desc: '아래쪽 뒷면 테두리를 뒤로 접어 올려 삼각 모자 모양을 완성합니다.' },
+      { type: 'pocketOpen', label: '모자 주머니 벌려 마름모로 접기', technique: '주머니 벌려 누르기', desc: '삼각 모자 밑을 벌리며 양옆을 가운데로 모아 납작한 마름모로 재구성합니다.' },
+      { type: 'valley', p1: [-1.008, -0.594], p2: [1.008, -0.594], side: -1, angleDeg: 180, layerScope: 'frontHalf', label: '앞면 아래 꼭짓점 위로 접기', technique: '절반 겹 계곡 접기', desc: '마름모 앞쪽 절반 겹의 아래 꼭짓점을 위쪽 꼭짓점까지 올려 접습니다.' },
+      { type: 'mountain', p1: [-1.008, -0.594], p2: [1.008, -0.594], side: -1, angleDeg: 180, layerScope: 'backHalf', label: '뒷면 아래 꼭짓점 위로 접기', technique: '절반 겹 산 접기', desc: '마름모 뒤쪽 절반 겹도 뒤로 올려 작은 삼각 모자를 만듭니다.' },
+      { type: 'pocketOpen', label: '작은 모자 벌려 마름모로 접기', technique: '주머니 벌려 누르기', desc: '작은 모자 밑을 한 번 더 벌려 눌러 작은 마름모 기본형을 만듭니다.' },
+      { type: 'shape3d', mode: 'boatHull', label: '양옆 잡아당겨 종이배 펼치기', technique: '3D 배 펼치기', desc: '좌우 꼭짓점을 바깥쪽으로 천천히 당겨 중앙 돛이 선 입체 종이배를 완성합니다!' },
+    ],
+  },
   {
     id: 'model-airplane',
     category: 'model',
@@ -1382,9 +1414,9 @@ for (const m of PLANAR_LIBRARY) {
   if (m.category === 'technique') m.group = 'basic';
 }
 
-// Export unified catalog: 5 Complete Models + ALL 20 Known Origami Techniques!
+// Export unified catalog: 6 Complete Models + ALL 20 Known Origami Techniques!
 export const ORIGAMI_CATALOG = [
-  // Complete Models (5)
+  // Complete Models (6)
   PAPER_CRANE_MODEL,
   ...PLANAR_LIBRARY.filter(m => m.category === 'model'),
 

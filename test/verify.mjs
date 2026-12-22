@@ -1177,7 +1177,7 @@ console.log('\n=== 22. Share Hash/JSON, Printable SVG Crease Pattern, Paper Patt
       if (guides.length > 0) guidedPracticeSteps++;
     }
   }
-  assert(guidedPracticeSteps === totalPracticeSteps, `Practice Mode provides guides for 100% of steps across all 25 models (${guidedPracticeSteps}/${totalPracticeSteps})`);
+  assert(guidedPracticeSteps === totalPracticeSteps, `Practice Mode provides guides for 100% of steps across all ${ORIGAMI_CATALOG.length} models (${guidedPracticeSteps}/${totalPracticeSteps})`);
 
   const cam = buildCamera(0.0, 0.05, 4.4, { x: 0, y: 0, z: 0 });
   const diagGuide = [{ p1: { x: -1, y: -1, z: 0 }, p2: { x: 1, y: 1, z: 0 }, type: 'valley' }];
@@ -1722,9 +1722,10 @@ console.log('\n=== 28. Camera-Angle Depth Sort Stability & Zero Layer Inversions
       for (const pitch of pitches) {
         const { ctx, drawn } = makeRecordingCtx();
         renderOrigami3D(ctx, W, H, frameData, {
-          yaw, pitch, zoom: 1.0, showGrid: false, showCreases: false, isDark: true, flapShadows: false,
+          camera: { yaw, pitch, distance: 4.6, target: { x: 0, y: 0, z: 0 } },
+          showGuides: false, isDark: true, flapShadows: false, paperTexture: false,
         });
-        const cam = buildCamera(yaw, pitch, 1.0, frameData);
+        const cam = buildCamera(yaw, pitch, 4.6, { x: 0, y: 0, z: 0 });
         const expected = faces.map((f, idx) => {
           const up = f.up || { x: 0, y: 0, z: 1 };
           const off = (f.layer || 0) * layerThick;
@@ -1745,7 +1746,7 @@ console.log('\n=== 28. Camera-Angle Depth Sort Stability & Zero Layer Inversions
         for (let d = 0; d < drawn.length; d++) {
           const poly = drawn[d];
           const pc = centroid2D(poly);
-          let bestIdx = -1, bestDist = 1.5;
+          let bestIdx = -1, bestDist = 0.01;
           for (let i = 0; i < expected.length; i++) {
             const ex = expected[i];
             if (ex.drawOrder !== -1 || ex.scrPts.length !== poly.length) continue;
@@ -1781,7 +1782,7 @@ console.log('\n=== 28. Camera-Angle Depth Sort Stability & Zero Layer Inversions
     assert(inversions === 0, `28: ${label} has 0 camera-angle layer inversions (got ${inversions}${firstDetail ? ': ' + firstDetail : ''})`);
   };
 
-  for (const id of ['model-cup', 'model-kabuto', 'model-heart', 'model-airplane', 'model-crane']) {
+  for (const id of ['model-cup', 'model-kabuto', 'model-heart', 'model-airplane', 'model-boat', 'model-crane']) {
     const m = ORIGAMI_CATALOG.find(x => x.id === id);
     const fd = typeof m.evaluate === 'function'
       ? m.evaluate(1.0)
@@ -1817,6 +1818,138 @@ console.log('\n=== 28. Camera-Angle Depth Sort Stability & Zero Layer Inversions
   checkDepthStability('blintz-half-tilted', tlBlintzHalfTilted.finalState);
 
   console.log('  [OK] Camera-angle depth sort stability verified (0 inversions across all tested angles)');
+}
+
+console.log('\n=== 29. Paper Boat & Paper Crane Complete Free-Fold Techniques (v2.6.0) ===');
+{
+  const uvAreaTotal = (faces) => faces.reduce((acc, f) => {
+    let a = 0;
+    for (let i = 0; i < f.uvs.length; i++) {
+      const p = f.uvs[i], q = f.uvs[(i + 1) % f.uvs.length];
+      a += p.u * q.v - q.u * p.v;
+    }
+    return acc + Math.abs(a) * 0.5;
+  }, 0);
+  const maxEdgeErr = (faces, w, h) => {
+    let maxE = 0;
+    for (const f of faces) {
+      for (let i = 0; i < f.pts.length; i++) {
+        const j = (i + 1) % f.pts.length;
+        const d3 = Math.hypot(f.pts[j].x - f.pts[i].x, f.pts[j].y - f.pts[i].y, (f.pts[j].z || 0) - (f.pts[i].z || 0));
+        const d2 = Math.hypot((f.uvs[j].u - f.uvs[i].u) * w, (f.uvs[j].v - f.uvs[i].v) * h);
+        const e = Math.abs(d3 - d2);
+        if (e > maxE) maxE = e;
+      }
+    }
+    return maxE;
+  };
+
+  // 29a. preliminaryBase & waterbombBase exact rigid collapse + guards
+  for (const baseType of ['preliminaryBase', 'waterbombBase']) {
+    const tl = compilePlanarTimeline({ width: 2, height: 2 }, [{ type: baseType }]);
+    const st = tl.compiledSteps[0];
+    assert(!st.blocked, `29a: ${baseType} compiles unblocked`);
+    assert(Math.abs(uvAreaTotal(tl.finalState.faces) - 1.0) < 1e-4, `29a: ${baseType} preserves UV area 1.0`);
+    for (const t of [0, 0.25, 0.5, 0.75, 1.0]) {
+      const err = maxEdgeErr(st.evaluate(t).faces, 2, 2);
+      assert(err < 1e-4, `29a: ${baseType} t=${t} is rigid isometric (err=${err.toFixed(6)})`);
+    }
+    const tlRect = compilePlanarTimeline({ width: 1.6, height: 2.4 }, [{ type: baseType }]);
+    assert(tlRect.compiledSteps[0].blocked === 'notSquare', `29a: ${baseType} blocks non-square sheets`);
+    const tlFolded = compilePlanarTimeline({ width: 2, height: 2 }, [
+      { type: 'valley', p1: [-1, 0], p2: [1, 0], side: 1, angleDeg: 180 },
+      { type: baseType },
+    ]);
+    assert(tlFolded.compiledSteps[1].blocked === 'alreadyFolded', `29a: ${baseType} blocks already-folded stacks`);
+  }
+
+  // 29b. Bird-Base diamond petal fold (front & back, tear-free & isometric)
+  const R = Math.SQRT2 * 0.5;
+  const yK = R * (Math.SQRT2 - 1);
+  const xK = R * (2 - Math.SQRT2);
+  const craneSeq = [
+    { type: 'preliminaryBase' },
+    { type: 'petal', foldDir: 'valley', p1: [-xK, yK], p2: [xK, yK], side: -1, angleDeg: 180, layerScope: 'top' },
+    { type: 'flip', axis: 'y' },
+    { type: 'petal', foldDir: 'valley', p1: [-xK, yK], p2: [xK, yK], side: -1, angleDeg: 180, layerScope: 'top' },
+    { type: 'flip', axis: 'y' },
+    { type: 'valley', p1: [0, -R], p2: [xK, yK], side: -1, angleDeg: 180, layerScope: 'all' },
+    { type: 'valley', p1: [0, -R], p2: [-xK, yK], side: 1, angleDeg: 180, layerScope: 'all' },
+    { type: 'valley', p1: [-0.4, 0.3], p2: [0.4, 0.3], side: 1, angleDeg: 75, layerScope: 'top', seedPoint: [0, 0.9] },
+    { type: 'shape3d', mode: 'inflate' },
+  ];
+  const tlCrane = compilePlanarTimeline({ width: 2, height: 2 }, craneSeq);
+  for (let i = 0; i < craneSeq.length; i++) {
+    assert(!tlCrane.compiledSteps[i].blocked, `29b: Free-Fold Crane step ${i} (${craneSeq[i].type}) unblocked`);
+    assert(Math.abs(uvAreaTotal(tlCrane.compiledSteps[i].endState.faces) - 1.0) < 1e-4, `29b: Crane step ${i} preserves UV area 1.0`);
+  }
+  const bb = tlCrane.compiledSteps[4].endState.faces;
+  assert(maxEdgeErr(bb, 2, 2) < 1e-4, `29b: Bird Base is rigid isometric (err=${maxEdgeErr(bb, 2, 2).toFixed(6)})`);
+  const dUV = (a, b) => Math.hypot(a.u - b.u, a.v - b.v);
+  let maxTear = 0;
+  for (let i = 0; i < bb.length; i++) {
+    for (let j = i + 1; j < bb.length; j++) {
+      for (let a = 0; a < bb[i].pts.length; a++) {
+        const a1 = bb[i].uvs[a], a2 = bb[i].uvs[(a + 1) % bb[i].pts.length];
+        for (let b = 0; b < bb[j].pts.length; b++) {
+          const b1 = bb[j].uvs[b], b2 = bb[j].uvs[(b + 1) % bb[j].pts.length];
+          if ((dUV(a1, b1) < 1e-3 && dUV(a2, b2) < 1e-3) || (dUV(a1, b2) < 1e-3 && dUV(a2, b1) < 1e-3)) {
+            const pA = bb[i].pts[a], pB = (dUV(a1, b1) < 1e-3) ? bb[j].pts[b] : bb[j].pts[(b + 1) % bb[j].pts.length];
+            const gap = Math.hypot(pA.x - pB.x, pA.y - pB.y, (pA.z || 0) - (pB.z || 0));
+            if (gap > maxTear) maxTear = gap;
+          }
+        }
+      }
+    }
+  }
+  assert(maxTear < 1e-4, `29b: Bird Base has zero exact UV seam tears (maxTear=${maxTear.toFixed(6)})`);
+  const craneZs = tlCrane.finalState.faces.flatMap(f => f.pts.map(p => p.z || 0));
+  assert(Math.max(...craneZs) - Math.min(...craneZs) > 0.8, '29b: Inflated Free-Fold Crane achieves volumetric 3D depth');
+
+  // 29c. Branch-isolated insideReverse leaves the opposite branch untouched
+  const P = (x, y) => ({ x, y, z: 0 });
+  const U = (u, v) => ({ u, v });
+  const twoLegsState = {
+    width: 2, height: 2, rotationDeg: 0, creases: [],
+    faces: [
+      { pts: [P(-0.8, -0.8), P(-0.2, -0.8), P(-0.2, 0.4), P(-0.8, 0.4)], uvs: [U(0, 0), U(0.3, 0), U(0.3, 0.6), U(0, 0.6)], layer: -0.5 },
+      { pts: [P(-0.8, -0.8), P(-0.2, -0.8), P(-0.2, 0.4), P(-0.8, 0.4)], uvs: [U(0, 0), U(0.3, 0), U(0.3, 0.6), U(0, 0.6)], layer: 0.5 },
+      { pts: [P(0.2, -0.8), P(0.8, -0.8), P(0.8, 0.4), P(0.2, 0.4)], uvs: [U(0.7, 0), U(1, 0), U(1, 0.6), U(0.7, 0.6)], layer: -0.5 },
+      { pts: [P(0.2, -0.8), P(0.8, -0.8), P(0.8, 0.4), P(0.2, 0.4)], uvs: [U(0.7, 0), U(1, 0), U(1, 0.6), U(0.7, 0.6)], layer: 0.5 },
+    ],
+  };
+  const revAll = compilePlanarStep(twoLegsState, { type: 'insideReverse', p1: [-1, 0], p2: [1, 0], side: -1, angleDeg: 140 });
+  const revRight = compilePlanarStep(twoLegsState, { type: 'insideReverse', p1: [-1, 0], p2: [1, 0], side: -1, angleDeg: 140, seedPoint: [0.5, -0.5] });
+  assert(!revAll.blocked && !revRight.blocked, '29c: insideReverse compiles unblocked with and without seedPoint');
+  assert(revAll.evaluate(1).faces.filter(f => f.moving).length === 4, '29c: without seedPoint, both branches move (4 faces)');
+  assert(revRight.evaluate(1).faces.filter(f => f.moving).length === 2, '29c: with seedPoint on right branch, only right branch moves (2 faces)');
+  assert(revRight.endState.faces.some(f => f.pts.some(p => p.x < -0.5 && p.y < -0.7 && Math.abs(p.z || 0) < 1e-3)), '29c: left branch remains flat and untouched');
+
+  // 29d. Complete 10-step Traditional Paper Boat (model-boat)
+  const boatModel = ORIGAMI_CATALOG.find(m => m.id === 'model-boat');
+  assert(!!boatModel, '29d: model-boat registered in ORIGAMI_CATALOG');
+  const tlBoat = compilePlanarTimeline(boatModel.paper, boatModel.steps);
+  for (let i = 0; i < boatModel.steps.length; i++) {
+    const st = tlBoat.compiledSteps[i];
+    assert(!st.blocked, `29d: model-boat step ${i} (${boatModel.steps[i].type}) unblocked`);
+    assert(Math.abs(uvAreaTotal(st.endState.faces) - 1.0) < 1e-4, `29d: model-boat step ${i} preserves UV area 1.0`);
+  }
+  for (const poIdx of [5, 8]) {
+    for (const t of [0, 0.25, 0.5, 0.75, 1.0]) {
+      const err = maxEdgeErr(tlBoat.compiledSteps[poIdx].evaluate(t).faces, boatModel.paper.width, boatModel.paper.height);
+      assert(err < 1e-4, `29d: model-boat pocketOpen step ${poIdx} t=${t} rigid isometric (err=${err.toFixed(6)})`);
+    }
+  }
+  const boatZs = tlBoat.finalState.faces.flatMap(f => f.pts.map(p => p.z || 0));
+  assert(Math.max(...boatZs) - Math.min(...boatZs) > 0.25, `29d: model-boat hull opens in 3D (zSpan=${(Math.max(...boatZs) - Math.min(...boatZs)).toFixed(3)})`);
+
+  // 29e. shape3d/pocketOpen guard against flat single-layer paper
+  const tlFlatPocket = compilePlanarTimeline({ width: 2, height: 2 }, [{ type: 'pocketOpen' }]);
+  const tlFlatHull = compilePlanarTimeline({ width: 2, height: 2 }, [{ type: 'shape3d', mode: 'boatHull' }]);
+  assert(tlFlatPocket.compiledSteps[0].blocked === 'needsMulti', '29e: pocketOpen requires 2+ overlapping layers');
+  assert(tlFlatHull.compiledSteps[0].blocked === 'needsMulti', '29e: shape3d requires 2+ overlapping layers');
+
+  console.log('  [OK] Paper Boat & Paper Crane complete Free-Fold techniques verified');
 }
 
 console.log(`\nSUMMARY: ${passed} passed, ${failed} failed`);

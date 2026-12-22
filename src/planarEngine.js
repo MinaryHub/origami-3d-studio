@@ -410,6 +410,20 @@ function selectLayerEligible(faces, movingSide, planeOrigin, planeNormal, layerS
   }
   if (candidateIdx.length === 0) return new Set();
 
+  if (layerScope === 'frontHalf' || layerScope === 'backHalf') {
+    const cLayers = candidateIdx.map(idx => faces[idx].layer);
+    const cMin = Math.min(...cLayers);
+    const cMax = Math.max(...cLayers);
+    const mid = (cMin + cMax) * 0.5;
+    const out = new Set();
+    for (const idx of candidateIdx) {
+      if (layerScope === 'frontHalf' ? faces[idx].layer > mid : faces[idx].layer <= mid) {
+        out.add(idx);
+      }
+    }
+    return out;
+  }
+
   let targetLayer;
   if (Number.isFinite(targetLayerOverride) &&
       candidateIdx.some(idx => Math.abs(faces[idx].layer - targetLayerOverride) < 0.55)) {
@@ -1925,7 +1939,7 @@ function compilePlanarStepRaw(baseState, step) {
     return { evaluate, endState, physicsNote: '', blocked: '' };
   }
 
-  // 4c. INSIDE REVERSE FOLD, OUTSIDE REVERSE FOLD & SINK FOLD (Multi-layer pocket tuck & wrap-over)
+  // 4c. INSIDE REVERSE FOLD, OUTSIDE REVERSE FOLD & SINK FOLD (Branch-isolated multi-layer pocket tuck & wrap-over)
   if (type === 'insideReverse' || type === 'outsideReverse' || type === 'sink') {
     const p1 = v3(step.p1[0], step.p1[1], step.p1[2] || 0);
     const p2 = v3(step.p2[0], step.p2[1], step.p2[2] || 0);
@@ -1935,22 +1949,94 @@ function compilePlanarStepRaw(baseState, step) {
       : norm(cross(v3(0, 0, 1), axis));
     const side = step.side >= 0 ? 1 : -1;
     const angleDeg = Math.abs(step.angleDeg ?? 180);
-    const allIdx = new Set(baseState.faces.map((_, i) => i));
-    const hingeInfo = resolveFoldHinge(baseState.faces, allIdx, p1, planeNormal, axis, side, step.seedPoint ?? null);
+
+    const selectBranchFacesForReverse = (faces, movingSide, origin, pNorm, seedPt) => {
+      if (!seedPt) return new Set(faces.map((_, i) => i));
+      const movingIdx = [];
+      for (let i = 0; i < faces.length; i++) {
+        const f = faces[i];
+        let hasMov = false;
+        for (const p of f.pts) {
+          if (dot(sub(p, origin), pNorm) * movingSide > 0.025) { hasMov = true; break; }
+        }
+        if (hasMov) movingIdx.push(i);
+      }
+      if (movingIdx.length === 0) return new Set();
+      let bestD = Infinity;
+      const dists = movingIdx.map(i => {
+        const d = pointDistToPolySeed(seedPt, faces[i].pts);
+        if (d < bestD) bestD = d;
+        return { i, d };
+      });
+      const branch = new Set();
+      const queue = [];
+      for (const item of dists) {
+        if (item.d <= bestD + 0.06) {
+          branch.add(item.i);
+          queue.push(item.i);
+        }
+      }
+      if (queue.length === 0) return new Set(faces.map((_, i) => i));
+      const movPartOf = (idx) => {
+        const f = faces[idx];
+        const nrm = scale(pNorm, movingSide);
+        const o = add(origin, scale(nrm, 0.015));
+        const { pos } = splitPolygonByPlane(f.pts, f.uvs, o, nrm);
+        return pos ? pos.pts : null;
+      };
+      const movParts = new Map();
+      for (const idx of movingIdx) movParts.set(idx, movPartOf(idx));
+      const hasSharedUVOnMoving = (fa, fb) => {
+        let len = 0;
+        forEachUVSeam(fa, fb, (ei, lo, hi) => {
+          const P = fa.pts[ei], Q = fa.pts[(ei + 1) % fa.pts.length];
+          const at = (tt) => v3(P.x + (Q.x - P.x) * tt, P.y + (Q.y - P.y) * tt, (P.z || 0) + ((Q.z || 0) - (P.z || 0)) * tt);
+          const A = at(lo), B = at(hi);
+          if (dot(sub(A, origin), pNorm) * movingSide > 0.015 || dot(sub(B, origin), pNorm) * movingSide > 0.015) {
+            len += dist(A, B);
+          }
+        });
+        return len > 1e-3;
+      };
+      while (queue.length > 0) {
+        const cur = queue.shift();
+        const mpCur = movParts.get(cur);
+        for (const cand of movingIdx) {
+          if (branch.has(cand)) continue;
+          const mpCand = movParts.get(cand);
+          const overlapXY = mpCur && mpCand && convexOverlapXY(mpCur, mpCand, 0.008);
+          if (overlapXY || hasSharedUVOnMoving(faces[cur], faces[cand])) {
+            branch.add(cand);
+            queue.push(cand);
+          }
+        }
+      }
+      return branch;
+    };
+
+    const branchSet = selectBranchFacesForReverse(baseState.faces, side, p1, planeNormal, step.seedPoint ?? null);
+    const hingeInfo = resolveFoldHinge(baseState.faces, branchSet, p1, planeNormal, axis, side, step.seedPoint ?? null);
 
     const stayFaces = [];
+    const branchStayFaces = [];
     const moveFaces = [];
     const rawSegs = [];
 
     for (let i = 0; i < baseState.faces.length; i++) {
       const f = baseState.faces[i];
+      if (!branchSet.has(i)) {
+        stayFaces.push({ pts: f.pts, uvs: f.uvs, layer: f.layer, up: f.up });
+        continue;
+      }
       if (hingeInfo && !hingeInfo.isFamily(f)) {
         const c = polyCentroid(f.pts);
         if (dot(sub(c, p1), planeNormal) * side > 0) {
           const h = hingeInfo.hingeFor(f);
           moveFaces.push({ pts: f.pts, uvs: f.uvs, layer: f.layer, up: f.up, hingeOrigin: h.origin, hingeAxis: h.axis });
         } else {
-          stayFaces.push({ pts: f.pts, uvs: f.uvs, layer: f.layer, up: f.up });
+          const sf = { pts: f.pts, uvs: f.uvs, layer: f.layer, up: f.up };
+          stayFaces.push(sf);
+          branchStayFaces.push(sf);
         }
         continue;
       }
@@ -1959,7 +2045,11 @@ function compilePlanarStepRaw(baseState, step) {
       if (seg) rawSegs.push({ seg, layer: f.layer });
       const movingPoly = side > 0 ? pos : neg;
       const stayPoly = side > 0 ? neg : pos;
-      if (stayPoly) stayFaces.push({ ...stayPoly, layer: f.layer, up: f.up });
+      if (stayPoly) {
+        const sf = { ...stayPoly, layer: f.layer, up: f.up };
+        stayFaces.push(sf);
+        branchStayFaces.push(sf);
+      }
       if (movingPoly) {
         const hinge = hingeInfo ? hingeInfo.hingeFor(f) : computeFaceHinge(pos, neg, movingPoly, p1, planeNormal, axis);
         moveFaces.push({ ...movingPoly, layer: f.layer, up: f.up, hingeOrigin: hinge.origin, hingeAxis: hinge.axis });
@@ -1985,12 +2075,15 @@ function compilePlanarStepRaw(baseState, step) {
           : (isOutside ? 'mountain' : 'valley'),
       }));
 
+      const nestPool = branchStayFaces.length > 0 ? branchStayFaces : stayFaces;
       let stayLowerMax = -Infinity;
       let stayUpperMin = Infinity;
       let allMin = moveMin, allMax = moveMax;
       for (const sf of stayFaces) {
         if (sf.layer < allMin) allMin = sf.layer;
         if (sf.layer > allMax) allMax = sf.layer;
+      }
+      for (const sf of nestPool) {
         if (sf.layer <= midLayer + 1e-4 && sf.layer > stayLowerMax) stayLowerMax = sf.layer;
         if (sf.layer > midLayer + 1e-4 && sf.layer < stayUpperMin) stayUpperMin = sf.layer;
       }
@@ -2166,7 +2259,7 @@ function compilePlanarStepRaw(baseState, step) {
     // If only 1 layer exists on `side`, fall through gracefully to standard Valley/Mountain fold
   }
 
-  // 4e. PETAL FOLD (Exact rigid-isometric triangle wings fold inward + tip lifts across base hinge)
+  // 4e. PETAL FOLD (Single-triangle rigid petal OR multi-triangle Bird-Base diamond petal fold)
   if (type === 'petal') {
     const p1 = v3(step.p1[0], step.p1[1], step.p1[2] || 0);
     const p2 = v3(step.p2[0], step.p2[1], step.p2[2] || 0);
@@ -2183,6 +2276,7 @@ function compilePlanarStepRaw(baseState, step) {
     const stayFaces = [];
     const petalUnits = [];
     const addedCreases = [];
+    const splitMoving = [];
 
     for (let i = 0; i < baseState.faces.length; i++) {
       const f = baseState.faces[i];
@@ -2194,7 +2288,247 @@ function compilePlanarStepRaw(baseState, step) {
       const movingPoly = side > 0 ? pos : neg;
       const stayPoly = side > 0 ? neg : pos;
       if (stayPoly) stayFaces.push({ ...stayPoly, layer: f.layer, up: f.up });
-      if (!movingPoly) continue;
+      if (movingPoly && polyArea3D(movingPoly.pts) >= 1e-4) {
+        splitMoving.push({ ...movingPoly, layer: f.layer, up: upOf(f) });
+      }
+    }
+
+    // Check if this is a multi-triangle Bird-Base / Preliminary-Base diamond flap petal fold
+    const isDiamondPetal = splitMoving.length >= 2 || (splitMoving.length === 1 && splitMoving[0].pts.length >= 4 && step.birdBasePetal);
+    if (isDiamondPetal) {
+      // Find hinge endpoints KL, KR (on plane) and farthest tip B (on moving side)
+      const onPlane = [];
+      let B = null, bestBD = -1;
+      const perpAxis = norm(axis);
+      for (const mp of splitMoving) {
+        for (const p of mp.pts) {
+          const d = dot(sub(p, p1), planeNormal) * side;
+          if (Math.abs(d) < 0.02) onPlane.push(p);
+          if (d > bestBD) { bestBD = d; B = p; }
+        }
+      }
+      if (!B || bestBD < 0.12 || onPlane.length < 2) {
+        return {
+          evaluate: () => ({ faces: baseState.faces, creases: baseState.creases, guides: [] }),
+          endState: clonePaperState(baseState),
+          physicsNote: '',
+          blocked: 'notTriangle',
+        };
+      }
+      let KL = onPlane[0], KR = onPlane[0], minT = Infinity, maxT = -Infinity;
+      for (const p of onPlane) {
+        const tt = dot(sub(p, p1), perpAxis);
+        if (tt < minT) { minT = tt; KL = p; }
+        if (tt > maxT) { maxT = tt; KR = p; }
+      }
+      if (dist(KL, KR) < 0.08) {
+        return {
+          evaluate: () => ({ faces: baseState.faces, creases: baseState.creases, guides: [] }),
+          endState: clonePaperState(baseState),
+          physicsNote: '',
+          blocked: 'notTriangle',
+        };
+      }
+      // Match left/right orientation relative to tip direction so axis KL->KR aligns cleanly
+      const baseUp = splitMoving[0].up || Z_UP;
+      const hingeAxis = norm(sub(KR, KL));
+      const inDir = scale(planeNormal, side); // from hinge toward B
+      // Orient plane normals for left wing (B -> KL) and right wing (B -> KR)
+      const leftEdgeN = (() => {
+        const n = norm(cross(baseUp, sub(KL, B)));
+        return dot(sub(KR, B), n) >= 0 ? n : scale(n, -1); // positive toward center
+      })();
+      const rightEdgeN = (() => {
+        const n = norm(cross(baseUp, sub(KR, B)));
+        return dot(sub(KL, B), n) >= 0 ? n : scale(n, -1); // positive toward center
+      })();
+
+      const centerPieces = [];
+      const leftWingPieces = [];
+      const rightWingPieces = [];
+      const bCreases = [];
+      for (const mp of splitMoving) {
+        const segH = { p1: KL, p2: KR };
+        // Split mp by left bisector (B -> KL)
+        const sL = splitPolygonByPlane(mp.pts, mp.uvs, B, leftEdgeN);
+        if (sL.neg && polyArea3D(sL.neg.pts) >= 1e-4) {
+          leftWingPieces.push({ ...sL.neg, layer: mp.layer, up: mp.up });
+        }
+        const rem = sL.pos;
+        if (rem && polyArea3D(rem.pts) >= 1e-4) {
+          const sR = splitPolygonByPlane(rem.pts, rem.uvs, B, rightEdgeN);
+          if (sR.neg && polyArea3D(sR.neg.pts) >= 1e-4) {
+            rightWingPieces.push({ ...sR.neg, layer: mp.layer, up: mp.up });
+          }
+          if (sR.pos && polyArea3D(sR.pos.pts) >= 1e-4) {
+            centerPieces.push({ ...sR.pos, layer: mp.layer, up: mp.up });
+          }
+          const cR = extractCreaseSegmentUV(sR.pos, sR.neg, B, rightEdgeN);
+          if (cR) bCreases.push({ ...cR, type: isBack ? 'mountain' : 'valley' });
+        }
+        const cL = extractCreaseSegmentUV(sL.pos, sL.neg, B, leftEdgeN);
+        if (cL) bCreases.push({ ...cL, type: isBack ? 'mountain' : 'valley' });
+      }
+      // Record hinge crease UV segments
+      for (const f of baseState.faces) {
+        if (!eligible.has(baseState.faces.indexOf(f))) continue;
+        const sp = splitPolygonByPlane(f.pts, f.uvs, p1, planeNormal);
+        const cH = extractCreaseSegmentUV(sp.pos, sp.neg, p1, planeNormal);
+        if (cH) bCreases.push({ ...cH, type: isBack ? 'mountain' : 'valley' });
+      }
+
+      if (centerPieces.length === 0) {
+        return {
+          evaluate: () => ({ faces: baseState.faces, creases: baseState.creases, guides: [] }),
+          endState: clonePaperState(baseState),
+          physicsNote: '',
+          blocked: 'notTriangle',
+        };
+      }
+
+      // Compute exact rotation signs using a small probe
+      const liftDir = isBack ? scale(baseUp, -1) : baseUp;
+      const testB = rotateAroundAxis(B, KL, hingeAxis, 0.1);
+      const sBase = dot(sub(testB, B), liftDir) >= 0 ? 1 : -1;
+      const leftAxis0 = norm(sub(B, KL));
+      const rightAxis0 = norm(sub(B, KR));
+      let sLeft = 1, sRight = -1;
+      if (leftWingPieces.length > 0) {
+        const lc = polyCentroid(leftWingPieces[0].pts);
+        const tl = rotateAroundAxis(lc, KL, leftAxis0, 0.1);
+        sLeft = dot(sub(tl, lc), liftDir) >= 0 ? 1 : -1;
+      }
+      if (rightWingPieces.length > 0) {
+        const rc = polyCentroid(rightWingPieces[0].pts);
+        const tr = rotateAroundAxis(rc, KR, rightAxis0, 0.1);
+        sRight = dot(sub(tr, rc), liftDir) >= 0 ? 1 : -1;
+      }
+
+      // Weld adjacent inner-layer wings (e.g. T0/T5 joined along O-M0/O-M3 on a Preliminary Base)
+      // so M0/M3 fold flat along the matching 22.5° bisector with 0.000 seam tear!
+      const mateLeftWings = [];
+      const mateRightWings = [];
+      const keptStayFaces = [];
+      const hasSharedWingSeam = (fa, wings) => {
+        for (const w of wings) {
+          let shared = 0;
+          forEachUVSeam(fa, w, (ei, lo, hi) => {
+            const P = fa.pts[ei], Q = fa.pts[(ei + 1) % fa.pts.length];
+            shared += dist(P, Q) * Math.max(0, hi - lo);
+          });
+          if (shared > 1e-2) return true;
+        }
+        return false;
+      };
+      for (const sf of stayFaces) {
+        const hitR = rightWingPieces.length > 0 && Math.abs(sf.layer - splitMoving[0].layer) < 1.5 && hasSharedWingSeam(sf, rightWingPieces);
+        const hitL = !hitR && leftWingPieces.length > 0 && Math.abs(sf.layer - splitMoving[0].layer) < 1.5 && hasSharedWingSeam(sf, leftWingPieces);
+        if (hitR) {
+          const sp = splitPolygonByPlane(sf.pts, sf.uvs, B, rightEdgeN);
+          if (sp.pos && polyArea3D(sp.pos.pts) >= 1e-4) keptStayFaces.push({ ...sp.pos, layer: sf.layer, up: sf.up });
+          if (sp.neg && polyArea3D(sp.neg.pts) >= 1e-4) {
+            const c = polyCentroid(sp.neg.pts);
+            const tM = rotateAroundAxis(c, KR, rightAxis0, 0.1);
+            const sM = dot(sub(tM, c), liftDir) >= 0 ? 1 : -1;
+            mateRightWings.push({ ...sp.neg, layer: sf.layer, up: upOf(sf), sM });
+          }
+        } else if (hitL) {
+          const sp = splitPolygonByPlane(sf.pts, sf.uvs, B, leftEdgeN);
+          if (sp.pos && polyArea3D(sp.pos.pts) >= 1e-4) keptStayFaces.push({ ...sp.pos, layer: sf.layer, up: sf.up });
+          if (sp.neg && polyArea3D(sp.neg.pts) >= 1e-4) {
+            const c = polyCentroid(sp.neg.pts);
+            const tM = rotateAroundAxis(c, KL, leftAxis0, 0.1);
+            const sM = dot(sub(tM, c), liftDir) >= 0 ? 1 : -1;
+            mateLeftWings.push({ ...sp.neg, layer: sf.layer, up: upOf(sf), sM });
+          }
+        } else {
+          keptStayFaces.push(sf);
+        }
+      }
+
+      const maxAll = Math.max(...baseState.faces.map(f => f.layer), 0);
+      const minAll = Math.min(...baseState.faces.map(f => f.layer), 0);
+      const guides = [{ p1: KL, p2: KR, type: isBack ? 'mountain' : 'valley' }];
+      const targetRad = (angleDeg * Math.PI) / 180;
+      const evaluate = (t, opts) => {
+        const e = progressOf(t, opts);
+        const phi = targetRad * e;
+        const restacked = e > 0.51;
+        const outFaces = keptStayFaces.map(sf => ({ pts: sf.pts, uvs: sf.uvs, layer: sf.layer, up: sf.up }));
+        const rotBase = (pt) => rotateAroundAxis(pt, KL, hingeAxis, sBase * phi);
+        const B_cur = rotBase(B);
+        const axisL_cur = norm(sub(B_cur, KL));
+        const axisR_cur = norm(sub(B_cur, KR));
+        const lCore = restacked ? (isBack ? minAll - 1 : maxAll + 1) : baseState.faces[0].layer;
+        const lWingL = restacked ? (isBack ? minAll - 2 : maxAll + 2) : baseState.faces[0].layer + 0.1;
+        const lWingR = restacked ? (isBack ? minAll - 2 : maxAll + 2) : baseState.faces[0].layer + 0.15;
+        for (const cp of centerPieces) {
+          outFaces.push({
+            pts: cp.pts.map(rotBase),
+            uvs: cp.uvs,
+            layer: restacked ? lCore : cp.layer,
+            up: restacked ? cp.up : rotUp(cp, hingeAxis, sBase * phi),
+            moving: true,
+          });
+        }
+        for (const lp of leftWingPieces) {
+          outFaces.push({
+            pts: lp.pts.map(pt => rotateAroundAxis(rotBase(pt), KL, axisL_cur, sLeft * phi)),
+            uvs: lp.uvs,
+            layer: restacked ? lWingL : lp.layer,
+            up: restacked ? lp.up : rotateAroundAxis(rotUp(lp, hingeAxis, sBase * phi), ORIGIN, axisL_cur, sLeft * phi),
+            moving: true,
+          });
+        }
+        for (const rp of rightWingPieces) {
+          outFaces.push({
+            pts: rp.pts.map(pt => rotateAroundAxis(rotBase(pt), KR, axisR_cur, sRight * phi)),
+            uvs: rp.uvs,
+            layer: restacked ? lWingR : rp.layer,
+            up: restacked ? rp.up : rotateAroundAxis(rotUp(rp, hingeAxis, sBase * phi), ORIGIN, axisR_cur, sRight * phi),
+            moving: true,
+          });
+        }
+        // Mating inner-layer wings fold inward flat along B-KL / B-KR so M0/M3 stay welded!
+        for (const ml of mateLeftWings) {
+          outFaces.push({
+            pts: ml.pts.map(pt => rotateAroundAxis(pt, KL, leftAxis0, ml.sM * phi)),
+            uvs: ml.uvs,
+            layer: restacked ? (isBack ? ml.layer - 0.1 : ml.layer + 0.1) : ml.layer,
+            up: restacked ? ml.up : rotateAroundAxis(ml.up, ORIGIN, leftAxis0, ml.sM * phi),
+            moving: true,
+          });
+        }
+        for (const mr of mateRightWings) {
+          outFaces.push({
+            pts: mr.pts.map(pt => rotateAroundAxis(pt, KR, rightAxis0, mr.sM * phi)),
+            uvs: mr.uvs,
+            layer: restacked ? (isBack ? mr.layer - 0.1 : mr.layer + 0.1) : mr.layer,
+            up: restacked ? mr.up : rotateAroundAxis(mr.up, ORIGIN, rightAxis0, mr.sM * phi),
+            moving: true,
+          });
+        }
+        return { faces: outFaces, creases: [...baseState.creases, ...bCreases], guides };
+      };
+      const endEval = evaluate(1.0, { progress: 1, bend: false });
+      const endState = {
+        faces: endEval.faces.map(f => ({
+          pts: f.pts.map(p => ({ x: p.x, y: p.y, z: Math.abs(p.z) < 1e-4 ? 0 : p.z })),
+          uvs: f.uvs.map(u => ({ ...u })),
+          layer: f.layer,
+          ...(f.up ? { up: f.up } : {}),
+        })),
+        creases: [...baseState.creases, ...bCreases],
+        width: baseState.width,
+        height: baseState.height,
+        rotationDeg: baseState.rotationDeg,
+      };
+      compactLayers(endState.faces);
+      return { evaluate, endState, physicsNote: '', blocked: '' };
+    }
+
+    // Single-triangle rigid petal fold path
+    for (const movingPoly of splitMoving) {
       if (movingPoly.pts.length !== 3 || polyArea3D(movingPoly.pts) < 1e-3) {
         return {
           evaluate: () => ({ faces: baseState.faces, creases: baseState.creases, guides: [] }),
@@ -2219,7 +2553,7 @@ function compilePlanarStepRaw(baseState, step) {
       const uvP1 = { u: uvA.u + (uvB.u - uvA.u) * 0.28, v: uvA.v + (uvB.v - uvA.v) * 0.28 };
       const uvP2 = { u: uvA.u + (uvB.u - uvA.u) * 0.72, v: uvA.v + (uvB.v - uvA.v) * 0.72 };
 
-      const baseUp = f.up || Z_UP;
+      const baseUp = movingPoly.up || Z_UP;
       const Nf = polyNormal([A, B, C]);
       const upVec = isBack ? scale(dot(Nf, baseUp) >= 0 ? Nf : scale(Nf, -1), -1) : (dot(Nf, baseUp) >= 0 ? Nf : scale(Nf, -1));
 
@@ -2239,7 +2573,7 @@ function compilePlanarStepRaw(baseState, step) {
         { u1: uvC.u, v1: uvC.v, u2: uvP1.u, v2: uvP1.v, type: isBack ? 'mountain' : 'valley' },
         { u1: uvC.u, v1: uvC.v, u2: uvP2.u, v2: uvP2.v, type: isBack ? 'mountain' : 'valley' }
       );
-      petalUnits.push({ A, B, C, P1, P2, uvA, uvB, uvC, uvP1, uvP2, leftAxis, rightAxis, baseAxis, sL, sR, sBase, layer: f.layer, up: upOf(f) });
+      petalUnits.push({ A, B, C, P1, P2, uvA, uvB, uvC, uvP1, uvP2, leftAxis, rightAxis, baseAxis, sL, sR, sBase, layer: movingPoly.layer, up: upOf(movingPoly) });
     }
 
     if (petalUnits.length > 0) {
@@ -2490,6 +2824,669 @@ function compilePlanarStepRaw(baseState, step) {
       return { evaluate, endState, physicsNote: '', blocked: '' };
     }
     // Fall through cleanly if the line misses creating an outer swivel sector
+  }
+
+  // 4g. 3D BASE COLLAPSES: Preliminary / Square Base & Waterbomb / Triangle Base (exact rigid spherical collapse)
+  if (type === 'preliminaryBase' || type === 'waterbombBase') {
+    const w = baseState.width || 2.0;
+    const hgt = baseState.height || 2.0;
+    if (Math.abs(w - hgt) > 0.08) {
+      return {
+        evaluate: () => ({ faces: baseState.faces, creases: baseState.creases, guides: [] }),
+        endState: clonePaperState(baseState),
+        physicsNote: '',
+        blocked: 'notSquare',
+      };
+    }
+    let minL = Infinity, maxL = -Infinity;
+    for (const f of baseState.faces) {
+      if (f.layer < minL) minL = f.layer;
+      if (f.layer > maxL) maxL = f.layer;
+    }
+    if (baseState.faces.length > 1 && maxL - minL >= 0.5) {
+      return {
+        evaluate: () => ({ faces: baseState.faces, creases: baseState.creases, guides: [] }),
+        endState: clonePaperState(baseState),
+        physicsNote: '',
+        blocked: 'alreadyFolded',
+      };
+    }
+    const h = w * 0.5;
+    const S2 = Math.SQRT2;
+    const R = h * S2 * 0.5;
+    const isPrelim = type === 'preliminaryBase';
+    const O_uv = { u: 0.5, v: 0.5 };
+    const C_uv = [{ u: 1, v: 1 }, { u: 0, v: 1 }, { u: 0, v: 0 }, { u: 1, v: 0 }];
+    const M_uv = [{ u: 1, v: 0.5 }, { u: 0.5, v: 1 }, { u: 0, v: 0.5 }, { u: 0.5, v: 0 }];
+    const baseUVs = [
+      [O_uv, M_uv[0], C_uv[0]],
+      [O_uv, C_uv[0], M_uv[1]],
+      [O_uv, M_uv[1], C_uv[1]],
+      [O_uv, C_uv[1], M_uv[2]],
+      [O_uv, M_uv[2], C_uv[2]],
+      [O_uv, C_uv[2], M_uv[3]],
+      [O_uv, M_uv[3], C_uv[3]],
+      [O_uv, C_uv[3], M_uv[0]],
+    ];
+    const addedCreases = isPrelim
+      ? [
+          { u1: 0, v1: 0, u2: 1, v2: 1, type: 'valley' },
+          { u1: 1, v1: 0, u2: 0, v2: 1, type: 'valley' },
+          { u1: 0.5, v1: 0, u2: 0.5, v2: 1, type: 'mountain' },
+          { u1: 0, v1: 0.5, u2: 1, v2: 0.5, type: 'mountain' },
+        ]
+      : [
+          { u1: 0.5, v1: 0, u2: 0.5, v2: 1, type: 'valley' },
+          { u1: 0, v1: 0.5, u2: 1, v2: 0.5, type: 'valley' },
+          { u1: 0, v1: 0, u2: 1, v2: 1, type: 'mountain' },
+          { u1: 1, v1: 0, u2: 0, v2: 1, type: 'mountain' },
+        ];
+    const guides = isPrelim
+      ? [
+          { p1: v3(-h * 0.7, 0, 0), p2: v3(h * 0.7, 0, 0), type: 'valley' },
+          { p1: v3(0, -h * 0.7, 0), p2: v3(0, h * 0.7, 0), type: 'mountain' },
+        ]
+      : [
+          { p1: v3(-h * 0.7, 0, 0), p2: v3(h * 0.7, 0, 0), type: 'mountain' },
+          { p1: v3(0, -h * 0.7, 0), p2: v3(0, h * 0.7, 0), type: 'valley' },
+        ];
+
+    const zAxis = v3(0, 0, 1);
+    const xAxis = v3(1, 0, 0);
+
+    const evaluate = (t, opts) => {
+      const e = progressOf(t, opts);
+      const param = (Math.PI * 0.5) * Math.min(1, e / 0.62);
+      const flatten = e > 0.52 ? easeInOutCubic((e - 0.52) / 0.48) : 0;
+      const orient = e > 0.62 ? easeInOutCubic((e - 0.62) / 0.38) : 0;
+      const flatAng = flatten * (Math.PI * 0.5);
+
+      let tris;
+      let layers;
+      let shiftY;
+      if (isPrelim) {
+        const cb = Math.cos(param), sb = Math.sin(param);
+        const denom = 1 + sb * sb;
+        const mx = (cb + S2 * sb * sb) / denom;
+        const mz = (-S2 * sb + sb * cb) / denom;
+        const C = [];
+        const M = [];
+        for (let k = 0; k < 4; k++) {
+          const ac = (k * Math.PI) / 2 + Math.PI / 4;
+          const am = (k * Math.PI) / 2;
+          C.push(v3(h * S2 * cb * Math.cos(ac), h * S2 * cb * Math.sin(ac), -h * S2 * sb));
+          M.push(v3(h * mx * Math.cos(am), h * mx * Math.sin(am), h * mz));
+        }
+        const M0 = M[0];
+        const M1 = flatten > 0 ? rotateAroundAxis(M[1], ORIGIN, zAxis, -flatAng) : M[1];
+        const M2 = M[2];
+        const M3 = flatten > 0 ? rotateAroundAxis(M[3], ORIGIN, zAxis, -flatAng) : M[3];
+        tris = [
+          [ORIGIN, M0, C[0]],
+          [ORIGIN, C[0], M1],
+          [ORIGIN, M1, C[1]],
+          [ORIGIN, C[1], M2],
+          [ORIGIN, M2, C[2]],
+          [ORIGIN, C[2], M3],
+          [ORIGIN, M3, C[3]],
+          [ORIGIN, C[3], M0],
+        ];
+        // Clean non-intersecting flat diamond layers (front colored +Z on T6/T7, back colored -Z on T2/T3)
+        layers = [0.5, -0.5, -1.5, -1.5, -0.5, 0.5, 1.5, 1.5];
+        shiftY = orient * R;
+      } else {
+        const ca = Math.cos(param), sa = Math.sin(param);
+        const tt = (sa * (S2 - ca)) / (1 + sa * sa);
+        const cr = ca + tt * sa;
+        const cz = -sa + tt * ca;
+        const M_r = [];
+        const C_r = [];
+        for (let k = 0; k < 4; k++) {
+          const am = (k * Math.PI) / 2;
+          const ac = am + Math.PI / 4;
+          M_r.push(rotateAroundAxis(v3(h * ca * Math.cos(am), h * ca * Math.sin(am), -h * sa), ORIGIN, zAxis, -Math.PI / 4));
+          C_r.push(rotateAroundAxis(v3(h * S2 * cr * Math.cos(ac), h * S2 * cr * Math.sin(ac), h * cz), ORIGIN, zAxis, -Math.PI / 4));
+        }
+        const C0 = C_r[0];
+        const C1 = flatten > 0 ? rotateAroundAxis(C_r[1], ORIGIN, zAxis, -flatAng) : C_r[1];
+        const C2 = C_r[2];
+        const C3 = flatten > 0 ? rotateAroundAxis(C_r[3], ORIGIN, zAxis, -flatAng) : C_r[3];
+        tris = [
+          [ORIGIN, M_r[0], C0],
+          [ORIGIN, C0, M_r[1]],
+          [ORIGIN, M_r[1], C1],
+          [ORIGIN, C1, M_r[2]],
+          [ORIGIN, M_r[2], C2],
+          [ORIGIN, C2, M_r[3]],
+          [ORIGIN, M_r[3], C3],
+          [ORIGIN, C3, M_r[0]],
+        ];
+        // T0/T7 on front-right/front-left outer (+Z) & T3/T4 on back outer (-Z)
+        layers = [1.5, 0.5, -0.5, -1.5, -1.5, -0.5, 0.5, 1.5];
+        shiftY = orient * (h * 0.5);
+      }
+
+      const tilt = -orient * (Math.PI * 0.5);
+      const outFaces = tris.map((pts, idx) => {
+        const mapped = orient > 0
+          ? pts.map(p => {
+              const rp = rotateAroundAxis(p, ORIGIN, xAxis, tilt);
+              return v3(rp.x, rp.y + shiftY, rp.z);
+            })
+          : pts.map(p => v3(p.x, p.y, p.z));
+        return {
+          pts: mapped,
+          uvs: baseUVs[idx].map(u => ({ ...u })),
+          layer: layers[idx],
+          up: Z_UP,
+          moving: true,
+        };
+      });
+      return { faces: outFaces, creases: [...baseState.creases, ...addedCreases], guides };
+    };
+
+    const endEval = evaluate(1.0, { progress: 1, bend: false });
+    const endState = {
+      faces: endEval.faces.map(f => ({
+        pts: f.pts.map(p => ({ x: p.x, y: p.y, z: Math.abs(p.z) < 1e-4 ? 0 : p.z })),
+        uvs: f.uvs.map(u => ({ ...u })),
+        layer: f.layer,
+        up: Z_UP,
+      })),
+      creases: [...baseState.creases, ...addedCreases],
+      width: baseState.width,
+      height: baseState.height,
+      rotationDeg: baseState.rotationDeg,
+    };
+    compactLayers(endState.faces);
+    return { evaluate, endState, physicsNote: '', blocked: '' };
+  }
+
+  // 4h. POCKET OPEN & FLATTEN (True 3D Hat -> Diamond orthogonal pocket collapse for Paper Boat & square fallback)
+  if (type === 'pocketOpen') {
+    let minL = Infinity, maxL = -Infinity;
+    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+    for (const f of baseState.faces) {
+      if (f.layer < minL) minL = f.layer;
+      if (f.layer > maxL) maxL = f.layer;
+      for (const p of f.pts) {
+        if (p.x < minX) minX = p.x; if (p.x > maxX) maxX = p.x;
+        if (p.y < minY) minY = p.y; if (p.y > maxY) maxY = p.y;
+      }
+    }
+    if (baseState.faces.length < 2 || maxL - minL < 0.45) {
+      return {
+        evaluate: () => ({ faces: baseState.faces, creases: baseState.creases, guides: [] }),
+        endState: clonePaperState(baseState),
+        physicsNote: '',
+        blocked: 'needsMulti',
+      };
+    }
+
+    const cx = (minX + maxX) * 0.5;
+    const sX = (maxX - minX) * 0.5;
+    const sY = maxY - minY;
+    const spanAtY = (yq) => {
+      let lo = Infinity, hi = -Infinity;
+      for (const f of baseState.faces) {
+        const pts = f.pts;
+        for (let i = 0; i < pts.length; i++) {
+          const a = pts[i], b = pts[(i + 1) % pts.length];
+          if ((a.y - yq) * (b.y - yq) <= 0 && Math.abs(b.y - a.y) > 1e-6) {
+            const tt = (yq - a.y) / (b.y - a.y);
+            const xx = a.x + (b.x - a.x) * tt;
+            if (xx < lo) lo = xx; if (xx > hi) hi = xx;
+          }
+        }
+      }
+      return hi > lo ? hi - lo : 0;
+    };
+    const topSpan = spanAtY(maxY - 0.14 * sY);
+    const botSpan = spanAtY(minY + 0.14 * sY);
+    const isTriHat = Math.min(topSpan, botSpan) < Math.max(topSpan, botSpan) * 0.58 && sX > 0.1 && sY > 0.1;
+
+    if (isTriHat) {
+      const apexAtTop = topSpan < botSpan;
+      const yApex = apexAtTop ? maxY : minY;
+      const ySign = apexAtTop ? -1 : 1;
+      const s = (sX + sY) * 0.5;
+      const O = v3(cx, yApex, 0);
+      const midLayer = (minL + maxL) * 0.5;
+      const centerOrigin = v3(cx, yApex, 0);
+      const centerN = v3(1, 0, 0);
+      const walls = []; // { pts, uvs, layer, up, sideX, isFront, wallId }
+      const addedCreases = [];
+      const splitFaces = [];
+
+      for (const f of baseState.faces) {
+        const { pos, neg } = splitPolygonByPlane(f.pts, f.uvs, centerOrigin, centerN);
+        const cSeg = extractCreaseSegmentUV(pos, neg, centerOrigin, centerN);
+        if (cSeg) addedCreases.push({ ...cSeg, type: 'valley' });
+        if (neg && polyArea3D(neg.pts) >= 1e-4) {
+          splitFaces.push({ ...neg, layer: f.layer, up: upOf(f), sideX: 'L' });
+        }
+        if (pos && polyArea3D(pos.pts) >= 1e-4) {
+          splitFaces.push({ ...pos, layer: f.layer, up: upOf(f), sideX: 'R' });
+        }
+      }
+
+      // Build UV-seam union-find ignoring seams along the hat's slanted edges so multi-layer brims stay welded to their wall
+      const segs = [];
+      splitFaces.forEach((f, fi) => {
+        const n = f.uvs.length;
+        for (let k = 0; k < n; k++) {
+          const a = f.uvs[k], b = f.uvs[(k + 1) % n];
+          const L = Math.hypot(b.u - a.u, b.v - a.v);
+          if (L > 1e-5) segs.push({ fi, a, b, pa: f.pts[k], pb: f.pts[(k + 1) % n], L });
+        }
+      });
+      const parent = splitFaces.map((_, i) => i);
+      const find = (i) => (parent[i] === i ? i : (parent[i] = find(parent[i])));
+      const unite = (i, j) => {
+        const a = find(i), b = find(j);
+        if (a !== b) parent[a] = b;
+      };
+      for (let i = 0; i < segs.length; i++) {
+        const s1 = segs[i];
+        const dx = s1.b.u - s1.a.u, dy = s1.b.v - s1.a.v;
+        const nx = -dy / s1.L, ny = dx / s1.L;
+        for (let j = i + 1; j < segs.length; j++) {
+          const s2 = segs[j];
+          if (s1.fi === s2.fi) continue;
+          if (Math.abs((s2.a.u - s1.a.u) * nx + (s2.a.v - s1.a.v) * ny) > 1e-4) continue;
+          if (Math.abs((s2.b.u - s1.a.u) * nx + (s2.b.v - s1.a.v) * ny) > 1e-4) continue;
+          const q1 = ((s2.a.u - s1.a.u) * dx + (s2.a.v - s1.a.v) * dy) / (s1.L * s1.L);
+          const q2 = ((s2.b.u - s1.a.u) * dx + (s2.b.v - s1.a.v) * dy) / (s1.L * s1.L);
+          const lo = Math.max(0, Math.min(q1, q2)), hi = Math.min(1, Math.max(q1, q2));
+          if ((hi - lo) * s1.L < 1e-3) continue;
+          const qm = (lo + hi) * 0.5;
+          const mx = s1.pa.x + (s1.pb.x - s1.pa.x) * qm;
+          const my = s1.pa.y + (s1.pb.y - s1.pa.y) * qm;
+          const onSlant = Math.abs(Math.abs(mx - cx) - ySign * (my - yApex)) < 2e-2;
+          if (!onSlant) unite(s1.fi, s2.fi);
+        }
+      }
+      const comps = new Map();
+      splitFaces.forEach((_, i) => {
+        const r = find(i);
+        if (!comps.has(r)) comps.set(r, []);
+        comps.get(r).push(i);
+      });
+      const compAvg = new Map();
+      let minCompAvg = Infinity, maxCompAvg = -Infinity;
+      for (const [r, arr] of comps) {
+        const avg = arr.reduce((sum, idx) => sum + splitFaces[idx].layer, 0) / arr.length;
+        compAvg.set(r, avg);
+        if (avg < minCompAvg) minCompAvg = avg;
+        if (avg > maxCompAvg) maxCompAvg = avg;
+      }
+      const thr = (minCompAvg + maxCompAvg) * 0.5;
+      const useFallback = (maxCompAvg - minCompAvg) < 1e-6;
+      let minFrontL = Infinity, maxBackL = -Infinity;
+      for (let i = 0; i < splitFaces.length; i++) {
+        const wf = splitFaces[i];
+        const isFront = useFallback ? (wf.layer > midLayer) : (compAvg.get(find(i)) > thr);
+        wf.isFront = isFront;
+        if (isFront) {
+          if (wf.layer < minFrontL) minFrontL = wf.layer;
+        } else {
+          if (wf.layer > maxBackL) maxBackL = wf.layer;
+        }
+        wf.wallId = (isFront ? 'F' : 'B') + wf.sideX;
+        walls.push(wf);
+      }
+
+      const makeBasis = (corner, mid) => {
+        const e1 = norm(sub(corner, O));
+        const tmp = sub(mid, O);
+        const u2 = norm(sub(tmp, scale(e1, dot(tmp, e1))));
+        const e3 = cross(e1, u2);
+        return { e1, u2, e3 };
+      };
+      const wallTargets = (u) => {
+        const yL = s * u;
+        const xL = s * Math.sqrt(Math.max(0, 2 - u * u));
+        const yM = s / u;
+        const zM = s * Math.sqrt(Math.max(0, 1 - 1 / (u * u)));
+        const L = v3(cx - xL, yApex + ySign * yL, 0);
+        const R = v3(cx + xL, yApex + ySign * yL, 0);
+        const Mf = v3(cx, yApex + ySign * yM, zM);
+        const Mb = v3(cx, yApex + ySign * yM, -zM);
+        return {
+          FL: { corner: L, mid: Mf },
+          FR: { corner: R, mid: Mf },
+          BL: { corner: L, mid: Mb },
+          BR: { corner: R, mid: Mb },
+        };
+      };
+      const t0 = wallTargets(1.0);
+      const b0 = {
+        FL: makeBasis(t0.FL.corner, t0.FL.mid),
+        FR: makeBasis(t0.FR.corner, t0.FR.mid),
+        BL: makeBasis(t0.BL.corner, t0.BL.mid),
+        BR: makeBasis(t0.BR.corner, t0.BR.mid),
+      };
+      const yAxis = v3(0, 1, 0);
+      const guides = [
+        { p1: v3(cx - sX * 0.72, yApex + ySign * sY * 0.65, 0), p2: v3(cx + sX * 0.72, yApex + ySign * sY * 0.65, 0), type: 'valley' },
+      ];
+
+      const evaluate = (t, opts) => {
+        const e = progressOf(t, opts);
+        const openT = Math.min(1, e / 0.72);
+        const u = 1 + (Math.SQRT2 - 1) * easeInOutCubic(openT);
+        const rotT = e > 0.55 ? easeInOutCubic((e - 0.55) / 0.45) : 0;
+        const rotY = (Math.PI * 0.5) * rotT;
+        const tu = wallTargets(u);
+        const bCur = {};
+        for (const id of ['FL', 'FR', 'BL', 'BR']) {
+          const cRot = rotY > 0 ? rotateAroundAxis(tu[id].corner, O, yAxis, rotY) : tu[id].corner;
+          const mRot = rotY > 0 ? rotateAroundAxis(tu[id].mid, O, yAxis, rotY) : tu[id].mid;
+          bCur[id] = makeBasis(cRot, mRot);
+        }
+        const outFaces = walls.map(wf => {
+          const B0 = b0[wf.wallId];
+          const BC = bCur[wf.wallId];
+          const mapP = (p) => {
+            const d = sub(p, O);
+            const c1 = dot(d, B0.e1);
+            const c2 = dot(d, B0.u2);
+            const c3 = dot(d, B0.e3);
+            return add(O, add(scale(BC.e1, c1), add(scale(BC.u2, c2), scale(BC.e3, c3))));
+          };
+          const pts = wf.pts.map(mapP);
+          let layer = wf.layer;
+          let up;
+          if (rotT > 0.5) {
+            const distOut = wf.isFront ? (wf.layer - minFrontL + 0.5) : (maxBackL - wf.layer + 0.5);
+            layer = (wf.sideX === 'L') ? (0.5 + distOut) : (-0.5 - distOut);
+            up = Z_UP;
+          } else {
+            up = add(
+              scale(BC.e1, dot(Z_UP, B0.e1)),
+              add(scale(BC.u2, dot(Z_UP, B0.u2)), scale(BC.e3, dot(Z_UP, B0.e3)))
+            );
+          }
+          return {
+            pts,
+            uvs: wf.uvs,
+            layer,
+            up,
+            moving: true,
+          };
+        });
+        return { faces: outFaces, creases: [...baseState.creases, ...addedCreases], guides };
+      };
+
+      const endEval = evaluate(1.0, { progress: 1, bend: false });
+      const endState = {
+        faces: endEval.faces.map(f => ({
+          pts: f.pts.map(p => ({ x: p.x, y: p.y, z: Math.abs(p.z) < 1e-4 ? 0 : p.z })),
+          uvs: f.uvs.map(u => ({ ...u })),
+          layer: f.layer,
+          up: Z_UP,
+        })),
+        creases: [...baseState.creases, ...addedCreases],
+        width: baseState.width,
+        height: baseState.height,
+        rotationDeg: baseState.rotationDeg,
+      };
+      compactLayers(endState.faces);
+      return { evaluate, endState, physicsNote: '', blocked: '' };
+    }
+
+    // Fallback for non-triangular multi-layer stacks (e.g., Half+Half square): squash open top flap diagonally
+    return compilePlanarStepRaw(baseState, {
+      type: 'squash',
+      foldDir: 'valley',
+      p1: [cx, (minY + maxY) * 0.5],
+      p2: [maxX, minY],
+      side: 1,
+      angleDeg: 180,
+    });
+  }
+
+  // 4i. 3D VOLUMETRIC SHAPING (Boat Hull Pull-Out & 3D Balloon Inflate)
+  if (type === 'shape3d') {
+    let minL = Infinity, maxL = -Infinity;
+    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+    for (const f of baseState.faces) {
+      if (f.layer < minL) minL = f.layer;
+      if (f.layer > maxL) maxL = f.layer;
+      for (const p of f.pts) {
+        if (p.x < minX) minX = p.x; if (p.x > maxX) maxX = p.x;
+        if (p.y < minY) minY = p.y; if (p.y > maxY) maxY = p.y;
+      }
+    }
+    if (baseState.faces.length < 2 || maxL - minL < 0.45) {
+      return {
+        evaluate: () => ({ faces: baseState.faces, creases: baseState.creases, guides: [] }),
+        endState: clonePaperState(baseState),
+        physicsNote: '',
+        blocked: 'needsMulti',
+      };
+    }
+
+    const mode = step.mode === 'inflate' ? 'inflate' : 'boatHull';
+    const cx = (minX + maxX) * 0.5;
+    const cy = (minY + maxY) * 0.5;
+    const halfW = (maxX - minX) * 0.5;
+    const halfH = (maxY - minY) * 0.5;
+    const d = Math.max(0.25, (halfW + halfH) * 0.5);
+    const midL = (minL + maxL) * 0.5;
+    const spanL = Math.max(1e-3, maxL - minL);
+
+    // Split every face into clean quadrants along x=cx and y=cy so hull/dome curves smoothly
+    const splitPieces = [];
+    for (const f of baseState.faces) {
+      const sX = splitPolygonByPlane(f.pts, f.uvs, v3(cx, cy, 0), v3(1, 0, 0));
+      for (const px of [sX.neg, sX.pos]) {
+        if (!px || polyArea3D(px.pts) < 1e-4) continue;
+        const sY = splitPolygonByPlane(px.pts, px.uvs, v3(cx, cy, 0), v3(0, 1, 0));
+        for (const py of [sY.neg, sY.pos]) {
+          if (!py || polyArea3D(py.pts) < 1e-4) continue;
+          splitPieces.push({ pts: py.pts, uvs: py.uvs, layer: f.layer, up: upOf(f) });
+        }
+      }
+    }
+    const guides = [
+      { p1: v3(minX, cy, 0), p2: v3(maxX, cy, 0), type: 'valley' },
+    ];
+
+    // Classify boatHull wings/sail via UV-seam union-find ignoring only the lower diamond boundary
+    let hasBoatWings = false;
+    const role = new Array(splitPieces.length).fill('sail');
+    const faceCentroidX = splitPieces.map(f => f.pts.reduce((s, p) => s + p.x, 0) / f.pts.length);
+    if (mode === 'boatHull') {
+      const segs = [];
+      splitPieces.forEach((f, fi) => {
+        const n = f.uvs.length;
+        for (let k = 0; k < n; k++) {
+          const a = f.uvs[k], b = f.uvs[(k + 1) % n];
+          const L = Math.hypot(b.u - a.u, b.v - a.v);
+          if (L > 1e-5) segs.push({ fi, a, b, pa: f.pts[k], pb: f.pts[(k + 1) % n], L });
+        }
+      });
+      const parent = splitPieces.map((_, i) => i);
+      const find = (i) => (parent[i] === i ? i : (parent[i] = find(parent[i])));
+      const unite = (i, j) => {
+        const a = find(i), b = find(j);
+        if (a !== b) parent[a] = b;
+      };
+      for (let i = 0; i < segs.length; i++) {
+        const s = segs[i];
+        const dx = s.b.u - s.a.u, dy = s.b.v - s.a.v;
+        const nx = -dy / s.L, ny = dx / s.L;
+        for (let j = i + 1; j < segs.length; j++) {
+          const t = segs[j];
+          if (s.fi === t.fi) continue;
+          if (Math.abs((t.a.u - s.a.u) * nx + (t.a.v - s.a.v) * ny) > 1e-4) continue;
+          if (Math.abs((t.b.u - s.a.u) * nx + (t.b.v - s.a.v) * ny) > 1e-4) continue;
+          const q1 = ((t.a.u - s.a.u) * dx + (t.a.v - s.a.v) * dy) / (s.L * s.L);
+          const q2 = ((t.b.u - s.a.u) * dx + (t.b.v - s.a.v) * dy) / (s.L * s.L);
+          const lo = Math.max(0, Math.min(q1, q2)), hi = Math.min(1, Math.max(q1, q2));
+          if ((hi - lo) * s.L < 1e-3) continue;
+          const qm = (lo + hi) * 0.5;
+          const mx = s.pa.x + (s.pb.x - s.pa.x) * qm;
+          const my = s.pa.y + (s.pb.y - s.pa.y) * qm;
+          const onLower = my < cy && Math.abs(Math.abs(mx - cx) / d + Math.abs(my - cy) / d - 1) < 2e-2;
+          if (!onLower) unite(s.fi, t.fi);
+        }
+      }
+      const comps = new Map();
+      splitPieces.forEach((_, i) => {
+        const r = find(i);
+        if (!comps.has(r)) comps.set(r, []);
+        comps.get(r).push(i);
+      });
+      for (const [, arr] of comps) {
+        let mnX = Infinity, mxX = -Infinity;
+        for (const i of arr) {
+          for (const p of splitPieces[i].pts) {
+            if (p.x < mnX) mnX = p.x;
+            if (p.x > mxX) mxX = p.x;
+          }
+        }
+        const rl = (mnX < cx - 0.02 * d && mxX > cx + 0.02 * d) ? 'sail' : ((mnX + mxX) * 0.5 > cx ? 'bowR' : 'bowL');
+        for (const i of arr) role[i] = rl;
+      }
+      hasBoatWings = role.includes('sail') && role.includes('bowR') && role.includes('bowL');
+    }
+
+    const boatLayers = hasBoatWings ? (() => {
+      const uniqS = [...new Set(splitPieces.filter((_, i) => role[i] === 'sail').map(f => f.layer))].sort((a, b) => a - b);
+      const midS = (uniqS.length - 1) * 0.5;
+      const mapS = new Map(uniqS.map((v, i) => [v, i - midS]));
+      const uniqF = [...new Set(splitPieces.filter((f, i) => role[i] !== 'sail' && f.layer >= midL).map(f => f.layer))].sort((a, b) => a - b);
+      const mapF = new Map(uniqF.map((v, i) => [v, midS + 2.5 + i]));
+      const uniqB = [...new Set(splitPieces.filter((f, i) => role[i] !== 'sail' && f.layer < midL).map(f => f.layer))].sort((a, b) => b - a);
+      const mapB = new Map(uniqB.map((v, i) => [v, -(midS + 2.5 + i)]));
+      return splitPieces.map((f, i) => (role[i] === 'sail' ? mapS.get(f.layer) : (f.layer >= midL ? mapF.get(f.layer) : mapB.get(f.layer))));
+    })() : null;
+
+    // For inflate mode or generic boatHull fallback, pin UV segments shared across opposite sides of midL
+    const pinnedSegs = [];
+    if (!hasBoatWings) {
+      const segs = [];
+      splitPieces.forEach((f, fi) => {
+        const sideZ = f.layer >= midL ? 1 : -1;
+        const n = f.uvs.length;
+        for (let k = 0; k < n; k++) {
+          const a = f.uvs[k], b = f.uvs[(k + 1) % n];
+          const L = Math.hypot(b.u - a.u, b.v - a.v);
+          if (L > 1e-5) segs.push({ fi, a, b, L, sideZ });
+        }
+      });
+      for (let i = 0; i < segs.length; i++) {
+        const s = segs[i];
+        const dx = s.b.u - s.a.u, dy = s.b.v - s.a.v;
+        const nx = -dy / s.L, ny = dx / s.L;
+        for (let j = i + 1; j < segs.length; j++) {
+          const t = segs[j];
+          if (s.sideZ === t.sideZ) continue;
+          if (Math.abs((t.a.u - s.a.u) * nx + (t.a.v - s.a.v) * ny) > 1e-4) continue;
+          if (Math.abs((t.b.u - s.a.u) * nx + (t.b.v - s.a.v) * ny) > 1e-4) continue;
+          const q1 = ((t.a.u - s.a.u) * dx + (t.a.v - s.a.v) * dy) / (s.L * s.L);
+          const q2 = ((t.b.u - s.a.u) * dx + (t.b.v - s.a.v) * dy) / (s.L * s.L);
+          const lo = Math.max(0, Math.min(q1, q2)), hi = Math.min(1, Math.max(q1, q2));
+          if ((hi - lo) * s.L < 1e-4) continue;
+          pinnedSegs.push(s, t);
+        }
+      }
+    }
+    const onPinned = (uv) => {
+      for (let i = 0; i < pinnedSegs.length; i++) {
+        const s = pinnedSegs[i];
+        const dx = s.b.u - s.a.u, dy = s.b.v - s.a.v;
+        const tt = Math.max(0, Math.min(1, ((uv.u - s.a.u) * dx + (uv.v - s.a.v) * dy) / (s.L * s.L)));
+        const px = s.a.u + dx * tt, py = s.a.v + dy * tt;
+        if (Math.hypot(uv.u - px, uv.v - py) < 1e-3) return true;
+      }
+      return false;
+    };
+
+    const lerp = (a, b, tt) => a + (b - a) * tt;
+    const B0 = { x: cx, y: cy - d }, L0 = { x: cx - d, y: cy }, R0 = { x: cx + d, y: cy }, O0 = { x: cx, y: cy + d };
+    const B1 = { x: cx, y: cy - d }, L1 = { x: cx - 1.36 * d, y: cy - 0.84 * d }, R1 = { x: cx + 1.36 * d, y: cy - 0.84 * d };
+    const Os1 = { x: cx, y: cy + 1.06 * d };
+    const Or1 = { x: cx + 2.20 * d, y: cy + 0.34 * d }, Ol1 = { x: cx - 2.20 * d, y: cy + 0.34 * d };
+    const mapTri = (p, P0, P1, P2, Q0, Q1, Q2) => {
+      const det = (P1.x - P0.x) * (P2.y - P0.y) - (P2.x - P0.x) * (P1.y - P0.y);
+      const w1 = ((p.x - P0.x) * (P2.y - P0.y) - (P2.x - P0.x) * (p.y - P0.y)) / det;
+      const w2 = ((P1.x - P0.x) * (p.y - P0.y) - (p.x - P0.x) * (P1.y - P0.y)) / det;
+      const w0 = 1 - w1 - w2;
+      return {
+        x: w0 * Q0.x + w1 * Q1.x + w2 * Q2.x,
+        y: w0 * Q0.y + w1 * Q1.y + w2 * Q2.y,
+        w0, w1, w2,
+      };
+    };
+
+    const evaluate = (t, opts) => {
+      const e = progressOf(t, opts);
+      const B = { x: lerp(B0.x, B1.x, e), y: lerp(B0.y, B1.y, e) };
+      const L = { x: lerp(L0.x, L1.x, e), y: lerp(L0.y, L1.y, e) };
+      const R = { x: lerp(R0.x, R1.x, e), y: lerp(R0.y, R1.y, e) };
+      const Os = { x: lerp(O0.x, Os1.x, e), y: lerp(O0.y, Os1.y, e) };
+      const Or = { x: lerp(O0.x, Or1.x, e), y: lerp(O0.y, Or1.y, e) };
+      const Ol = { x: lerp(O0.x, Ol1.x, e), y: lerp(O0.y, Ol1.y, e) };
+
+      const outFaces = splitPieces.map((f, fi) => {
+        const sideZ = f.layer >= midL ? 1 : -1;
+        const pts = f.pts.map((p, k) => {
+          if (hasBoatWings) {
+            const rl = role[fi];
+            if (rl === 'bowR') {
+              const m = mapTri(p, B0, R0, O0, B, R, Or);
+              const z = (p.z || 0) + sideZ * 0.62 * d * e * Math.max(0, 2 * Math.min(m.w0, m.w2));
+              return v3(m.x, m.y, z);
+            }
+            if (rl === 'bowL') {
+              const m = mapTri(p, B0, L0, O0, B, L, Ol);
+              const z = (p.z || 0) + sideZ * 0.62 * d * e * Math.max(0, 2 * Math.min(m.w0, m.w2));
+              return v3(m.x, m.y, z);
+            }
+            const m = faceCentroidX[fi] >= cx
+              ? mapTri(p, B0, R0, O0, B, R, Os)
+              : mapTri(p, B0, L0, O0, B, L, Os);
+            return v3(m.x, m.y, p.z || 0);
+          }
+          const nx = (p.x - cx) / d;
+          const ny = (p.y - cy) / d;
+          const bx = mode === 'inflate' ? cx + (p.x - cx) * (1 - 0.08 * e) : cx + (p.x - cx) * (1 + 0.18 * e);
+          const by = mode === 'inflate' ? cy + (p.y - cy) * (1 - 0.08 * e) : cy + (p.y - cy) * (1 - 0.10 * e);
+          const dome = Math.cos(Math.min(1, Math.hypot(nx, ny)) * Math.PI * 0.5);
+          const zPuff = onPinned(f.uvs[k]) ? 0 : sideZ * d * 0.42 * e * (0.35 + 0.65 * dome);
+          return v3(bx, by, (p.z || 0) + zPuff);
+        });
+        const fn = polyNormal(pts);
+        const up = dot(fn, Z_UP) >= 0 ? fn : scale(fn, -1);
+        return {
+          pts,
+          uvs: f.uvs,
+          layer: boatLayers ? boatLayers[fi] : f.layer,
+          up: e > 0.02 ? up : f.up,
+          moving: true,
+        };
+      });
+      return { faces: outFaces, creases: baseState.creases, guides };
+    };
+
+    const endEval = evaluate(1.0, { progress: 1, bend: false });
+    const endState = {
+      faces: endEval.faces.map(f => ({
+        pts: f.pts.map(p => ({ x: p.x, y: p.y, z: p.z })),
+        uvs: f.uvs.map(u => ({ ...u })),
+        layer: f.layer,
+        up: f.up,
+      })),
+      creases: [...baseState.creases],
+      width: baseState.width,
+      height: baseState.height,
+      rotationDeg: baseState.rotationDeg,
+    };
+    if (!hasBoatWings) compactLayers(endState.faces);
+    return { evaluate, endState, physicsNote: '', blocked: '' };
   }
 
   // 5. VALLEY, MOUNTAIN, or PRECREASE (supports both front/valley and back/mountain directions)
