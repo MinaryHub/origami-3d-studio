@@ -128,9 +128,12 @@ export function initOrigamiStudio() {
     angleScrubHoldInfo: null,
     // Touch Long-Press hold-to-unfold state
     unfoldHold: null,
+    // Long-click / long-press hold to switch stacked drag fold/unfold from 1 sheet to ALL sheets
+    stackHold: null,
 
     // Interactive Direct Drag-to-Fold / Unfold live state
     dragFoldActive: false,
+    dragScopeMode: 'single', // 'single' (one-click drag = 1 sheet) | 'all' (long-click drag = all sheets)
     dragStart: null,
     dragCurrent: null,
     dragSnapLabel: '',
@@ -1223,6 +1226,7 @@ export function initOrigamiStudio() {
     ghostFoldCache.key = '';
     ghostFoldCache.faces = null;
     state.unfoldHold = null;
+    state.stackHold = null;
     state.pickP1 = null;
     state.pickP2 = null;
     state.pickSurfaceNormal = null;
@@ -1242,6 +1246,7 @@ export function initOrigamiStudio() {
     state.angleScrubPointer = null;
     state.angleScrubHoldInfo = null;
     state.dragFoldActive = false;
+    state.dragScopeMode = 'single';
     state.dragStart = null;
     state.dragCurrent = null;
     state.dragSnapLabel = '';
@@ -2653,9 +2658,12 @@ export function initOrigamiStudio() {
     // 1. Physical Drag-to-Unfold: when multiple folded corners meet (e.g. Blintz center or two
     //    separate flaps folded to the same spot), pick the flap whose unfold arc matches the
     //    drag direction and/or clicked face UV, and emit unfoldTarget when needed.
-    const hintList = (state.compiledPlanar.unfoldHints && state.compiledPlanar.unfoldHints.length > 0)
+    const singleHintList = (state.compiledPlanar.unfoldHints && state.compiledPlanar.unfoldHints.length > 0)
       ? state.compiledPlanar.unfoldHints
       : (state.compiledPlanar.topUnfoldHint ? [state.compiledPlanar.topUnfoldHint] : []);
+    const hintList = (state.dragScopeMode === 'all' && state.compiledPlanar.wholeUnfoldHints?.length > 0)
+      ? [...state.compiledPlanar.wholeUnfoldHints, ...singleHintList]
+      : singleHintList;
     const lowering = state.settle && state.settle.kind === 'lower';
     let bestUnfold = null;
     if (hintList.length > 0 && !state.dragAltFree && !lowering) {
@@ -2701,13 +2709,23 @@ export function initOrigamiStudio() {
               if (!arc) continue;
               const hit = closestOnUnfoldArc(arc, sx, sy, w, h);
               if (hit.distPx >= enterPx) continue;
-              const score = hit.distPx - align * 18 - (uvMatch ? 12 : 0);
+              const isSingleHint = Number.isInteger(hnt.subFoldIdx);
+              const isWholeHint = !!hnt.isWholeStack || !isSingleHint;
+              const scopeBias = state.dragScopeMode === 'all'
+                ? (isWholeHint ? -32 : 28)
+                : (isSingleHint ? -24 : (hnt.isWholeStack ? 26 : 0));
+              const score = hit.distPx - align * 18 - (uvMatch ? 12 : 0) + scopeBias;
               if (score < bestScore) {
                 bestScore = score;
                 bestUnfold = { hint: hnt, pair, arc: { ...arc, pair, hint: hnt }, hit };
               }
             } else {
-              const score = dFold * 100 - (uvMatch ? 40 : 0);
+              const isSingleHint = Number.isInteger(hnt.subFoldIdx);
+              const isWholeHint = !!hnt.isWholeStack || !isSingleHint;
+              const scopeBias = state.dragScopeMode === 'all'
+                ? (isWholeHint ? -45 : 35)
+                : (isSingleHint ? -30 : (hnt.isWholeStack ? 30 : 0));
+              const score = dFold * 100 - (uvMatch ? 40 : 0) + scopeBias;
               if (score < bestScore) {
                 bestScore = score;
                 const arc = buildUnfoldArc(pair);
@@ -2838,7 +2856,11 @@ export function initOrigamiStudio() {
     };
     const snapKey = snapTarget ? (snapKeyMap[snapTarget.kind] || 'snapMid') : '';
     const labelKeys = [];
-    if (state.dragAutoFlap && state.freeLayerScope === 'all') labelKeys.push('autoFlapLabel');
+    if (state.dragStackedCorner && state.freeLayerScope === 'all') {
+      labelKeys.push(state.dragScopeMode === 'all' ? 'dragAllLayersLabel' : 'autoFlapLabel');
+    } else if (state.dragAutoFlap && state.freeLayerScope === 'all') {
+      labelKeys.push('autoFlapLabel');
+    }
     if (snapKey) labelKeys.push(snapKey);
     state.dragSnapped = !!snapTarget;
 
@@ -2936,7 +2958,12 @@ export function initOrigamiStudio() {
     const side = dot(sub(S, mid), leftNormal) >= 0 ? 1 : -1;
 
     const worldTool = (uiTool === 'valley' || uiTool === 'mountain') ? worldDir : uiTool;
-    let effUiScope = (state.freeLayerScope === 'all' && state.dragAutoFlap) ? 'top' : state.freeLayerScope;
+    let effUiScope = state.freeLayerScope;
+    if (state.freeLayerScope === 'all') {
+      effUiScope = (state.dragScopeMode === 'all')
+        ? 'all'
+        : ((state.dragAutoFlap || state.dragStackedCorner) ? 'top' : 'all');
+    }
     if (state.dragLayerToggle && state.dragStackedCorner) {
       effUiScope = effUiScope === 'all' ? 'top' : 'all';
     }
@@ -3195,6 +3222,7 @@ export function initOrigamiStudio() {
       dragPickedFaceCentroid: state.dragPickedFaceCentroid,
       dragStackedCorner: state.dragStackedCorner,
       dragLayerToggle: state.dragLayerToggle,
+      dragScopeMode: state.dragScopeMode,
       dragShiftFlip: state.dragShiftFlip,
       dragAltFree: state.dragAltFree,
       dragLift: state.dragLift,
@@ -3246,6 +3274,7 @@ export function initOrigamiStudio() {
     state.dragPickedFaceCentroid = keepDrag.dragPickedFaceCentroid;
     state.dragStackedCorner = keepDrag.dragStackedCorner;
     state.dragLayerToggle = keepDrag.dragLayerToggle;
+    state.dragScopeMode = keepDrag.dragScopeMode || 'single';
     state.dragShiftFlip = keepDrag.dragShiftFlip;
     state.dragAltFree = keepDrag.dragAltFree;
     state.dragLiveCompiled = compiled;
@@ -3781,18 +3810,72 @@ export function initOrigamiStudio() {
     }
   }
 
-  function startDirectDragFold(startPt, snap, sx, sy, cw, ch, ev) {
+  function isStackedGrabPoint(pt, snap) {
+    if (snap && Number.isFinite(snap.minLayer) && Number.isFinite(snap.maxLayer) && (snap.maxLayer - snap.minLayer) >= 0.5) {
+      return true;
+    }
+    const faces = state.compiledPlanar?.finalState?.faces;
+    if (!faces || faces.length < 2 || !pt) return false;
+    const layers = new Set();
+    for (let i = 0; i < faces.length; i++) {
+      const f = faces[i];
+      if (!f.pts || f.pts.length < 3) continue;
+      let hit = pointInPoly2D(pt.x, pt.y, f.pts);
+      if (!hit) {
+        for (let k = 0; k < f.pts.length; k++) {
+          if (Math.hypot(f.pts[k].x - pt.x, f.pts[k].y - pt.y) < 0.12) { hit = true; break; }
+        }
+      }
+      if (hit) {
+        layers.add(Math.round((f.layer || 0) * 20));
+        if (layers.size >= 2) return true;
+      }
+    }
+    return false;
+  }
+
+  function maybeArmStackHold(ev, sx, sy, pt, snap, pendingSmart = false) {
+    if (
+      state.mode !== 'free' ||
+      state.freeLayerScope !== 'all' ||
+      !ev ||
+      (ev.button !== undefined && ev.button !== 0) ||
+      !isStackedGrabPoint(pt, snap)
+    ) {
+      state.stackHold = null;
+      return false;
+    }
+    state.stackHold = {
+      pointerId: ev.pointerId,
+      startTime: performance.now(),
+      sx,
+      sy,
+      curX: sx,
+      curY: sy,
+      progress: 0,
+      triggered: false,
+      pendingSmart: !!pendingSmart,
+    };
+    return true;
+  }
+
+  function startDirectDragFold(startPt, snap, sx, sy, cw, ch, ev, forceAll = false) {
     const unfoldPair = findUnfoldPairForPoint(startPt);
+    const stacked = isStackedGrabPoint(startPt, snap);
     gestureMode = 'drag-fold';
     state.hoverCorner = null;
     state.dragFoldActive = true;
+    state.dragScopeMode = forceAll ? 'all' : 'single';
+    state.dragStackedCorner = stacked;
+    state.dragLayerToggle = false;
     state.dragShiftFlip = !!ev?.shiftKey;
     state.dragAltFree = !!ev?.altKey;
     const grabLayer = (state.freeLayerScope === 'all' && snap && state.compiledPlanar)
       ? suggestGrabLayer(state.compiledPlanar.finalState.faces, startPt, isViewingBackSide() ? -1 : 1)
       : null;
     state.dragPickedLayer = grabLayer ?? pickFrontMostLayerAt(sx, sy, snap, cw, ch);
-    state.dragAutoFlap = state.freeLayerScope === 'all' && (grabLayer !== null || isRaisedInteriorFlapSnap(snap));
+    // Overlapping sheets default to 1-sheet (top flap) on short/one-click drag; long-click drag sets 'all'!
+    state.dragAutoFlap = !forceAll && state.freeLayerScope === 'all' && (stacked || grabLayer !== null || isRaisedInteriorFlapSnap(snap));
     state.dragCancelZone = false;
     state.lastSnapId = '';
     state.dragStart = startPt;
@@ -3820,7 +3903,12 @@ export function initOrigamiStudio() {
     paperAudio.pickup();
     paperAudio.startRustle();
     triggerHaptic(6);
-    maybeArmTouchUnfoldHold(ev, sx, sy);
+    if (!forceAll && stacked && state.freeLayerScope === 'all') {
+      maybeArmStackHold(ev, sx, sy, startPt, snap, false);
+      state.unfoldHold = null;
+    } else {
+      maybeArmTouchUnfoldHold(ev, sx, sy);
+    }
     updateFreeBanner();
   }
 
@@ -3943,16 +4031,19 @@ export function initOrigamiStudio() {
             syncPlaybackControls();
           }
           gestureMode = 'smart-corner-pending';
+          const scStartPt = v3(cornerSnap.x, cornerSnap.y, cornerSnap.z || 0);
           smartCornerPending = {
             snap: cornerSnap,
-            startPt: v3(cornerSnap.x, cornerSnap.y, cornerSnap.z || 0),
+            startPt: scStartPt,
             sx: x,
             sy: y,
             shiftKey: !!e.shiftKey,
             altKey: !!e.altKey,
             pointerType: e.pointerType,
             pointerId: e.pointerId,
+            forceAllLayers: false,
           };
+          maybeArmStackHold(e, x, y, scStartPt, cornerSnap, true);
           state.hoverCorner = null;
           return;
         }
@@ -4094,6 +4185,14 @@ export function initOrigamiStudio() {
         state.unfoldHold.curY = y;
       }
     }
+    if (state.stackHold && e.pointerId === state.stackHold.pointerId && !state.stackHold.triggered) {
+      if (Math.hypot(x - state.stackHold.sx, y - state.stackHold.sy) > 11) {
+        state.stackHold = null;
+      } else {
+        state.stackHold.curX = x;
+        state.stackHold.curY = y;
+      }
+    }
     if (gestureMode === 'unfold-hold-done') return;
 
     // 1. Two-finger pinch zoom & orbit (deadzone-guarded so 2-finger tap unfolds without camera jitter)
@@ -4137,11 +4236,14 @@ export function initOrigamiStudio() {
 
     // 1c. Smart Fold corner pending: moving >= 6px seamlessly becomes live 3D drag-fold!
     if (gestureMode === 'smart-corner-pending' && smartCornerPending) {
-      if (Math.hypot(x - smartCornerPending.sx, y - smartCornerPending.sy) >= 6) {
+      const moveD = Math.hypot(x - smartCornerPending.sx, y - smartCornerPending.sy);
+      if (moveD >= 6 && (!state.stackHold || state.stackHold.triggered || moveD > 11)) {
         const sc = smartCornerPending;
+        const useAll = !!sc.forceAllLayers || !!(state.stackHold && state.stackHold.triggered);
         smartCornerPending = null;
+        state.stackHold = null;
         dragMoved = true;
-        startDirectDragFold(sc.startPt, sc.snap, sc.sx, sc.sy, w, h, e);
+        startDirectDragFold(sc.startPt, sc.snap, sc.sx, sc.sy, w, h, e, useAll);
         updateDirectDragFold(x, y, w, h);
         updateFreeBanner();
       }
@@ -4393,6 +4495,7 @@ export function initOrigamiStudio() {
     activePointers.delete(e.pointerId);
     clearAngleHoldTimer();
     state.unfoldHold = null;
+    state.stackHold = null;
 
     if (gestureMode === 'unfold-hold-done') {
       if (activePointers.size === 0) gestureMode = 'none';
@@ -5781,7 +5884,7 @@ export function initOrigamiStudio() {
     const showFreeOverlay = state.mode === 'free'
       && state.freeInteractMode !== 'orbit'
       && !state.settle
-      && (state.dragFoldActive || state.cutActive || state.angleScrubActive || state.unfoldHold || (!state.playing && state.playPos >= state.freeSteps.length - 0.01));
+      && (state.dragFoldActive || state.cutActive || state.angleScrubActive || state.unfoldHold || state.stackHold || (!state.playing && state.playPos >= state.freeSteps.length - 0.01));
 
     const effDir = state.dragFoldActive ? getEffectiveFoldDir() : state.freeFoldDir;
     const mirrorAxisX = (showFreeOverlay && state.freeMirror && state.compiledPlanar)
@@ -5808,9 +5911,17 @@ export function initOrigamiStudio() {
           activeBisector: lineCapable ? state.activeBisector : null,
           pleatLine1: lineCapable ? state.pleatFirstLine : null,
           angleScrub: state.angleScrubActive ? { angleDeg: state.angleScrubDeg, pointer: state.angleScrubPointer } : null,
-          unfoldHold: state.unfoldHold && state.unfoldHold.progress > 0.01
-            ? { pointer: { x: state.unfoldHold.curX, y: state.unfoldHold.curY }, progress: state.unfoldHold.progress, label: t('unfoldBadge') }
-            : null,
+          unfoldHold: state.stackHold && state.stackHold.progress > 0.01
+            ? {
+                pointer: { x: state.stackHold.curX, y: state.stackHold.curY },
+                progress: state.stackHold.progress,
+                label: t('holdAllLayersBadge'),
+                color: 'rgba(79, 70, 229, 0.95)',
+                fillColor: 'rgba(79, 70, 229, 0.14)',
+              }
+            : (state.unfoldHold && state.unfoldHold.progress > 0.01
+                ? { pointer: { x: state.unfoldHold.curX, y: state.unfoldHold.curY }, progress: state.unfoldHold.progress, label: t('unfoldBadge') }
+                : null),
           lineSideHints: computeLineSideHints(),
           hoveredSnap: state.hoveredSnap,
           hoverCorner: state.hoverCorner,
@@ -5951,6 +6062,36 @@ export function initOrigamiStudio() {
         }
       } else {
         syncPlaybackControls();
+      }
+    }
+
+    // Long-click / long-press hold on overlapping paper: switch drag fold/unfold to ALL sheets!
+    if (state.stackHold && !state.stackHold.triggered) {
+      if (dragMoved || activePointers.size !== 1) {
+        state.stackHold = null;
+      } else {
+        const elapsed = now - state.stackHold.startTime;
+        const RING_DELAY = 100;
+        const HOLD_TOTAL = 340;
+        if (elapsed >= HOLD_TOTAL) {
+          state.stackHold.triggered = true;
+          state.stackHold.progress = 1;
+          triggerHaptic(14);
+          paperAudio.snapTick();
+          if (smartCornerPending) {
+            smartCornerPending.forceAllLayers = true;
+          } else if (state.dragFoldActive) {
+            state.dragScopeMode = 'all';
+            state.dragAutoFlap = false;
+            state.dragLayerToggle = false;
+            state.dragIsUnfold = false;
+            state.dragUnfoldArc = null;
+            updateFreeBanner();
+          }
+          showToast(t('toastLongClickAllLayers'), 2200);
+        } else if (elapsed > RING_DELAY) {
+          state.stackHold.progress = (elapsed - RING_DELAY) / (HOLD_TOTAL - RING_DELAY);
+        }
       }
     }
 

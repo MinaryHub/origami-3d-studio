@@ -2594,11 +2594,12 @@ function drawFreeStudioOverlay(ctx, width, height, cam, overlay, isDark, layerTh
     if (!unfoldHold || !unfoldHold.pointer || !(unfoldHold.progress > 0.01)) return;
     const ptr = unfoldHold.pointer;
     const prog = Math.max(0, Math.min(1, unfoldHold.progress));
+    const ringColor = unfoldHold.color || unfoldAccent;
     const rad = 23;
     ctx.save();
     ctx.beginPath();
     ctx.arc(ptr.x, ptr.y, rad, 0, Math.PI * 2);
-    ctx.fillStyle = 'rgba(13, 148, 136, 0.12)';
+    ctx.fillStyle = unfoldHold.fillColor || 'rgba(13, 148, 136, 0.12)';
     ctx.fill();
     ctx.lineWidth = 3.8;
     ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
@@ -2608,7 +2609,7 @@ function drawFreeStudioOverlay(ctx, width, height, cam, overlay, isDark, layerTh
     ctx.arc(ptr.x, ptr.y, rad, -Math.PI * 0.5, -Math.PI * 0.5 + Math.PI * 2 * prog);
     ctx.lineWidth = 3.8;
     ctx.lineCap = 'round';
-    ctx.strokeStyle = unfoldAccent;
+    ctx.strokeStyle = ringColor;
     ctx.stroke();
 
     const lbl = unfoldHold.label || unfoldGhostLabel || 'Unfold';
@@ -2617,7 +2618,7 @@ function drawFreeStudioOverlay(ctx, width, height, cam, overlay, isDark, layerTh
     const bw = tw + 18, bh = 23;
     const bx = Math.min(width - bw - 8, Math.max(8, ptr.x - bw * 0.5));
     const by = Math.max(10, ptr.y - rad - 30);
-    ctx.fillStyle = 'rgba(13, 148, 136, 0.94)';
+    ctx.fillStyle = ringColor;
     roundRect(ctx, bx, by, bw, bh, 11.5);
     ctx.fill();
     ctx.lineWidth = 1.5;

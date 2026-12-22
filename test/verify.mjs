@@ -2254,5 +2254,33 @@ console.log('\n=== 30. Real Paper Physics Engine (Phase 1 + Phase 2 XPBD, v2.7.0
   console.log('  [OK] Real Paper Physics Engine (Phase 1 + Phase 2 XPBD) verified');
 }
 
+console.log('\n=== 31. Stacked Drag Scope: Single-Sheet vs Whole-Stack Unfold Hints (v2.8.0) ===');
+{
+  const tlStacked = compilePlanarTimeline({ width: 2, height: 2 }, [
+    { type: 'valley', p1: [-1, 0], p2: [1, 0], side: 1, angleDeg: 180 },
+    { type: 'valley', p1: [0, -1], p2: [0, 1], side: 1, angleDeg: 180 },
+  ]);
+  const hints = tlStacked.unfoldHints || [];
+  assert(hints.length >= 1, '31: stacked fold emits unfoldHints');
+  // Also test a multi-sub-flap fold (mirrorFold / multiFold) emitting BOTH single-flap and whole-stack hints!
+  const tlMirror = compilePlanarTimeline({ width: 2, height: 2 }, [
+    {
+      type: 'multiFold',
+      folds: [
+        { p1: [0.2, -1], p2: [1, -0.2], side: -1, foldType: 'valley', angleDeg: 180 },
+        { p1: [-0.2, -1], p2: [-1, -0.2], side: 1, foldType: 'valley', angleDeg: 180 },
+      ],
+    },
+  ]);
+  const mHints = tlMirror.unfoldHints || [];
+  const wHints = tlMirror.wholeUnfoldHints || [];
+  const singleHints = mHints.filter(h => Number.isInteger(h.subFoldIdx));
+  assert(singleHints.length === 2, `31: mirror multiFold exposes 2 single-flap unfoldHints (got ${singleHints.length})`);
+  assert(wHints.length >= 1 && wHints[0].isWholeStack === true, `31: mirror multiFold exposes wholeUnfoldHints for long-click drag (got ${wHints.length})`);
+  const wEnd = wHints[0].evaluateUnfold(1.0, { progress: 1, bend: false });
+  assert(wEnd.faces.every(f => Math.abs(f.pts[0].z || 0) < 1e-4), '31: whole-stack unfold hint cleanly opens all flaps flat');
+  console.log('  [OK] Single-sheet vs whole-stack unfold hints verified');
+}
+
 console.log(`\nSUMMARY: ${passed} passed, ${failed} failed`);
 if (failed > 0) process.exit(1);

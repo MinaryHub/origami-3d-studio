@@ -4621,6 +4621,7 @@ export function compilePlanarTimeline(initialConfig, steps) {
     : null;
 
   const unfoldHints = [];
+  const wholeUnfoldHints = [];
   for (let k = activeFoldStack.length - 1; k >= 0; k--) {
     const entry = activeFoldStack[k];
     const isTop = k === activeFoldStack.length - 1;
@@ -4631,9 +4632,14 @@ export function compilePlanarTimeline(initialConfig, steps) {
           unfoldHints.push(computeUnfoldHint(cur, entry, sf.subFoldIdx, isTop));
         }
       }
+      if (isTop || canUnfoldEntryAlone(cur, activeFoldStack, k)) {
+        wholeUnfoldHints.push({ ...computeUnfoldHint(cur, entry, null, isTop), isWholeStack: true });
+      }
     } else if (isTop || canUnfoldEntryAlone(cur, activeFoldStack, k)) {
       const subIdx = remSubs.length === 1 ? remSubs[0].subFoldIdx : null;
-      unfoldHints.push(computeUnfoldHint(cur, entry, subIdx, isTop));
+      const hint = computeUnfoldHint(cur, entry, subIdx, isTop);
+      unfoldHints.push(hint);
+      if (subIdx === null) wholeUnfoldHints.push({ ...hint, isWholeStack: true });
     }
   }
 
@@ -4655,6 +4661,7 @@ export function compilePlanarTimeline(initialConfig, steps) {
     activeFolds,
     topUnfoldHint,
     unfoldHints,
+    wholeUnfoldHints,
     evaluate(stepIdx, t, opts) {
       if (compiledSteps.length === 0) {
         return { faces: initState.faces, creases: initState.creases, cuts: [], guides: [] };
