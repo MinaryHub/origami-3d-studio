@@ -7,6 +7,7 @@ import {
   v3, add, sub, scale, dot, cross, norm, dist, polyNormal, polyCentroid,
   buildCamera, worldToCamera, projectPoint,
 } from './math3d.js';
+import { getPaperMaterial } from './paperPhysics.js';
 
 export function hexToRgb(hex) {
   const clean = (hex || '#cf4436').replace('#', '');
@@ -496,7 +497,7 @@ function buildStudioLights(cam) {
   };
 }
 
-function shadePaperColor(baseRgb, normal, viewDir, layer, isBack, isDark, lights = null, matte = false) {
+function shadePaperColor(baseRgb, normal, viewDir, layer, isBack, isDark, lights = null, matte = false, specularBoost = 0) {
   // Orient normal toward viewer for lighting computation
   const n = dot(normal, viewDir) >= 0 ? normal : scale(normal, -1);
 
@@ -508,9 +509,12 @@ function shadePaperColor(baseRgb, normal, viewDir, layer, isBack, isDark, lights
   const nDotFill = Math.max(0, dot(n, fillLight));
   const nDotRim = Math.max(0, dot(n, rimLight));
 
-  // Soft Blinn-Phong satin paper highlight (disabled for matte edges/spines/caps)
+  // Soft Blinn-Phong satin paper highlight (disabled for matte edges/spines/caps; boosted for foil)
   const halfVec = norm(add(keyLight, viewDir));
-  const spec = matte ? 0 : Math.pow(Math.max(0, dot(n, halfVec)), 22) * (isBack ? 0.08 : 0.14);
+  const specBase = isBack ? 0.08 : 0.14;
+  const specStrength = Math.max(0, specBase + (specularBoost || 0));
+  const specPow = specularBoost > 0.1 ? 30 : 22;
+  const spec = matte ? 0 : Math.pow(Math.max(0, dot(n, halfVec)), specPow) * specStrength;
 
   // Hemisphere ambient + directional diffuse
   const hemi = 0.5 + 0.5 * n.y;
@@ -642,8 +646,9 @@ export function isOnCutUV(u1, u2, cuts) {
  * Compute adaptive physical layer spacing so even heavily stacked folds stay
  * realistically paper-thin without drifting apart into floating slices.
  */
-export function computeLayerThick(faces) {
-  if (!faces || faces.length <= 1) return 0.0014;
+export function computeLayerThick(faces, thicknessMul = 1.0) {
+  const mul = Number.isFinite(thicknessMul) && thicknessMul > 0 ? thicknessMul : 1.0;
+  if (!faces || faces.length <= 1) return 0.0014 * mul;
   let minL = Infinity, maxL = -Infinity;
   for (let i = 0; i < faces.length; i++) {
     const l = faces[i].layer || 0;
@@ -651,8 +656,10 @@ export function computeLayerThick(faces) {
     if (l > maxL) maxL = l;
   }
   const span = Math.max(1, maxL - minL);
-  const totalThick = Math.min(0.036, 0.0024 * Math.pow(span, 0.76));
-  return Math.max(0.0011, Math.min(0.0026, totalThick / span));
+  const totalThick = Math.min(0.048, 0.0024 * Math.pow(span, 0.76) * mul);
+  const minT = Math.min(0.0011, 0.0011 * mul);
+  const maxT = Math.max(0.0026, 0.0026 * mul);
+  return Math.max(Math.max(0.0009, minT), Math.min(Math.min(0.0036, maxT), totalThick / span));
 }
 
 /**
@@ -1020,6 +1027,7 @@ export function renderOrigami3D(ctx, width, height, frameData, options = {}) {
     frontColor = '#cf4436',
     backColor = '#f7f1e3',
     paperPattern: paperPatternId = 'washi',
+    paperMaterial: paperMaterialId = 'origami',
     isDark = false,
     showGuides = true,
     showWireframe = false,
@@ -1040,6 +1048,7 @@ export function renderOrigami3D(ctx, width, height, frameData, options = {}) {
     kawasakiData = null,
   } = options;
 
+  const activeMaterial = getPaperMaterial(paperMaterialId);
   const cam = buildCamera(camera.yaw, camera.pitch, camera.distance, camera.target || v3(0, 0, 0));
 
   // 1. Studio radial backdrop (or transparent clear for PNG snapshot exports)
@@ -1119,7 +1128,7 @@ export function renderOrigami3D(ctx, width, height, frameData, options = {}) {
 
   // 3. Transform & shade all paper faces
   const renderItems = [];
-  const layerThick = computeLayerThick(faces);
+  const layerThick = computeLayerThick(faces, activeMaterial.thicknessMul);
   let minFaceLayer = Infinity, maxFaceLayer = -Infinity;
   for (let i = 0; i < faces.length; i++) {
     const fl = faces[i].layer || 0;
@@ -1182,7 +1191,9 @@ export function renderOrigami3D(ctx, width, height, frameData, options = {}) {
       layerKey,
       !showFrontColor,
       isDark,
-      studioLights
+      studioLights,
+      false,
+      activeMaterial.specularBoost
     );
 
     let wzMin = Infinity, wzMax = -Infinity;

@@ -13,6 +13,7 @@ import { GifEncoder, createGifWorker } from './gifEncoder.js';
 import { analyzeCreasePatternKawasaki, hitTestCrease2D, parseFoldFileText } from './origamiAnalysis.js';
 import { UI_STRINGS, getInitialLang, saveLang, localizeModel } from './i18n.js';
 import { createPaperAudio } from './paperAudio.js';
+import { getPaperMaterial, createSpringState, stepDampedSpring, computeSpringbackDeg } from './paperPhysics.js';
 import {
   saveDraftToStorage, loadDraftFromStorage, clearDraftFromStorage,
   loadGalleryWorks, saveWorkToGallery, deleteWorkFromGallery,
@@ -41,6 +42,9 @@ export function initOrigamiStudio() {
     frontColor: PAPER_PRESETS[0].front,
     backColor: PAPER_PRESETS[0].back,
     paperPattern: 'washi', // 'washi' | 'asanoha' | 'dots' | 'stripes' | 'grid' | 'gradient'
+    paperMaterial: 'origami', // 'origami' | 'washi' | 'cardstock' | 'foil'
+    paperPhysics: true,
+    unpressedSpringback: null,
     showGuides: true,
     showWireframe: false,
     showXRay: false,
@@ -904,6 +908,49 @@ export function initOrigamiStudio() {
     }
   }
 
+  function getPhysicsEvalOpts(extra = {}) {
+    return state.paperPhysics
+      ? { physics: true, materialId: state.paperMaterial, ...extra }
+      : extra;
+  }
+
+  function syncPressCreaseButton() {
+    const btn = $('btn-press-crease');
+    if (!btn) return;
+    const show = Boolean(
+      state.mode === 'free'
+      && state.paperPhysics
+      && state.unpressedSpringback
+      && !state.playing
+      && !state.dragFoldActive
+    );
+    btn.style.display = show ? '' : 'none';
+  }
+
+  function clearUnpressedSpringback() {
+    state.unpressedSpringback = null;
+    syncPressCreaseButton();
+  }
+
+  function pressUnpressedCrease() {
+    const sp = state.unpressedSpringback;
+    if (!sp) return;
+    state.unpressedSpringback = null;
+    syncPressCreaseButton();
+    paperAudio.crease(1.0);
+    triggerHaptic([8, 24, 14]);
+    startSettle({
+      compiled: sp.compiled,
+      from: sp.spring ? sp.spring.x : sp.targetP,
+      to: 1,
+      kind: 'press',
+      dur: 0.16,
+      onDone: () => {
+        showToast(t('pressCreaseToast'), 1800);
+      },
+    });
+  }
+
   function evaluateAtPos(pos) {
     const model = getActiveModel();
     const total = model.steps.length;
@@ -920,7 +967,7 @@ export function initOrigamiStudio() {
     }
     const frame = typeof model.evaluate === 'function'
       ? model.evaluate(stepIdx, t)
-      : state.compiledPlanar.evaluate(stepIdx, t);
+      : state.compiledPlanar.evaluate(stepIdx, t, getPhysicsEvalOpts());
     return { ...frame, stepIdx, t };
   }
 
@@ -1257,6 +1304,7 @@ export function initOrigamiStudio() {
   // ---- Free Fold Actions ----
   function addFreeStep(step, startOffsetT = 0, alreadyFolded = false, keepRedo = false) {
     dismissCoachMark();
+    clearUnpressedSpringback();
     state.freeResetBackup = null;
     if (!alreadyFolded) finishSettleNow();
     const prevRedo = state.freeRedo;
@@ -1275,7 +1323,8 @@ export function initOrigamiStudio() {
         notTriangle: 'toastNotTriangle',
         notSquare: 'toastBlockedNotSquare',
         alreadyFolded: 'toastBlockedAlreadyFolded',
-        needsMulti: 'toastBlockedNeedsMulti',
+        needsMulti: step.type === 'physicsDeform' ? 'toastNeedsMultiForPull' : 'toastBlockedNeedsMulti',
+        needsCreases: 'toastNeedsCreases',
         cross: 'toastBlockedCross',
       };
       const toastKey = toastMap[lastCompiled.blocked] || 'toastBlockedCollide';
@@ -1294,8 +1343,28 @@ export function initOrigamiStudio() {
     state.playing = !alreadyFolded;
     state.stepHoldTimer = 0;
     state.loopHoldTimer = 0;
+    // Trigger realistic elastic springback on freshly completed 180° fold
+    const isFold180 = (step.type === 'valley' || step.type === 'mountain')
+      && !step.isPrecrease
+      && Math.abs(step.angleDeg ?? 180) >= 165;
+    if (alreadyFolded && state.paperPhysics && isFold180 && lastCompiled) {
+      const stackDepth = Math.max(1, Math.min(8, state.compiledPlanar?.finalState?.faces?.length || 1));
+      const sbDeg = computeSpringbackDeg(state.paperMaterial, stackDepth, Math.abs(step.angleDeg ?? 180));
+      if (sbDeg > 1.0) {
+        const targetP = Math.max(0.82, 1 - sbDeg / 180);
+        state.unpressedSpringback = {
+          stepIdx: state.freeSteps.length - 1,
+          angleDeg: Math.abs(step.angleDeg ?? 180),
+          stackDepth,
+          spring: createSpringState(1.0, 0),
+          targetP,
+          compiled: lastCompiled,
+        };
+      }
+    }
     saveFreeDraft();
     syncUI();
+    syncPressCreaseButton();
     return true;
   }
 
@@ -1512,6 +1581,7 @@ export function initOrigamiStudio() {
         frontColor: state.frontColor,
         backColor: state.backColor,
         paperPattern: state.paperPattern,
+      paperMaterial: state.paperMaterial,
         customFrontTexUrl: state.customFrontTexUrl,
         customBackTexUrl: state.customBackTexUrl,
         activeWorkId: state.activeWorkId,
@@ -1571,6 +1641,7 @@ export function initOrigamiStudio() {
         frontColor: state.frontColor,
         backColor: state.backColor,
         paperPattern: state.paperPattern,
+      paperMaterial: state.paperMaterial,
         customFrontTexUrl: state.customFrontTexUrl,
         customBackTexUrl: state.customBackTexUrl,
         activeWorkId: state.activeWorkId,
@@ -1601,6 +1672,7 @@ export function initOrigamiStudio() {
       frontColor: state.frontColor,
       backColor: state.backColor,
       paperPattern: state.paperPattern,
+      paperMaterial: state.paperMaterial,
       customFrontTexUrl: state.customFrontTexUrl,
       customBackTexUrl: state.customBackTexUrl,
       activeWorkId: state.activeWorkId,
@@ -1935,6 +2007,22 @@ export function initOrigamiStudio() {
         type: 'shape3d', mode: 'inflate',
         label: '3D Inflate', labelEn: '3D Inflate', labelKo: '입체 부풀리기',
         techniqueEn: '3D Inflate', techniqueKo: '입체 부풀리기',
+      });
+      return;
+    }
+    if (macroId === 'physicsPull') {
+      addFreeStep({
+        type: 'physicsDeform', mode: 'pullApart',
+        label: 'Pull & Shape', labelEn: 'Pull & Shape', labelKo: '물리 당겨 펼치기',
+        techniqueEn: 'XPBD Pull', techniqueKo: '물리 당겨 펼치기',
+      });
+      return;
+    }
+    if (macroId === 'foldAllCreases') {
+      addFreeStep({
+        type: 'physicsDeform', mode: 'foldAll',
+        label: 'Fold All Creases', labelEn: 'Fold All Creases', labelKo: '전개도 동시 접기',
+        techniqueEn: 'XPBD Fold-All', techniqueKo: '전개도 동시 접기',
       });
       return;
     }
@@ -2956,7 +3044,13 @@ export function initOrigamiStudio() {
 
   function startSettle(spec) {
     finishSettleNow();
-    state.settle = { ...spec, elapsed: 0, p: spec.from, pressed: false };
+    state.settle = {
+      ...spec,
+      elapsed: 0,
+      p: spec.from,
+      spring: createSpringState(spec.from, spec.v0 || 0),
+      pressed: false,
+    };
   }
 
   function finishSettleNow() {
@@ -2986,14 +3080,25 @@ export function initOrigamiStudio() {
       updateDirectDragFold(lastDragSx, lastDragSy, lastDragW, lastDragH);
       if (tau >= 1) finishSettleNow();
     } else if (kind === 'press') {
-      // Gravity-like drop that accelerates into the table, then the crease is pressed
-      const tau = Math.min(1, st.elapsed / st.dur);
-      st.p = from + (1 - from) * (0.3 * tau + 0.7 * tau * tau);
-      if (tau >= 1) {
-        st.p = 1;
-        if (!st.pressed) { st.pressed = true; if (st.onPress) st.onPress(); }
-        state.settle = null;
-        if (st.onDone) st.onDone();
+      if (state.paperPhysics) {
+        st.spring = stepDampedSpring(st.spring, 1, dt, state.paperMaterial, { omegaMul: 1.25 });
+        st.p = Math.max(0, Math.min(1.04, st.spring.x));
+        if (st.spring.settled || st.elapsed > 0.9) {
+          st.p = 1;
+          if (!st.pressed) { st.pressed = true; if (st.onPress) st.onPress(); }
+          state.settle = null;
+          if (st.onDone) st.onDone();
+        }
+      } else {
+        // Gravity-like drop that accelerates into the table, then the crease is pressed
+        const tau = Math.min(1, st.elapsed / st.dur);
+        st.p = from + (1 - from) * (0.3 * tau + 0.7 * tau * tau);
+        if (tau >= 1) {
+          st.p = 1;
+          if (!st.pressed) { st.pressed = true; if (st.onPress) st.onPress(); }
+          state.settle = null;
+          if (st.onDone) st.onDone();
+        }
       }
     } else if (kind === 'precrease') {
       // Press flat, hold a beat, then let the sheet spring back open with a crease
@@ -3005,7 +3110,15 @@ export function initOrigamiStudio() {
       } else {
         if (!st.pressed) { st.pressed = true; if (st.onPress) st.onPress(); }
         if (e < d1 + hold) st.p = 1;
-        else {
+        else if (state.paperPhysics) {
+          st.spring = stepDampedSpring(st.spring, 0, dt, state.paperMaterial, { omegaMul: 1.1 });
+          st.p = Math.max(0, Math.min(1, st.spring.x));
+          if (st.spring.settled || e > d1 + hold + 1.1) {
+            st.p = 0;
+            state.settle = null;
+            if (st.onDone) st.onDone();
+          }
+        } else {
           const tau = Math.min(1, (e - d1 - hold) / d2);
           st.p = 1 - (1 - Math.pow(1 - tau, 3));
           if (tau >= 1) {
@@ -3016,14 +3129,31 @@ export function initOrigamiStudio() {
         }
       }
     } else {
-      // 'spring' toward st.to with a soft ease-out (paper relaxing back)
-      const tau = Math.max(0, Math.min(1, (st.elapsed - (st.delay || 0)) / st.dur));
-      const eased = 1 - Math.pow(1 - tau, 3);
-      st.p = from + (st.to - from) * eased;
-      if (tau >= 1) {
-        st.p = st.to;
-        state.settle = null;
-        if (st.onDone) st.onDone();
+      // 'spring' toward st.to using damped second-order spring when paperPhysics is enabled
+      if (st.elapsed < (st.delay || 0)) {
+        st.p = from;
+        return;
+      }
+      if (state.paperPhysics) {
+        const mat = getPaperMaterial(state.paperMaterial);
+        st.spring = stepDampedSpring(st.spring, st.to, dt, state.paperMaterial, {
+          omegaMul: st.to > from ? mat.unfoldSnap : 1.0,
+        });
+        st.p = Math.max(0, Math.min(1, st.spring.x));
+        if (st.spring.settled || (st.elapsed - (st.delay || 0)) > 1.2) {
+          st.p = st.to;
+          state.settle = null;
+          if (st.onDone) st.onDone();
+        }
+      } else {
+        const tau = Math.max(0, Math.min(1, (st.elapsed - (st.delay || 0)) / st.dur));
+        const eased = 1 - Math.pow(1 - tau, 3);
+        st.p = from + (st.to - from) * eased;
+        if (tau >= 1) {
+          st.p = st.to;
+          state.settle = null;
+          if (st.onDone) st.onDone();
+        }
       }
     }
   }
@@ -5528,7 +5658,9 @@ export function initOrigamiStudio() {
         const presetKey = PAPER_SIZE_PRESETS[ps.presetId]?.nameKey;
         const patNames = UI_STRINGS[state.lang]?.paperPatterns || {};
         const patSuffix = state.paperPattern !== 'washi' ? ` · ${patNames[state.paperPattern] || state.paperPattern}` : '';
-        $('paper-summary').textContent = `${presetKey ? t(presetKey) : t('psCustom')} · ${formatRatioLabel(ps)}${patSuffix}`;
+        const matKeyMap = { origami: 'matOrigami', washi: 'matWashi', cardstock: 'matCardstock', foil: 'matFoil' };
+        const matSuffix = state.paperMaterial !== 'origami' ? ` · ${t(matKeyMap[state.paperMaterial] || 'matOrigami')}` : '';
+        $('paper-summary').textContent = `${presetKey ? t(presetKey) : t('psCustom')} · ${formatRatioLabel(ps)}${patSuffix}${matSuffix}`;
       }
       document.querySelectorAll('[data-interact]').forEach(b => {
         if (b.classList.contains('interact-btn') && b.dataset.interact === 'smart') {
@@ -5544,6 +5676,10 @@ export function initOrigamiStudio() {
       document.querySelectorAll('[data-pattern]').forEach(b => {
         b.classList.toggle('active', b.dataset.pattern === state.paperPattern);
       });
+      document.querySelectorAll('[data-material]').forEach(b => {
+        b.classList.toggle('active', b.dataset.material === state.paperMaterial);
+      });
+      syncPressCreaseButton();
       if ($('paper-ratio-badge')) {
         $('paper-ratio-badge').textContent = formatRatioLabel(state.freePaper);
       }
@@ -5608,11 +5744,13 @@ export function initOrigamiStudio() {
     // If user is actively Drag-to-Folding, Hold-and-Slide Angle Scrubbing, or Unfolding, render the LIVE 3D mesh directly!
     let frame;
     if (state.settle && state.settle.compiled) {
-      frame = state.settle.compiled.evaluate(0, { progress: state.settle.p });
+      frame = state.settle.compiled.evaluate(0, getPhysicsEvalOpts({ progress: state.settle.p }));
     } else if (state.angleScrubActive && state.angleScrubCompiled) {
-      frame = state.angleScrubCompiled.evaluate(0, { progress: state.angleScrubDeg / 180 });
+      frame = state.angleScrubCompiled.evaluate(0, getPhysicsEvalOpts({ progress: state.angleScrubDeg / 180 }));
     } else if (state.dragFoldActive && state.dragLiveCompiled && !state.dragCancelZone) {
-      frame = state.dragLiveCompiled.evaluate(0, { progress: state.dragProgress });
+      frame = state.dragLiveCompiled.evaluate(0, getPhysicsEvalOpts({ progress: state.dragProgress, isUnfolding: !!state.dragIsUnfold }));
+    } else if (state.mode === 'free' && state.paperPhysics && state.unpressedSpringback && !state.playing && state.playPos >= state.freeSteps.length - 0.01) {
+      frame = state.unpressedSpringback.compiled.evaluate(0, getPhysicsEvalOpts({ progress: state.unpressedSpringback.spring.x }));
     } else {
       frame = evaluateAtPos(state.playPos);
     }
@@ -5729,6 +5867,7 @@ export function initOrigamiStudio() {
       frontColor: state.frontColor,
       backColor: state.backColor,
       paperPattern: state.paperPattern,
+      paperMaterial: state.paperMaterial,
       customFrontTex: state.customFrontTexCanvas,
       customBackTex: state.customBackTexCanvas,
       isDark: state.isDark,
@@ -5978,6 +6117,7 @@ export function initOrigamiStudio() {
       frontColor: state.frontColor,
       backColor: state.backColor,
       paperPattern: state.paperPattern,
+      paperMaterial: state.paperMaterial,
       customFrontTex: state.customFrontTexCanvas,
       customBackTex: state.customBackTexCanvas,
       isDark: state.isDark,
@@ -5999,6 +6139,7 @@ export function initOrigamiStudio() {
       frontColor: state.frontColor,
       backColor: state.backColor,
       paperPattern: state.paperPattern,
+      paperMaterial: state.paperMaterial,
       customFrontTex: state.customFrontTexCanvas,
       customBackTex: state.customBackTexCanvas,
       paperAspect: getActivePaperAspect(),
@@ -6143,6 +6284,7 @@ export function initOrigamiStudio() {
         frontColor: state.frontColor,
         backColor: state.backColor,
         paperPattern: state.paperPattern,
+      paperMaterial: state.paperMaterial,
         customFrontTex: state.customFrontTexCanvas,
         customBackTex: state.customBackTexCanvas,
         isDark: state.isDark,
@@ -6166,6 +6308,7 @@ export function initOrigamiStudio() {
         frontColor: state.frontColor,
         backColor: state.backColor,
         paperPattern: state.paperPattern,
+      paperMaterial: state.paperMaterial,
         customFrontTexUrl: state.customFrontTexUrl,
         customBackTexUrl: state.customBackTexUrl,
         steps: state.freeSteps,
@@ -6183,6 +6326,7 @@ export function initOrigamiStudio() {
       frontColor: state.frontColor,
       backColor: state.backColor,
       paperPattern: state.paperPattern,
+      paperMaterial: state.paperMaterial,
       customFrontTexUrl: state.customFrontTexUrl,
       customBackTexUrl: state.customBackTexUrl,
       steps: isKinematic ? [] : (model.steps || []),
@@ -6371,6 +6515,7 @@ export function initOrigamiStudio() {
         frontColor: state.frontColor,
         backColor: state.backColor,
         paperPattern: state.paperPattern,
+      paperMaterial: state.paperMaterial,
         customFrontTex: state.customFrontTexCanvas,
         customBackTex: state.customBackTexCanvas,
         isDark: state.isDark,
@@ -6584,6 +6729,7 @@ export function initOrigamiStudio() {
         frontColor: state.frontColor,
         backColor: state.backColor,
         paperPattern: state.paperPattern,
+      paperMaterial: state.paperMaterial,
         customFrontTex: state.customFrontTexCanvas,
         customBackTex: state.customBackTexCanvas,
         isDark: state.isDark,
@@ -6725,6 +6871,18 @@ export function initOrigamiStudio() {
       if (state.soundOn) paperAudio.crease(0.6);
     });
   }
+  const PHYSICS_KEY = 'origami3d_physics_v1';
+  try { state.paperPhysics = localStorage.getItem(PHYSICS_KEY) !== 'off'; } catch { state.paperPhysics = true; }
+  if ($('toggle-physics')) {
+    $('toggle-physics').classList.toggle('active', state.paperPhysics);
+    $('toggle-physics').addEventListener('click', (e) => {
+      state.paperPhysics = !state.paperPhysics;
+      e.currentTarget.classList.toggle('active', state.paperPhysics);
+      try { localStorage.setItem(PHYSICS_KEY, state.paperPhysics ? 'on' : 'off'); } catch { /* storage blocked */ }
+      if (!state.paperPhysics) clearUnpressedSpringback();
+      syncUI();
+    });
+  }
 
   // Camera presets (always re-center & auto-frame the current paper!)
   function applyCameraPreset(yaw, pitch, fallbackDist, presetKey = '') {
@@ -6807,6 +6965,16 @@ export function initOrigamiStudio() {
       syncUI();
     });
   });
+  document.querySelectorAll('[data-material]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      state.paperMaterial = getPaperMaterial(btn.dataset.material).id;
+      saveFreeDraft();
+      syncUI();
+    });
+  });
+  if ($('btn-press-crease')) {
+    $('btn-press-crease').addEventListener('click', () => pressUnpressedCrease());
+  }
   if ($('btn-mirror-toggle')) $('btn-mirror-toggle').addEventListener('click', toggleMirrorFold);
   $('btn-unfold-last').addEventListener('click', unfoldLastFreeStep);
   $('btn-unfold-all').addEventListener('click', unfoldAllFreeSteps);
@@ -7025,6 +7193,7 @@ export function initOrigamiStudio() {
         frontColor: state.frontColor,
         backColor: state.backColor,
         paperPattern: state.paperPattern,
+      paperMaterial: state.paperMaterial,
         customFrontTex: state.customFrontTexCanvas,
         customBackTex: state.customBackTexCanvas,
         isDark: state.isDark,

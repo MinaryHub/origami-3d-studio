@@ -11,6 +11,7 @@ import { fileURLToPath } from 'url';
 const root = path.dirname(fileURLToPath(import.meta.url));
 const moduleOrder = [
   'src/math3d.js',
+  'src/paperPhysics.js',
   'src/gifEncoder.js',
   'src/planarEngine.js',
   'src/origamiAnalysis.js',

@@ -8,6 +8,10 @@ import { encodeWorkShareHash, decodeWorkShareHash, parseWorkJsonText } from '../
 import { buildCreasePatternSvg } from '../src/studioExporters.js';
 import { extractStepPracticeGuides, matchStrokeToPracticeGuides } from '../src/practiceMode.js';
 import { PAPER_PATTERNS, computeLayerThick, renderOrigami3D } from '../src/renderer3d.js';
+import {
+  PAPER_MATERIALS, getPaperMaterial, createSpringState, stepDampedSpring,
+  computeSpringbackDeg, applyCreaseMemoryRelief, OrigamiXPBDSolver, solveInextensibleDeform,
+} from '../src/paperPhysics.js';
 
 let passed = 0;
 let failed = 0;
@@ -1971,6 +1975,253 @@ console.log('\n=== 29. Paper Boat & Paper Crane Complete Free-Fold Techniques (v
   assert(wingFaces.every(f => polyNormal(f.pts).y > 0.05), '29f: spread crane wing tops face upward (colored exterior)');
 
   console.log('  [OK] Paper Boat & Paper Crane complete Free-Fold techniques verified');
+}
+
+console.log('\n=== 30. Real Paper Physics Engine (Phase 1 + Phase 2 XPBD, v2.7.0) ===');
+{
+  const makeRecCtx = () => {
+    const drawn = [];
+    let curPath = [];
+    const noop = () => {};
+    const grad = { addColorStop: noop };
+    const api = {
+      beginPath: () => { curPath = []; },
+      moveTo: (x, y) => { curPath = [{ x, y }]; },
+      lineTo: (x, y) => { curPath.push({ x, y }); },
+      closePath: noop,
+      fill: () => { if (curPath.length >= 3) drawn.push(curPath.slice()); },
+      createLinearGradient: () => grad,
+      createRadialGradient: () => grad,
+      createPattern: () => null,
+      getTransform: () => ({ a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 }),
+      measureText: () => ({ width: 10 }),
+      getImageData: () => ({ data: new Uint8ClampedArray(4) }),
+      putImageData: noop,
+      canvas: { width: 800, height: 600 },
+    };
+    const ctx = new Proxy(api, { get: (t, p) => (p in t ? t[p] : noop), set: (t, p, v) => { t[p] = v; return true; } });
+    return { ctx, drawn };
+  };
+  const cent2 = (pts) => ({ x: pts.reduce((a, p) => a + p.x, 0) / pts.length, y: pts.reduce((a, p) => a + p.y, 0) / pts.length });
+  const overlap2 = (A, B) => {
+    const eps = 0.35;
+    for (const poly of [A, B]) {
+      for (let i = 0; i < poly.length; i++) {
+        const p1 = poly[i], p2 = poly[(i + 1) % poly.length];
+        const nx = -(p2.y - p1.y), ny = p2.x - p1.x;
+        const l = Math.hypot(nx, ny);
+        if (l < 1e-6) continue;
+        const ux = nx / l, uy = ny / l;
+        let minA = Infinity, maxA = -Infinity, minB = Infinity, maxB = -Infinity;
+        for (const q of A) { const d = q.x * ux + q.y * uy; if (d < minA) minA = d; if (d > maxA) maxA = d; }
+        for (const q of B) { const d = q.x * ux + q.y * uy; if (d < minB) minB = d; if (d > maxB) maxB = d; }
+        if (maxA <= minB + eps || maxB <= minA + eps) return false;
+      }
+    }
+    return true;
+  };
+  const checkPhysicsDepth = (label, frameData) => {
+    const W = 800, H = 600;
+    const faces = frameData.faces;
+    const layerThick = computeLayerThick(faces);
+    const yaws = [-1.5, -1.15, -1.0, -0.5, 0, 0.5, 1.0, 1.15, 1.5];
+    const pitches = [-0.8, -0.55, -0.4, 0, 0.4, 0.55, 0.8];
+    let inversions = 0;
+    let firstDetail = '';
+    for (const yaw of yaws) {
+      for (const pitch of pitches) {
+        const { ctx, drawn } = makeRecCtx();
+        renderOrigami3D(ctx, W, H, frameData, {
+          camera: { yaw, pitch, distance: 4.6, target: { x: 0, y: 0, z: 0 } },
+          showGuides: false, isDark: true, flapShadows: false, paperTexture: false,
+        });
+        const cam = buildCamera(yaw, pitch, 4.6, { x: 0, y: 0, z: 0 });
+        const expected = faces.map((f, idx) => {
+          const up = f.up || { x: 0, y: 0, z: 1 };
+          const off = (f.layer || 0) * layerThick;
+          const worldPts = f.pts.map(p => ({ x: p.x + up.x * off, y: p.y + up.y * off, z: (p.z || 0) + up.z * off }));
+          const wn = polyNormal(worldPts);
+          const camPts = worldPts.map(p => worldToCamera(p, cam));
+          const scrPts = camPts.map(p => projectPoint(p, W, H));
+          const cc = camPts.reduce((a, p) => ({ x: a.x + p.x / camPts.length, y: a.y + p.y / camPts.length, z: a.z + p.z / camPts.length }), { x: 0, y: 0, z: 0 });
+          let cn = polyNormal(camPts);
+          if (dot(cn, { x: -cc.x, y: -cc.y, z: -cc.z }) < 0) cn = { x: -cn.x, y: -cn.y, z: -cn.z };
+          const nCam = dot(wn, { x: cam.eye.x - worldPts[0].x, y: cam.eye.y - worldPts[0].y, z: cam.eye.z - worldPts[0].z }) >= 0 ? wn : { x: -wn.x, y: -wn.y, z: -wn.z };
+          return { idx, scrPts, cent: cent2(scrPts), cc, cn, layerKey: (f.layer || 0) * dot(up, nCam), drawOrder: -1 };
+        });
+        for (let d = 0; d < drawn.length; d++) {
+          const poly = drawn[d];
+          const pc = cent2(poly);
+          let bestIdx = -1, bestDist = 0.01;
+          for (let i = 0; i < expected.length; i++) {
+            const ex = expected[i];
+            if (ex.drawOrder !== -1 || ex.scrPts.length !== poly.length) continue;
+            const dc = Math.hypot(pc.x - ex.cent.x, pc.y - ex.cent.y);
+            if (dc < bestDist) { bestDist = dc; bestIdx = i; }
+          }
+          if (bestIdx !== -1) expected[bestIdx].drawOrder = d;
+        }
+        for (let a = 0; a < expected.length; a++) {
+          const A = expected[a];
+          if (A.drawOrder < 0) continue;
+          for (let b = 0; b < expected.length; b++) {
+            if (a === b) continue;
+            const B = expected[b];
+            if (B.drawOrder < 0 || A.drawOrder >= B.drawOrder) continue;
+            if (A.layerKey > B.layerKey + 0.08 && Math.abs(dot(A.cn, B.cn)) > 0.992) {
+              const pd = Math.abs(dot(sub(A.cc, B.cc), B.cn));
+              if (pd < 0.05 && overlap2(A.scrPts, B.scrPts)) {
+                inversions++;
+                if (!firstDetail) firstDetail = `yaw=${yaw} pitch=${pitch} f${A.idx} before f${B.idx}`;
+              }
+            }
+          }
+        }
+      }
+    }
+    assert(inversions === 0, `30: ${label} has 0 depth-sort inversions (got ${inversions}${firstDetail ? ': ' + firstDetail : ''})`);
+  };
+
+  // 30a. Material presets & physical ordering
+  for (const id of ['origami', 'washi', 'cardstock', 'foil']) {
+    assert(PAPER_MATERIALS[id] && getPaperMaterial(id).id === id, `30a: material preset ${id} exists`);
+  }
+  assert(PAPER_MATERIALS.cardstock.springbackDeg > PAPER_MATERIALS.origami.springbackDeg
+    && PAPER_MATERIALS.origami.springbackDeg > PAPER_MATERIALS.foil.springbackDeg,
+    '30a: springback ordering cardstock > origami > foil');
+  assert(PAPER_MATERIALS.foil.creaseMemoryDeg > PAPER_MATERIALS.washi.creaseMemoryDeg,
+    '30a: foil retains stronger crease memory than washi');
+  assert(PAPER_MATERIALS.cardstock.bendRadiusMul > PAPER_MATERIALS.foil.bendRadiusMul,
+    '30a: cardstock bends wider than foil');
+  assert(computeSpringbackDeg('cardstock', 4, 180) > computeSpringbackDeg('cardstock', 1, 180),
+    '30a: thicker stack increases elastic springback');
+  assert(computeSpringbackDeg('cardstock', 4, 90) === 0, '30a: partial 90deg fold has zero springback');
+
+  // 30b. Second-order damped spring dynamics
+  const peaks = {};
+  for (const id of ['origami', 'washi', 'cardstock', 'foil']) {
+    let sp = createSpringState(0, 0);
+    let maxV = 0, maxX = 0;
+    for (let i = 0; i < 90; i++) {
+      sp = stepDampedSpring(sp, 1.0, 1 / 60, id);
+      if (Math.abs(sp.v) > maxV) maxV = Math.abs(sp.v);
+      if (sp.x > maxX) maxX = sp.x;
+    }
+    assert(Math.abs(sp.x - 1.0) < 0.01, `30b: ${id} spring converges within 1.5s (x=${sp.x.toFixed(4)})`);
+    peaks[id] = { maxV, maxX };
+  }
+  assert(peaks.cardstock.maxV > peaks.washi.maxV && peaks.cardstock.maxX > peaks.washi.maxX,
+    '30b: cardstock spring is snappier with more overshoot than washi');
+
+  // 30c. Material- & stack-dependent asymmetric bending radius
+  const rLegacy = estimateBendRadius(0.5, Math.PI, 1.4, 1);
+  const rOrig1 = estimateBendRadius(0.5, Math.PI, 1.4, 1, { materialId: 'origami', stackDepth: 1 });
+  const rOrig4 = estimateBendRadius(0.5, Math.PI, 1.4, 1, { materialId: 'origami', stackDepth: 4 });
+  const rCard = estimateBendRadius(0.5, Math.PI, 1.4, 1, { materialId: 'cardstock', stackDepth: 1 });
+  const rFoil = estimateBendRadius(0.5, Math.PI, 1.4, 1, { materialId: 'foil', stackDepth: 1 });
+  const rFold25 = estimateBendRadius(0.25, Math.PI, 1.4, 1, { materialId: 'origami', stackDepth: 1, isUnfolding: false });
+  const rUnfold25 = estimateBendRadius(0.25, Math.PI, 1.4, 1, { materialId: 'origami', stackDepth: 1, isUnfolding: true });
+  assert(Math.abs(rLegacy - rOrig1) < 1e-6, '30c: origami 1-sheet bend matches legacy default');
+  assert(rOrig4 > rOrig1, '30c: thicker stack increases bend radius');
+  assert(rCard > rOrig1 && rOrig1 > rFoil, '30c: bend radius cardstock > origami > foil');
+  assert(Math.abs(rFold25 - rUnfold25) > 0.01, '30c: unfolding curve is asymmetric relative to folding');
+
+  // 30d. Watertight crease memory relief & 63-angle depth stability
+  const tlPreStar = compilePlanarTimeline({ width: 2, height: 2 }, [
+    { type: 'precrease', p1: [-1, 0], p2: [1, 0], side: 1, creaseType: 'valley' },
+    { type: 'precrease', p1: [0, -1], p2: [0, 1], side: 1, creaseType: 'mountain' },
+    { type: 'precrease', p1: [-1, -1], p2: [1, 1], side: 1, creaseType: 'valley' },
+    { type: 'precrease', p1: [-1, 1], p2: [1, -1], side: 1, creaseType: 'valley' },
+  ]);
+  const relieved = applyCreaseMemoryRelief(tlPreStar.finalState.faces, tlPreStar.finalState.creases, 'foil');
+  const relZs = relieved.flatMap(f => f.pts.map(p => p.z || 0));
+  assert(Math.max(...relZs) - Math.min(...relZs) > 0.004, `30d: crease memory relief creates measurable Z relief (span=${(Math.max(...relZs) - Math.min(...relZs)).toFixed(4)})`);
+  let maxSharedGap = 0;
+  for (let i = 0; i < relieved.length; i++) {
+    for (let j = i + 1; j < relieved.length; j++) {
+      for (let a = 0; a < relieved[i].uvs.length; a++) {
+        for (let b = 0; b < relieved[j].uvs.length; b++) {
+          if (Math.hypot(relieved[i].uvs[a].u - relieved[j].uvs[b].u, relieved[i].uvs[a].v - relieved[j].uvs[b].v) < 1e-4) {
+            maxSharedGap = Math.max(maxSharedGap, dist(relieved[i].pts[a], relieved[j].pts[b]));
+          }
+        }
+      }
+    }
+  }
+  assert(maxSharedGap < 1e-6, `30d: crease memory relief is watertight (maxSharedGap=${maxSharedGap})`);
+  checkPhysicsDepth('crease-memory-star', { faces: relieved, creases: tlPreStar.finalState.creases });
+
+  // 30e. Phase 2 XPBD solver — inflate, pullApart, foldAll
+  const maxRelEdgeErr = (faces, w = 2, h = 2) => {
+    let worst = 0;
+    for (const f of faces) {
+      for (let i = 0; i < f.pts.length; i++) {
+        const j = (i + 1) % f.pts.length;
+        const d3 = Math.hypot(f.pts[j].x - f.pts[i].x, f.pts[j].y - f.pts[i].y, (f.pts[j].z || 0) - (f.pts[i].z || 0));
+        const d2 = Math.hypot((f.uvs[j].u - f.uvs[i].u) * w, (f.uvs[j].v - f.uvs[i].v) * h);
+        if (d2 > 0.02) worst = Math.max(worst, Math.abs(d3 - d2) / d2);
+      }
+    }
+    return worst;
+  };
+  const allFinite = (faces) => faces.every(f => f.pts.every(p => Number.isFinite(p.x) && Number.isFinite(p.y) && Number.isFinite(p.z || 0)));
+
+  const tlBase = compilePlanarTimeline({ width: 2, height: 2 }, [
+    { type: 'valley', p1: [-1, 0], p2: [1, 0], side: 1, angleDeg: 180 },
+    { type: 'valley', p1: [0, -1], p2: [0, 1], side: 1, angleDeg: 180 },
+  ]);
+  const tlInflate = compilePlanarTimeline({ width: 2, height: 2 }, [
+    { type: 'valley', p1: [-1, 0], p2: [1, 0], side: 1, angleDeg: 180 },
+    { type: 'valley', p1: [0, -1], p2: [0, 1], side: 1, angleDeg: 180 },
+    { type: 'shape3d', mode: 'inflate' },
+  ]);
+  const infFaces = tlInflate.finalState.faces;
+  const infZs = infFaces.flatMap(f => f.pts.map(p => p.z || 0));
+  const infXs = infFaces.flatMap(f => f.pts.map(p => p.x));
+  const baseXs = tlBase.finalState.faces.flatMap(f => f.pts.map(p => p.x));
+  assert(allFinite(infFaces), '30e: XPBD inflate vertices are finite');
+  assert(Math.max(...infZs) - Math.min(...infZs) > 0.35, `30e: XPBD inflate expands in +-Z (zSpan=${(Math.max(...infZs) - Math.min(...infZs)).toFixed(3)})`);
+  assert((Math.max(...infXs) - Math.min(...infXs)) < (Math.max(...baseXs) - Math.min(...baseXs)) + 0.01,
+    '30e: XPBD inflate draws perimeter inward or preserves span under inextensibility');
+  const infErr = maxRelEdgeErr(infFaces);
+  assert(infErr < 0.08, `30e: XPBD inflate stays near-isometric (maxRelErr=${infErr.toFixed(4)})`);
+  checkPhysicsDepth('xpbd-inflate', tlInflate.finalState);
+
+  const tlFlatPull = compilePlanarTimeline({ width: 2, height: 2 }, [{ type: 'physicsDeform', mode: 'pullApart' }]);
+  assert(tlFlatPull.compiledSteps[0].blocked === 'needsMulti', '30e: pullApart blocks on single flat sheet');
+  const tlPull = compilePlanarTimeline({ width: 2, height: 2 }, [
+    { type: 'valley', p1: [-1, 0], p2: [1, 0], side: 1, angleDeg: 180 },
+    { type: 'valley', p1: [0, -1], p2: [0, 1], side: 1, angleDeg: 180 },
+    { type: 'physicsDeform', mode: 'pullApart' },
+  ]);
+  const pullFaces = tlPull.finalState.faces;
+  const pullZs = pullFaces.flatMap(f => f.pts.map(p => p.z || 0));
+  assert(allFinite(pullFaces), '30e: XPBD pullApart vertices are finite');
+  assert(Math.max(...pullZs) - Math.min(...pullZs) > 0.25, `30e: XPBD pullApart opens in 3D (zSpan=${(Math.max(...pullZs) - Math.min(...pullZs)).toFixed(3)})`);
+  const pullErr = maxRelEdgeErr(pullFaces);
+  assert(pullErr < 0.08, `30e: XPBD pullApart stays near-isometric (maxRelErr=${pullErr.toFixed(4)})`);
+  const pullMid = tlPull.evaluate(2, 0.5);
+  assert(allFinite(pullMid.faces) && pullMid.faces.length === pullFaces.length, '30e: XPBD pullApart keyframe blending preserves topology');
+  checkPhysicsDepth('xpbd-pullApart', tlPull.finalState);
+
+  const tlNoCrease = compilePlanarTimeline({ width: 2, height: 2 }, [{ type: 'physicsDeform', mode: 'foldAll' }]);
+  assert(tlNoCrease.compiledSteps[0].blocked === 'needsCreases', '30e: foldAll blocks when paper has no creases');
+  const tlFoldAll = compilePlanarTimeline({ width: 2, height: 2 }, [
+    { type: 'precrease', p1: [-1, 0], p2: [1, 0], side: 1, creaseType: 'valley' },
+    { type: 'precrease', p1: [0, -1], p2: [0, 1], side: 1, creaseType: 'valley' },
+    { type: 'precrease', p1: [-1, -1], p2: [1, 1], side: 1, creaseType: 'mountain' },
+    { type: 'precrease', p1: [-1, 1], p2: [1, -1], side: 1, creaseType: 'mountain' },
+    { type: 'physicsDeform', mode: 'foldAll' },
+  ]);
+  const faFaces = tlFoldAll.finalState.faces;
+  const faZs = faFaces.flatMap(f => f.pts.map(p => p.z || 0));
+  assert(allFinite(faFaces), '30e: XPBD foldAll vertices are finite');
+  assert(Math.max(...faZs) - Math.min(...faZs) > 0.20, `30e: XPBD foldAll collapses into 3D (zSpan=${(Math.max(...faZs) - Math.min(...faZs)).toFixed(3)})`);
+  const faErr = maxRelEdgeErr(faFaces);
+  assert(faErr < 0.08, `30e: XPBD foldAll stays near-isometric (maxRelErr=${faErr.toFixed(4)})`);
+  checkPhysicsDepth('xpbd-foldAll', tlFoldAll.finalState);
+
+  console.log('  [OK] Real Paper Physics Engine (Phase 1 + Phase 2 XPBD) verified');
 }
 
 console.log(`\nSUMMARY: ${passed} passed, ${failed} failed`);

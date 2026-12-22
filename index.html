@@ -72,6 +72,7 @@
             <button id="toggle-xray" class="menu-item" role="menuitemcheckbox" data-i18n-title="toggleXRayTitle" title="Translucent paper to inspect inner tucked layers"><span class="mi-check" aria-hidden="true"></span><span data-i18n="toggleXRay">X-Ray Layers</span></button>
             <button id="toggle-wire" class="menu-item" role="menuitemcheckbox" data-i18n-title="toggleWireTitle" title="Toggle wireframe"><span class="mi-check" aria-hidden="true"></span><span data-i18n="toggleWire">Wire</span></button>
             <button id="toggle-sound" class="menu-item active" role="menuitemcheckbox" data-i18n-title="toggleSoundTitle" title="Paper sound effects (rustle &amp; crease)"><span class="mi-check" aria-hidden="true"></span><span data-i18n="toggleSound">Sound</span></button>
+            <button id="toggle-physics" class="menu-item active" role="menuitemcheckbox" data-i18n-title="togglePhysicsTitle" title="Real paper physics (springback, stiffness, crease memory &amp; XPBD)"><span class="mi-check" aria-hidden="true"></span><span data-i18n="togglePhysics">Paper Physics</span></button>
             <button id="toggle-dark" class="menu-item" role="menuitemcheckbox" data-i18n-title="toggleDarkTitle" title="Switch light / dark studio theme"><span class="mi-check" aria-hidden="true"></span><span data-i18n="toggleDark">Dark Mode</span></button>
             <div class="menu-sep" role="separator"></div>
             <button id="btn-open-cp-modal" class="menu-item" role="menuitem" data-i18n-title="openCpModalTitle" title="View large 2D crease pattern &amp; export printable SVG"><span class="mi-ico" aria-hidden="true">⊞</span><span data-i18n="openCpModal">Zoom Crease 2D</span></button>
@@ -321,6 +322,8 @@
                 <button class="macro-btn" data-macro="pocketOpen" data-i18n="macroPocketOpen">Open Pocket</button>
                 <button class="macro-btn" data-macro="boatOpen" data-i18n="macroBoatOpen">Pull Boat Hull</button>
                 <button class="macro-btn" data-macro="inflate" data-i18n="macroInflate">3D Inflate</button>
+                <button class="macro-btn" data-macro="physicsPull" data-i18n="macroPhysicsPull">Pull &amp; Shape</button>
+                <button class="macro-btn" data-macro="foldAllCreases" data-i18n="macroFoldAllCreases">Fold All Creases</button>
                 <button class="macro-btn" data-macro="pleat" data-i18n="macroPleat">Pleat Fold</button>
                 <button class="macro-btn" data-macro="accordion" data-i18n="macroAccordion">Accordion ×2</button>
               </div>
@@ -378,6 +381,13 @@
                 <button class="pattern-btn" data-pattern="stripes">Stripes</button>
                 <button class="pattern-btn" data-pattern="grid">Grid</button>
                 <button class="pattern-btn" data-pattern="gradient">Ombré</button>
+              </div>
+              <div class="sub-label" data-i18n="secMaterial">Paper Material</div>
+              <div id="paper-material-grid" class="material-grid" role="group" aria-label="Paper Material">
+                <button class="material-btn active" data-material="origami" data-i18n="matOrigami">Origami</button>
+                <button class="material-btn" data-material="washi" data-i18n="matWashi">Washi</button>
+                <button class="material-btn" data-material="cardstock" data-i18n="matCardstock">Cardstock</button>
+                <button class="material-btn" data-material="foil" data-i18n="matFoil">Foil</button>
               </div>
               <div class="sub-label" data-i18n="secCustomTex">Photo Texture</div>
               <div class="custom-tex-row">
@@ -492,6 +502,10 @@
               <span class="q-lbl" id="qbtn-new-lbl" data-i18n="quickNew">New</span>
             </button>
           </div>
+          <button id="btn-press-crease" class="press-crease-pill" type="button" style="display:none;" data-i18n-title="pressCreaseTitle" title="Press the springback crease flat and sharp (Enter)">
+            <span aria-hidden="true">✦</span>
+            <span data-i18n="pressCreaseBtn">Press Crease</span>
+          </button>
 
           <!-- Subtle Status Toast -->
           <div id="studio-toast" class="studio-toast" role="status" aria-live="polite"></div>

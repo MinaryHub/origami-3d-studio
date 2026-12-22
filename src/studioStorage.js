@@ -44,6 +44,7 @@ export function saveDraftToStorage(payload) {
       frontColor: payload.frontColor,
       backColor: payload.backColor,
       paperPattern: payload.paperPattern || 'washi',
+      paperMaterial: sanitizeMaterial(payload.paperMaterial),
       mirror: !!payload.mirror,
       foldDir: payload.foldDir || 'valley',
     };
@@ -133,6 +134,11 @@ function sanitizePattern(pat) {
   return (typeof pat === 'string' && VALID_PATTERNS.has(pat)) ? pat : 'washi';
 }
 
+const VALID_MATERIALS = new Set(['origami', 'washi', 'cardstock', 'foil']);
+function sanitizeMaterial(mat) {
+  return (typeof mat === 'string' && VALID_MATERIALS.has(mat)) ? mat : 'origami';
+}
+
 export function saveWorkToGallery(work) {
   const list = loadGalleryWorks();
   const id = work.id || `w_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
@@ -147,6 +153,7 @@ export function saveWorkToGallery(work) {
     frontColor: work.frontColor || '#cf4436',
     backColor: work.backColor || '#f7f1e3',
     paperPattern: sanitizePattern(work.paperPattern),
+    paperMaterial: sanitizeMaterial(work.paperMaterial),
     thumb: work.thumb || '',
     updatedAt: Date.now(),
   };
@@ -196,6 +203,7 @@ export function buildPortableWorkPayload(work, options = {}) {
     frontColor: work.frontColor || '#cf4436',
     backColor: work.backColor || '#f7f1e3',
     paperPattern: sanitizePattern(work.paperPattern),
+    paperMaterial: sanitizeMaterial(work.paperMaterial),
     steps: sanitizeSteps(work.steps || []),
   };
   if (typeof work.libraryModelId === 'string' && work.libraryModelId) {
@@ -250,6 +258,7 @@ export function validateWorkPayload(data) {
     frontColor: typeof data.frontColor === 'string' && /^#[0-9a-fA-F]{3,8}$/.test(data.frontColor) ? data.frontColor : '#cf4436',
     backColor: typeof data.backColor === 'string' && /^#[0-9a-fA-F]{3,8}$/.test(data.backColor) ? data.backColor : '#f7f1e3',
     paperPattern: sanitizePattern(data.paperPattern),
+    paperMaterial: sanitizeMaterial(data.paperMaterial),
     steps: safeSteps,
   };
   const ft = sanitizeTexDataUrl(data.customFrontTexUrl);

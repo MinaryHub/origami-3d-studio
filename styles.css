@@ -2984,6 +2984,76 @@ details.panel-fold > summary .fold-summary { margin-left: 0; }
   color: #ffffff;
 }
 
+/* Paper Physics Material Grid */
+.material-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 5px;
+}
+
+.material-btn {
+  border: 1px solid var(--border, rgba(120, 100, 80, 0.20));
+  background: var(--card, #ffffff);
+  color: var(--foreground, #1f1b18);
+  border-radius: 7px;
+  padding: 6px 2px;
+  font-size: 10.5px;
+  font-weight: 650;
+  cursor: pointer;
+  transition: all 0.14s ease;
+  white-space: nowrap;
+}
+
+.material-btn:hover {
+  border-color: rgba(207, 68, 54, 0.45);
+}
+
+.material-btn.active {
+  background: #cf4436;
+  border-color: #cf4436;
+  color: #ffffff;
+}
+
+/* Press Crease (Springback) Floating Action Pill */
+.press-crease-pill {
+  position: absolute;
+  left: 50%;
+  bottom: 68px;
+  transform: translateX(-50%);
+  z-index: 18;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 14px;
+  border-radius: 999px;
+  border: 1px solid rgba(207, 68, 54, 0.35);
+  background: rgba(207, 68, 54, 0.94);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 700;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.22);
+  cursor: pointer;
+  backdrop-filter: blur(8px);
+  transition: transform 0.16s ease, background 0.16s ease, opacity 0.16s ease;
+}
+
+.press-crease-pill:hover {
+  background: #b8372a;
+  transform: translateX(-50%) translateY(-1px);
+}
+
+.press-crease-pill:active {
+  transform: translateX(-50%) scale(0.97);
+}
+
+@media (max-width: 760px) {
+  .press-crease-pill {
+    bottom: 84px;
+    padding: 6px 12px;
+    font-size: 11.5px;
+  }
+}
+
 /* Clickable 2D CP Zoom Affordance */
 #cp-canvas {
   cursor: zoom-in;

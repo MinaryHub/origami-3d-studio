@@ -9,6 +9,7 @@ import {
   rotateAroundAxis, splitPolygonByPlane, polyCentroid, polyNormal, polyArea3D,
   easeInOutCubic,
 } from './math3d.js';
+import { getPaperMaterial, applyCreaseMemoryRelief, solveInextensibleDeform } from './paperPhysics.js';
 
 // Each face may carry `up`: the unit direction in which higher layer indices stack for
 // that face. It is +z for paper lying in the table plane and is rotated together with
@@ -968,13 +969,20 @@ function bendFaceAroundHinge(face, frame, ang, r, segs, layer, up = null) {
  * Bend radius used for a flap at a given fold progress (exported so direct-drag
  * interaction can compensate for the bend and keep the grabbed corner under the finger).
  */
-export function estimateBendRadius(foldProgress, absTargetAng, maxS, paperHalf = 1) {
+export function estimateBendRadius(foldProgress, absTargetAng, maxS, paperHalf = 1, physicsOpts = null) {
   const p = Math.max(0, Math.min(1, foldProgress));
   const ang = absTargetAng * p;
   if (ang < 0.05 || p >= 0.998) return 0;
-  const r = paperHalf * BEND_RADIUS_FRAC * Math.sin(Math.PI * p);
-  // Keep the bent zone a modest fraction of the flap so small flaps stay believable
-  return Math.max(0, Math.min(r, (maxS * 0.42) / ang));
+  if (!physicsOpts) {
+    const r = paperHalf * BEND_RADIUS_FRAC * Math.sin(Math.PI * p);
+    // Keep the bent zone a modest fraction of the flap so small flaps stay believable
+    return Math.max(0, Math.min(r, (maxS * 0.42) / ang));
+  }
+  const mat = getPaperMaterial(physicsOpts.materialId);
+  const pCurve = physicsOpts.isUnfolding ? Math.pow(p, 0.72) : p;
+  const stackMul = 1 + 0.14 * Math.min(8, Math.max(0, (physicsOpts.stackDepth || 1) - 1));
+  const r = paperHalf * BEND_RADIUS_FRAC * mat.bendRadiusMul * stackMul * Math.sin(Math.PI * pCurve);
+  return Math.max(0, Math.min(r, (maxS * 0.46) / ang));
 }
 
 /**
@@ -993,14 +1001,17 @@ export function bendTipOffset(ang, r) {
  * Decide the bend radius / strip count for the current fold progress.
  * Returns null when the fold should be rendered rigidly (crisp crease).
  */
-function resolveBend(opts, foldProgress, absTargetAng, bendInfo, totalFaces, moveCount, paperHalf) {
+function resolveBend(opts, foldProgress, absTargetAng, bendInfo, totalFaces, moveCount, paperHalf, stackDepth = 1) {
   if (opts && opts.bend === false) return null;
   if (!bendInfo || bendInfo.maxS <= 1e-4 || moveCount === 0) return null;
   if (foldProgress <= 0.002 || foldProgress >= 0.998) return null;
   const ang = absTargetAng * foldProgress;
   if (ang < 0.05) return null;
   const amount = opts && Number.isFinite(opts.bendAmount) ? opts.bendAmount : 1;
-  const r = estimateBendRadius(foldProgress, absTargetAng, bendInfo.maxS, paperHalf) * amount;
+  const physicsOpts = opts && opts.physics
+    ? { materialId: opts.materialId || 'origami', stackDepth, isUnfolding: !!opts.isUnfolding }
+    : null;
+  const r = estimateBendRadius(foldProgress, absTargetAng, bendInfo.maxS, paperHalf, physicsOpts) * amount;
   if (r * ang < 0.006) return null;
   const budget = Math.floor((BEND_FACE_BUDGET - totalFaces) / Math.max(1, moveCount));
   const segs = Math.min(Math.max(2, Math.ceil(ang / (Math.PI / 11))), 9, budget);
@@ -3450,39 +3461,42 @@ function compilePlanarStepRaw(baseState, step) {
         return { faces: outFaces, creases: baseState.creases, guides };
       }
 
-      // Inextensible paper conservation: puffing out by zAmp in +-Z physically draws
-      // the perimeter inward along X/Y by sqrt(1 - (zAmp / span)^2) so paper stretches less
-      // and creates authentic tensioned 3D volume (just like pulling a crane's wings apart!).
-      const zAmp = d * 0.44 * e;
-      const inflateScale = Math.sqrt(Math.max(0.72, 1 - Math.pow(zAmp / Math.max(0.25, d * 1.08), 2)));
-
-      const outFaces = splitPieces.map(f => {
-        const sideZ = f.layer >= midL ? 1 : -1;
-        const isTiltedFlap = Math.abs((f.up && f.up.z) ?? 1) < 0.85;
-        const pts = f.pts.map((p, k) => {
-          const nx = (p.x - cx) / d;
-          const ny = (p.y - cy) / d;
-          const rNorm = Math.min(1, Math.hypot(nx, ny));
-          const dome = Math.cos(rNorm * Math.PI * 0.5);
-          const bx = mode === 'inflate'
-            ? cx + (p.x - cx) * inflateScale
-            : cx + (p.x - cx) * (1 + 0.18 * e);
-          const by = mode === 'inflate'
-            ? cy + (p.y - cy) * inflateScale - (isTiltedFlap ? 0.05 * d * e * rNorm * rNorm : 0)
-            : cy + (p.y - cy) * (1 - 0.10 * e);
-          const zPuff = onPinned(f.uvs[k]) ? 0 : sideZ * zAmp * (0.35 + 0.65 * dome);
-          return v3(bx, by, (p.z || 0) + zPuff);
+      // Phase 2 XPBD inextensible solver for inflate mode (keeps boatHull fallback untouched)
+      let outFaces;
+      if (mode === 'inflate') {
+        outFaces = solveInextensibleDeform(baseState.faces, baseState.creases, {
+          mode: 'inflate',
+          progress: e,
+          paperWidth: baseState.width,
+          paperHeight: baseState.height,
+          materialId: (opts && opts.materialId) || step.materialId || 'origami',
+          midLayer: midL,
         });
-        const fn = polyNormal(pts);
-        const up = dot(fn, Z_UP) >= 0 ? fn : scale(fn, -1);
-        return {
-          pts,
-          uvs: f.uvs,
-          layer: f.layer,
-          up: e > 0.02 ? up : f.up,
-          moving: true,
-        };
-      });
+      } else {
+        const zAmp = d * 0.44 * e;
+        outFaces = splitPieces.map(f => {
+          const sideZ = f.layer >= midL ? 1 : -1;
+          const pts = f.pts.map((p, k) => {
+            const nx = (p.x - cx) / d;
+            const ny = (p.y - cy) / d;
+            const rNorm = Math.min(1, Math.hypot(nx, ny));
+            const dome = Math.cos(rNorm * Math.PI * 0.5);
+            const bx = cx + (p.x - cx) * (1 + 0.18 * e);
+            const by = cy + (p.y - cy) * (1 - 0.10 * e);
+            const zPuff = onPinned(f.uvs[k]) ? 0 : sideZ * zAmp * (0.35 + 0.65 * dome);
+            return v3(bx, by, (p.z || 0) + zPuff);
+          });
+          const fn = polyNormal(pts);
+          const up = dot(fn, Z_UP) >= 0 ? fn : scale(fn, -1);
+          return {
+            pts,
+            uvs: f.uvs,
+            layer: f.layer,
+            up: e > 0.02 ? up : f.up,
+            moving: true,
+          };
+        });
+      }
       return { faces: outFaces, creases: baseState.creases, guides };
     };
 
@@ -3500,6 +3514,90 @@ function compilePlanarStepRaw(baseState, step) {
       rotationDeg: baseState.rotationDeg,
     };
     if (!isRealBoatDiamond) compactLayers(endState.faces);
+    return { evaluate, endState, physicsNote: '', blocked: '' };
+  }
+
+  // 4c. PHYSICS DEFORM (Phase 2 XPBD: 'pullApart' | 'foldAll')
+  if (type === 'physicsDeform') {
+    const mode = step.mode === 'foldAll' ? 'foldAll' : 'pullApart';
+    if (mode === 'pullApart' && baseState.faces.length < 2) {
+      return {
+        evaluate: () => ({ faces: baseState.faces, creases: baseState.creases, guides: [] }),
+        endState: baseState,
+        physicsNote: '',
+        blocked: 'needsMulti',
+      };
+    }
+    if (mode === 'foldAll' && (!baseState.creases || baseState.creases.length < 1)) {
+      return {
+        evaluate: () => ({ faces: baseState.faces, creases: baseState.creases, guides: [] }),
+        endState: baseState,
+        physicsNote: '',
+        blocked: 'needsCreases',
+      };
+    }
+
+    const baseCache = new Map();
+    const getSolved = (matId, eKey) => {
+      const key = `${matId}:${eKey}`;
+      if (baseCache.has(key)) return baseCache.get(key);
+      const solved = solveInextensibleDeform(baseState.faces, baseState.creases, {
+        mode,
+        progress: eKey,
+        paperWidth: baseState.width,
+        paperHeight: baseState.height,
+        materialId: matId,
+      });
+      baseCache.set(key, solved);
+      return solved;
+    };
+
+    const evaluate = (t, opts) => {
+      const e = progressOf(t, opts);
+      const matId = (opts && opts.materialId) || step.materialId || 'origami';
+      if (e <= 1e-4) {
+        return { faces: baseState.faces, creases: baseState.creases, guides: [] };
+      }
+      // Quantize intermediate XPBD keyframes (20 steps) & linearly blend for silky 60fps scrubbing
+      if (e >= 0.999) {
+        return { faces: getSolved(matId, 1), creases: baseState.creases, guides: [] };
+      }
+      const nSeg = 10;
+      const pos = e * nSeg;
+      const i0 = Math.floor(pos);
+      const i1 = Math.min(nSeg, i0 + 1);
+      const f = pos - i0;
+      const aFaces = i0 === 0 ? solveInextensibleDeform(baseState.faces, baseState.creases, { mode, progress: 0, preserveTopology: true, paperWidth: baseState.width, paperHeight: baseState.height, materialId: matId }) : getSolved(matId, i0 / nSeg);
+      const bFaces = getSolved(matId, i1 / nSeg);
+      const outFaces = bFaces.map((bf, idx) => {
+        const af = aFaces[idx];
+        if (!af || af.pts.length !== bf.pts.length) return bf;
+        const pts = bf.pts.map((bp, k) => v3(
+          af.pts[k].x + (bp.x - af.pts[k].x) * f,
+          af.pts[k].y + (bp.y - af.pts[k].y) * f,
+          (af.pts[k].z || 0) + ((bp.z || 0) - (af.pts[k].z || 0)) * f
+        ));
+        const fn = polyNormal(pts);
+        const up = dot(fn, bf.up || Z_UP) >= 0 ? fn : scale(fn, -1);
+        return { pts, uvs: bf.uvs, layer: bf.layer, up, moving: true };
+      });
+      return { faces: outFaces, creases: baseState.creases, guides: [] };
+    };
+
+    const endEval = evaluate(1.0, { progress: 1, bend: false });
+    const endState = {
+      faces: endEval.faces.map(f => ({
+        pts: f.pts.map(p => ({ x: p.x, y: p.y, z: p.z })),
+        uvs: f.uvs.map(u => ({ ...u })),
+        layer: f.layer,
+        up: f.up,
+      })),
+      creases: [...baseState.creases],
+      width: baseState.width,
+      height: baseState.height,
+      rotationDeg: baseState.rotationDeg,
+    };
+    compactLayers(endState.faces);
     return { evaluate, endState, physicsNote: '', blocked: '' };
   }
 
@@ -3608,7 +3706,9 @@ function compilePlanarStepRaw(baseState, step) {
 
     const isInwardSingle = (layerScope === 'top' && foldType === 'mountain')
       || (layerScope === 'bottom' && foldType === 'valley');
-    const bend = resolveBend(opts, foldProgress, absTargetAngle, bendPrep, stayFaces.length + moveFaces.length, moveFaces.length, paperHalf);
+    const stackDepth = Math.max(1, moveFaces.length);
+    const bend = resolveBend(opts, foldProgress, absTargetAngle, bendPrep, stayFaces.length + moveFaces.length, moveFaces.length, paperHalf, stackDepth);
+    const thicknessMul = (opts && opts.physics) ? getPaperMaterial(opts.materialId).thicknessMul : 1;
     for (let mi = 0; mi < moveFaces.length; mi++) {
       const f = moveFaces[mi];
       let layer = f.layer;
@@ -3637,7 +3737,7 @@ function compilePlanarStepRaw(baseState, step) {
       const innerRank = foldType === 'valley' ? Math.max(0, maxAll - f.layer) : Math.max(0, f.layer - minAll);
       let creepShift = rotCreep(f, hAxis, ang);
       if (restacked && innerRank > 0 && moveFaces.length >= 2) {
-        const pullMag = Math.min(0.012, innerRank * 0.0022);
+        const pullMag = Math.min(0.012, innerRank * 0.0022 * thicknessMul);
         creepShift = addCreep(creepShift, foldRadDir.x * pullMag, foldRadDir.y * pullMag, (foldRadDir.z || 0) * pullMag);
       }
       // Flaps pressed flat (180°) re-stack on top/bottom of the same stack, keeping its
@@ -3645,8 +3745,8 @@ function compilePlanarStepRaw(baseState, step) {
       const up = restacked ? upOf(f) : rotUp(f, hAxis, ang);
       const frame = bend ? bendPrep.frames[mi] : null;
       if (frame) {
-        const rLayered = bend.r + innerRank * 0.0045;
-        const r = Math.min(rLayered, (frame.maxS * 0.42) / Math.max(0.05, Math.abs(ang)));
+        const rLayered = bend.r + innerRank * 0.0045 * thicknessMul;
+        const r = Math.min(rLayered, (frame.maxS * (opts && opts.physics ? 0.46 : 0.42)) / Math.max(0.05, Math.abs(ang)));
         if (r * Math.abs(ang) >= 0.006) {
           const bentFaces = bendFaceAroundHinge(f, frame, ang, r, bend.segs, layer, up);
           for (const bf of bentFaces) {
@@ -4554,7 +4654,7 @@ export function compilePlanarTimeline(initialConfig, steps) {
     activeFolds,
     topUnfoldHint,
     unfoldHints,
-    evaluate(stepIdx, t) {
+    evaluate(stepIdx, t, opts) {
       if (compiledSteps.length === 0) {
         return { faces: initState.faces, creases: initState.creases, cuts: [], guides: [] };
       }
@@ -4562,9 +4662,12 @@ export function compilePlanarTimeline(initialConfig, steps) {
       const clampedT = Math.max(0, Math.min(1, t));
       if (clampedT >= 0.9999) {
         const end = compiledSteps[clampedIdx].endState;
-        return { faces: end.faces, creases: end.creases, cuts: end.cuts || [], guides: [] };
+        const outFaces = (opts && opts.physics && opts.creaseMemory !== false)
+          ? applyCreaseMemoryRelief(end.faces, end.creases, opts.materialId || 'origami')
+          : end.faces;
+        return { faces: outFaces, creases: end.creases, cuts: end.cuts || [], guides: [] };
       }
-      return compiledSteps[clampedIdx].evaluate(clampedT);
+      return compiledSteps[clampedIdx].evaluate(clampedT, opts);
     },
   };
 }
