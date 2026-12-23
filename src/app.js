@@ -29,6 +29,13 @@ import {
   extractStepPracticeGuides, matchStrokeToPracticeGuides,
   extractPracticeCornerHint, matchCornerDragToPracticeGuides,
 } from './practiceMode.js';
+import {
+  HAND_HOME_PITCH, findPaperEdgeGrab, restingEdgeGrab, collectFlatPaperLines, computeHandAlignTargets, materialPointAt,
+  materialUVOnFace, sampleMaterialPath, projectHandPath, closestOnHandPath, handPathSag, resolveHingeRelease,
+  snapStandingAngle, createCreaseRub, advanceCreaseRub, rubbedSpans, isRubMotion, resolveTurnRelease,
+  handAngleBetween, ridgeOnPaper, middleLineAlong, sampleHandFrames, trackSpotPath, pickCarryCorner,
+  outwardPath, carriedFraction, trackHandSwing,
+} from './handFold.js';
 
 export function initOrigamiStudio() {
   const initLang = getInitialLang();
@@ -81,7 +88,8 @@ export function initOrigamiStudio() {
     freeResetBackup: null, // enables 1-step Undo right after New Sheet or Fork!
     freeTool: 'valley', // 'valley' | 'mountain' | 'precrease' | 'pleat' | 'insideReverse' | 'outsideReverse' | 'sink' | 'rabbitEar' | 'squash' | 'petal' | 'tuck' | 'swivel'
     freeFoldDir: 'valley', // 'valley' (toward Front +Z) | 'mountain' (toward Back -Z)
-    freeInteractMode: 'smart', // 'smart' | 'line' | 'drag' | 'orbit' | 'cut'
+    freeInteractMode: 'hand', // 'hand' | 'smart' (draw line) | 'line' | 'drag' | 'orbit' | 'cut'
+    handFlapAction: 'swing', // pulling a folded flap: 'swing' it on its crease | 'crease' it anew
     freeAngle: 180,
     freeLayerScope: 'all', // 'all' | 'top' | 'bottom'
     freePleatOffset: 0.25,
@@ -96,6 +104,8 @@ export function initOrigamiStudio() {
       active: false,
       stepIdx: 0,
       animatingTo: null,
+      returning: false, // a half-finished pull falling back to the start of the step
+      pull: null, // { path, t, moved } while a hand carries the paper through the step
       guides: [],
       cornerHint: null,
       strokeStart: null,
@@ -172,6 +182,17 @@ export function initOrigamiStudio() {
     dragBlocked: '', // 'cross' | 'collide' when real paper could not make the dragged fold
     settle: null,
     creaseFlash: null,
+    // Fold-by-hand model (see handFold.js)
+    hoverEdge: null, // { a, b, pt, layer, inwardDir } paper edge a hand could pinch right here
+    dragByEdge: false, // the hand holds a straight edge, not a corner
+    dragAlignTargets: null, // landing spots that line paper edges / old creases up exactly
+    dragAlignLine: null, // the line the held edge is currently lined up with
+    dragGrabPairs: null, // unfold arcs through the exact spot the hand holds
+    dragHinge: null, // { path, compiled, maxDeg, startDeg, t } flap that can swing on its last crease
+    dragHingeActive: false,
+    dragHingeHeld: false,
+    dragTouch: false, // a real fingertip covers the paper: show the loupe
+    creaseRub: null, // fingertip currently running along a ridge
     // Scissors cut gesture
     cutActive: false,
     cutStart: null,
@@ -518,7 +539,7 @@ export function initOrigamiStudio() {
       rebuildCompiledTimeline();
       state.playPos = state.freeSteps.length;
       const bounds = getCurrentPaperBounds();
-      state.targetCamera = { yaw: 0.0, pitch: 0.14, distance: idealDistanceForRadius(bounds.radius), target: bounds.center };
+      state.targetCamera = { ...getFreeHomeView(), distance: idealDistanceForRadius(bounds.radius), target: bounds.center };
       renderPaperSwatches();
       saveFreeDraft();
       syncUI();
@@ -541,11 +562,37 @@ export function initOrigamiStudio() {
   function isSmartMode() {
     return state.freeInteractMode === 'smart';
   }
+  function isHandMode() {
+    return state.freeInteractMode === 'hand';
+  }
+  /** Folds a bare hand can do without a drawn line first. */
+  function isHandTool(tool) {
+    return tool === 'valley' || tool === 'mountain' || tool === 'precrease';
+  }
   function isLineCapableMode() {
     return state.freeInteractMode === 'smart' || state.freeInteractMode === 'line';
   }
   function isDragCapableMode() {
-    return state.freeInteractMode === 'smart' || state.freeInteractMode === 'drag';
+    return state.freeInteractMode === 'smart' || state.freeInteractMode === 'drag' || state.freeInteractMode === 'hand';
+  }
+
+  /** Resting view of the free-fold sheet: on the desk for hands, facing the camera for drawing. */
+  function getFreeHomeView() {
+    return { yaw: 0, pitch: isHandMode() ? HAND_HOME_PITCH : 0.14 };
+  }
+
+  function setInteractMode(mode) {
+    const wasHand = isHandMode();
+    state.freeInteractMode = mode;
+    // Techniques that need a drawn crease line cannot stay armed in bare hands
+    if (isHandMode() && !isHandTool(state.freeTool)) state.freeTool = state.freeFoldDir;
+    clearInteractiveDraft();
+    // Sit down at / get up from the desk, unless the user picked another viewpoint
+    if (state.mode === 'free' && wasHand !== isHandMode() && state.activeCamPreset === 'front') {
+      const home = getFreeHomeView();
+      state.targetCamera = { ...home, distance: state.camera.distance, target: getCurrentPaperBounds().center };
+    }
+    syncUI();
   }
 
   function preserveDrawnLineOrClear() {
@@ -581,6 +628,7 @@ export function initOrigamiStudio() {
     } else if (tool !== 'precrease' && tool !== 'pleat' && $('fold-3d-skills')) {
       $('fold-3d-skills').open = true;
     }
+    if (state.mode === 'free' && isHandMode() && !isHandTool(tool)) setInteractMode('smart');
     preserveDrawnLineOrClear();
     saveFreeDraft();
     syncUI();
@@ -991,7 +1039,7 @@ export function initOrigamiStudio() {
         const segs = [];
         for (const g of endFrame.guides) {
           if (!g?.p1 || !g?.p2) continue;
-          const cl = clipCreaseToPaper(g, endFrame.faces) || g;
+          const cl = ridgeOnPaper(g, endFrame.faces) || clipCreaseToPaper(g, endFrame.faces) || g;
           segs.push({ p1: cl.p1, p2: cl.p2 });
         }
         if (segs.length > 0) {
@@ -1059,6 +1107,11 @@ export function initOrigamiStudio() {
 
   function idealDistanceForRadius(radius) {
     const factor = isMobileViewport() ? 3.08 : 3.16;
+    if (state.mode === 'free' && isHandMode()) {
+      // On the desk the model looks smaller as it is folded, like a real one; the eye leans in only partly
+      const sheet = Math.hypot(state.freePaper?.width || 2, state.freePaper?.height || 2) * 0.5;
+      radius = sheet * Math.pow(Math.max(0.05, radius / sheet), 0.72);
+    }
     return Math.max(1.25, Math.min(6.4, radius * factor));
   }
 
@@ -1077,7 +1130,34 @@ export function initOrigamiStudio() {
     const model = getActiveModel();
     state.practice.guides = extractStepPracticeGuides(model, state.practice.stepIdx, state.compiledPlanar);
     const startFrame = evaluateAtPos(state.practice.stepIdx);
-    state.practice.cornerHint = extractPracticeCornerHint(startFrame, state.practice.guides);
+    const hint = extractPracticeCornerHint(startFrame, state.practice.guides);
+    // Point at paper that really gets carried in this step, and show the way it really goes
+    const frames = getPracticeFrames();
+    const carry = pickCarryCorner(frames, hint?.fromPt, (f, faceIdx, i) => practiceSpotPath(frames, f, faceIdx, f.pts[i], f.uvs?.[i]));
+    state.practice.cornerHint = carry
+      ? {
+          fromPt: carry.p,
+          toPt: carry.path.samples[carry.path.samples.length - 1].p,
+          path: carry.path.samples.map(q => q.p),
+        }
+      : hint;
+  }
+
+  /** The sheet at evenly spaced moments of the current practice step (kept until the step changes). */
+  let practiceFrames = { key: '', frames: null };
+  function getPracticeFrames() {
+    const idx = state.practice.stepIdx;
+    const key = `${state.selectedId}:${idx}:${state.paperPhysics ? state.paperMaterial : ''}`;
+    if (practiceFrames.key !== key) {
+      practiceFrames = { key, frames: sampleHandFrames((k) => evaluateAtPos(idx + k * 0.999).faces) };
+    }
+    return practiceFrames.frames;
+  }
+
+  /** Where one spot of the sheet goes during the step: by sheet position when known, else by its face. */
+  function practiceSpotPath(frames, face, faceIdx, p, uv) {
+    if (typeof getActiveModel().evaluate === 'function') return trackSpotPath(frames, faceIdx, p);
+    return uv ? sampleMaterialPath((k) => frames[Math.round(k * (frames.length - 1))], uv, frames.length - 1) : null;
   }
 
   function startPracticeMode() {
@@ -1089,6 +1169,8 @@ export function initOrigamiStudio() {
     state.practice.active = true;
     state.practice.stepIdx = 0;
     state.practice.animatingTo = null;
+    state.practice.returning = false;
+    state.practice.pull = null;
     state.practice.strokeStart = null;
     state.practice.strokeEnd = null;
     state.practice.matchedFlashUntil = 0;
@@ -1101,6 +1183,8 @@ export function initOrigamiStudio() {
     if (!state.practice.active) return;
     state.practice.active = false;
     state.practice.animatingTo = null;
+    state.practice.returning = false;
+    state.practice.pull = null;
     state.practice.guides = [];
     state.practice.cornerHint = null;
     state.practice.strokeStart = null;
@@ -1113,6 +1197,7 @@ export function initOrigamiStudio() {
     const total = getActiveModel().steps.length;
     const targetPos = Math.min(total, state.practice.stepIdx + 1);
     state.practice.animatingTo = targetPos;
+    state.practice.returning = false;
     state.practice.strokeStart = null;
     state.practice.strokeEnd = null;
     state.practice.matchedFlashUntil = performance.now() + 420;
@@ -1146,6 +1231,8 @@ export function initOrigamiStudio() {
     if (state.mode !== 'library' || !state.practice.active) return;
     const total = getActiveModel().steps.length;
     state.practice.animatingTo = null;
+    state.practice.returning = false;
+    state.practice.pull = null;
     state.practice.strokeStart = null;
     state.practice.strokeEnd = null;
     if (state.playPos >= total - 0.001) {
@@ -1203,8 +1290,7 @@ export function initOrigamiStudio() {
       }
       const bounds = getCurrentPaperBounds();
       state.targetCamera = {
-        yaw: 0.0,
-        pitch: 0.14,
+        ...getFreeHomeView(),
         distance: idealDistanceForRadius(bounds.radius),
         target: bounds.center,
       };
@@ -1267,9 +1353,9 @@ export function initOrigamiStudio() {
     state.playing = false;
     state.playPos = state.freeSteps.length;
     const bounds = getCurrentPaperBounds();
+    state.activeCamPreset = isHandMode() ? 'front' : state.activeCamPreset;
     state.targetCamera = {
-      yaw: 0.12,
-      pitch: 0.18,
+      ...(isHandMode() ? getFreeHomeView() : { yaw: 0.12, pitch: 0.18 }),
       distance: idealDistanceForRadius(bounds.radius),
       target: bounds.center,
     };
@@ -1291,10 +1377,24 @@ export function initOrigamiStudio() {
   let pendingActionPill = null;
   let creaseRefoldPending = null;
   let creaseRubPending = null;
+  let handPending = null; // finger is down on an edge / ridge but has not committed to a motion yet
+  let handTurn = null; // the sheet is being turned in the hands
+  let deskBlend = 0; // 0..1 cross-fade between the open studio floor and the folding desk
 
   function clearInteractiveDraft() {
     clearAngleHoldTimer();
     smartCornerPending = null;
+    handPending = null;
+    handTurn = null;
+    state.hoverEdge = null;
+    state.dragByEdge = false;
+    state.dragAlignTargets = null;
+    state.dragAlignLine = null;
+    state.dragGrabPairs = null;
+    state.dragHinge = null;
+    state.dragHingeActive = false;
+    state.dragHingeHeld = false;
+    state.creaseRub = null;
     pendingActionPill = null;
     creaseRefoldPending = null;
     creaseRubPending = null;
@@ -1370,6 +1470,7 @@ export function initOrigamiStudio() {
       state.pickP2 ||
       state.pleatFirstLine ||
       state.lineDrawing ||
+      state.creaseRub ||
       state.angleScrubActive ||
       state.dragFoldActive ||
       state.pull3DActive ||
@@ -2495,7 +2596,9 @@ export function initOrigamiStudio() {
     const ang = Math.atan2(dir.y, dir.x) - state.dragRefAngle;
     const k = Math.round(ang / step);
     const err = Math.abs(ang - k * step);
-    const thr = state.dragAngleSnap ? ANGLE_SNAP_KEEP : ANGLE_SNAP_ENTER;
+    // An edge pulled roughly straight should fold straight; the hand is never that exact
+    const slack = state.dragByEdge && k % 4 === 0 ? 1.5 : 1;
+    const thr = (state.dragAngleSnap ? ANGLE_SNAP_KEEP : ANGLE_SNAP_ENTER) * slack;
     if (err > thr) return null;
     const a = state.dragRefAngle + k * step;
     const kind = (((k % 2) + 2) % 2) === 1 ? 45 : 90;
@@ -2714,10 +2817,283 @@ export function initOrigamiStudio() {
     return ((state.freePaper?.rotationDeg || 0) * Math.PI) / 180;
   }
 
+  // ---------------------------------------------------------------------------
+  // Fold by hand: pinch any edge or corner, line edges up, swing flaps on their crease
+  // ---------------------------------------------------------------------------
+
+  /** Shorter on-screen side of the model, so grab zones shrink with small models. */
+  function getPaperScreenSpan() {
+    let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+    for (const it of lastCam?.paperItems || []) {
+      if (it.minX < x0) x0 = it.minX;
+      if (it.maxX > x1) x1 = it.maxX;
+      if (it.minY < y0) y0 = it.minY;
+      if (it.maxY > y1) y1 = it.maxY;
+    }
+    return x1 > x0 ? Math.max(40, Math.min(x1 - x0, y1 - y0)) : 400;
+  }
+
+  /** What would a pinch at this screen point pick up? Corner first, then the nearest edge. */
+  function findHandGrab(sx, sy, w, h) {
+    if (!lastCam || !state.compiledPlanar) return null;
+    const mob = isMobileViewport();
+    const span = getPaperScreenSpan();
+    const faces = state.compiledPlanar.finalState.faces;
+    const viewSign = isViewingBackSide() ? -1 : 1;
+    const corner = findNearestSnap(sx, sy, w, h, Math.min(mob ? 36 : 26, span * 0.2), null, false, true);
+    if (corner && corner.kind === 'vertex') {
+      const info = analyzeGrabPoint(faces, corner, viewSign).filter(l => l.present);
+      if (info.length && info.some(l => l.corner)) {
+        const under = pickFrontMostFaceAt(sx, sy);
+        const touches = (f) => f?.pts?.some(p => Math.hypot(p.x - corner.x, p.y - corner.y, (p.z || 0) - (corner.z || 0)) < 0.01);
+        const frontLayer = viewSign > 0 ? corner.maxLayer : corner.minLayer;
+        const face = touches(under)
+          ? under
+          : (faces.find(f => touches(f) && Math.abs((f.layer || 0) - frontLayer) < 0.01) || faces.find(touches) || null);
+        return { pt: v3(corner.x, corner.y, corner.z || 0), snap: corner, face, layer: face?.layer ?? 0 };
+      }
+    }
+    const items = lastCam.paperItems;
+    let edge = findPaperEdgeGrab(items, sx, sy, Math.min(mob ? 28 : 18, span * 0.14), lastCam,
+      (px, py, layerKey) => isScreenPointOccluded(px, py, layerKey, items));
+    if (!edge) return null;
+    if (state.unpressedSpringback && !state.playing) {
+      const drawn = items.filter(it => it.origFace && !it.isSpine).map(it => it.origFace);
+      edge = restingEdgeGrab(edge, drawn, faces, viewSign);
+    }
+    // An old crease running into the edge is a natural place to pinch it
+    if (corner && corner.kind === 'vertex') {
+      const L = Math.hypot(edge.b.x - edge.a.x, edge.b.y - edge.a.y) || 1;
+      const off = Math.abs((corner.x - edge.a.x) * (edge.b.y - edge.a.y) - (corner.y - edge.a.y) * (edge.b.x - edge.a.x)) / L;
+      const near = Math.hypot(corner.x - edge.pt.x, corner.y - edge.pt.y);
+      if (off < 0.005 && near < Math.min(0.12, L * 0.2)) edge.pt = v3(corner.x, corner.y, corner.z || 0);
+    }
+    return { pt: edge.pt, snap: null, face: edge.face, layer: edge.layer, edge };
+  }
+
+  /** Hovered edge plus the direction its sheet lies in, so the lifted lip curls the right way. */
+  function describeHoverEdge({ edge, layer, ...grab }) {
+    const { a, b, pt, face } = edge.shown || { ...edge, pt: grab.pt, face: grab.face };
+    const L = Math.hypot(b.x - a.x, b.y - a.y, (b.z || 0) - (a.z || 0)) || 1;
+    const u = v3((b.x - a.x) / L, (b.y - a.y) / L, ((b.z || 0) - (a.z || 0)) / L);
+    const toFace = face ? sub(polyCentroid(face.pts), pt) : v3(0, 0, 0);
+    const k = dot(toFace, u);
+    const inwardDir = norm(v3(toFace.x - u.x * k, toFace.y - u.y * k, toFace.z - u.z * k));
+    return { a, b, pt, layer, inwardDir };
+  }
+
+  /** The last fold can swing freely on its crease, 0..180 deg, from exactly where it is held. */
+  function buildDragHinge(uv) {
+    const info = getLastEditableFoldStep();
+    const hint = state.compiledPlanar?.topUnfoldHint;
+    if (!uv || !info || !hint || hint.step !== info.step) return null;
+    if (info.step.type !== 'valley' && info.step.type !== 'mountain') return null;
+    const steps = state.compiledPlanar.compiledSteps;
+    let compiled = steps[info.index];
+    let maxDeg = info.deg;
+    if (maxDeg < 180) {
+      const base = info.index > 0 ? steps[info.index - 1].endState : state.compiledPlanar.initState;
+      const full = compilePlanarStep(base, { ...info.step, angleDeg: 180 });
+      if (!full.blocked) { compiled = full; maxDeg = 180; }
+    }
+    const path = sampleMaterialPath((k) => compiled.evaluate(0, { progress: k, bend: false }).faces, uv, 36);
+    if (!path || path.travel < 0.12) return null;
+    return { path, compiled, maxDeg, startDeg: info.deg, t0: info.deg / maxDeg, t: info.deg / maxDeg, moveAt: 0, holdX: 0, holdY: 0 };
+  }
+
+  /** Called right after a drag starts in hand mode: work out everything this grip can do. */
+  function armHandGrip(grab) {
+    const faces = state.compiledPlanar.finalState.faces;
+    state.dragByEdge = !grab.snap;
+    if (!grab.snap) {
+      state.dragPickedLayer = grab.layer;
+      state.dragRefAngle = Math.atan2(grab.edge.b.y - grab.edge.a.y, grab.edge.b.x - grab.edge.a.x);
+    }
+    const held = grab.edge
+      ? [{ a: grab.edge.a, b: grab.edge.b }]
+      : (grab.face?.pts || []).flatMap((p, i, pts) => {
+          const q = pts[(i + 1) % pts.length];
+          const at = (r) => Math.hypot(r.x - grab.pt.x, r.y - grab.pt.y) < 0.01;
+          return at(p) || at(q) ? [{ a: p, b: q }] : [];
+        });
+    const lines = collectFlatPaperLines(faces);
+    if (grab.edge && (state.freeMirror || !state.compiledPlanar.activeFoldCount)) {
+      const pb = computePaperBounds(faces);
+      lines.push(middleLineAlong(grab.edge, pb.center, pb.radius * 0.7));
+    }
+    state.dragAlignTargets = computeHandAlignTargets(grab.pt, held, lines);
+
+    if (!grab.face) return;
+    // Follow the sheet just inside the pinched spot, so it clearly belongs to the held flap
+    const c = polyCentroid(grab.face.pts);
+    const inner = v3(
+      grab.pt.x + (c.x - grab.pt.x) * 0.03,
+      grab.pt.y + (c.y - grab.pt.y) * 0.03,
+      (grab.pt.z || 0) + ((c.z || 0) - (grab.pt.z || 0)) * 0.03
+    );
+    const uv = materialUVOnFace(grab.face, inner);
+    if (!uv) return;
+    state.dragPickedFaceCentroid = { x: c.x, y: c.y };
+    state.dragPickedFaceUV = uv;
+    if (state.handFlapAction === 'crease') return;
+    state.dragHinge = isWholeStackGrip() ? null : buildDragHinge(uv);
+    state.dragGrabPairs = [];
+    for (const hint of state.compiledPlanar.unfoldHints || []) {
+      if ((state.dragHinge || isWholeStackGrip()) && hint.isTop) continue;
+      const at = (k) => materialPointAt(hint.evaluateUnfold(k, { progress: k, bend: false }).faces, uv, 1e-3);
+      if (!hint.movingUVs?.some(poly => materialPointAt([{ uvs: poly, pts: poly.map(q => v3(q.u, q.v, 0)) }], uv, 1e-6))) continue;
+      const folded = at(0), mid = at(0.5), unfolded = at(1);
+      if (!folded || !mid || !unfolded) continue;
+      if (Math.hypot(folded.x - unfolded.x, folded.y - unfolded.y, folded.z - unfolded.z) < 0.12) continue;
+      state.dragGrabPairs.push({ hint, pair: { folded, mid, unfolded } });
+    }
+  }
+
+  /** Holding first takes the whole stack: it is folded together, not peeled apart again. */
+  function isWholeStackGrip() {
+    return isHandMode() && state.dragScopeMode === 'all' && state.dragStackedCorner;
+  }
+
+  /** Swing the held flap along its real arc. Returns false when the hand is doing something else. */
+  function updateHingeSwing(sx, sy, w, h) {
+    const hg = state.dragHinge;
+    const scr = projectHandPath(hg.path, lastCam, w, h);
+    const sag = handPathSag(scr);
+    const reach = isMobileViewport() ? 34 : 26;
+    // Is the hand following the swing, or heading somewhere else?
+    const hit = trackHandSwing(scr, sx, sy, dragStartX, dragStartY, state.dragHingeActive ? hg.t : hg.t0, hg.t0, reach);
+    const off = hit.off;
+    const pulled = Math.hypot(sx - dragStartX, sy - dragStartY);
+    const ok = state.dragHingeActive
+      ? hit.distPx < reach * 2.1 + sag && (pulled < 24 || off < 80)
+      : hit.distPx < reach + sag && off < 42;
+    if (!ok) {
+      state.dragHingeActive = false;
+      state.dragHingeHeld = false;
+      return false;
+    }
+    const now = performance.now();
+    if (!state.dragHingeActive || Math.hypot(sx - hg.holdX, sy - hg.holdY) > 5) {
+      hg.holdX = sx; hg.holdY = sy; hg.moveAt = now;
+      state.dragHingeHeld = false;
+    }
+    state.dragHingeActive = true;
+    hg.t = hit.t;
+    showHingePose();
+    return true;
+  }
+
+  /** Push the current swing angle into the live-drag state the renderer reads. */
+  function showHingePose() {
+    const hg = state.dragHinge;
+    const deg = hg.t * hg.maxDeg;
+    const shown = state.dragHingeHeld ? snapStandingAngle(deg) : deg;
+    const atRest = deg <= 12 ? 'open' : deg >= 168 ? 'flat' : '';
+    if (atRest && state.lastSnapId !== `hinge-${atRest}`) {
+      state.lastSnapId = `hinge-${atRest}`;
+      if (Math.abs(deg - hg.startDeg) > 20) { triggerHaptic(8); paperAudio.snapTick(); }
+    } else if (!atRest) state.lastSnapId = '';
+    state.dragCancelZone = false;
+    state.dragIsUnfold = true;
+    state.dragAngleSnap = 0;
+    state.dragBlocked = '';
+    state.dragSnapped = !!atRest;
+    state.dragCrease = null;
+    state.dragMirrorCrease = null;
+    state.dragAlignLine = null;
+    state.dragLiveStep = null;
+    state.dragLiveCompiled = hg.compiled;
+    state.dragLiveKey = '';
+    state.dragProgress = Math.max(0, Math.min(1, shown / hg.maxDeg));
+    state.dragUnfoldGhost = hg.path.samples[0].p;
+    state.dragCurrent = hg.path.samples[Math.round(hg.t * (hg.path.samples.length - 1))].p;
+    state.dragSnapLabel = atRest === 'open'
+      ? t('unfoldSnapOrigin')
+      : state.dragHingeHeld ? t('handStandLabel', Math.round(shown)) : `${Math.round(shown)}°`;
+  }
+
+  /**
+   * Nearest landing spot that lines paper up exactly. Held by an edge, the paper may slide
+   * sideways under the finger, so only the distance to the target line really counts.
+   */
+  function findAlignTarget(sx, sy, w, h, radiusPx, angSnap) {
+    const S = state.dragStart;
+    const toScr = (p) => projectPoint(worldToCamera(p, lastCam), w, h);
+    let best = null;
+    for (const tg of state.dragAlignTargets || []) {
+      const q = toScr(v3(tg.x, tg.y, 0));
+      const a = toScr(tg.line.a), b = toScr(tg.line.b);
+      const L = Math.hypot(b.x - a.x, b.y - a.y) || 1;
+      const along = ((sx - q.x) * (b.x - a.x) + (sy - q.y) * (b.y - a.y)) / L;
+      const across = ((sx - q.x) * (b.y - a.y) - (sy - q.y) * (b.x - a.x)) / L;
+      const slack = state.dragByEdge && tg.kind !== 'scar' ? 0.3 : 1;
+      const d = Math.hypot(across, along * slack);
+      let limit = radiusPx;
+      if (angSnap) {
+        const f = creaseFromTip(S, v3(tg.x, tg.y, 0));
+        const sameDir = f && Math.abs(f.dir.x * angSnap.dir.x + f.dir.y * angSnap.dir.y) > 0.9997;
+        if (!sameDir) limit = radiusPx * 0.45;
+      }
+      if (d < limit && (!best || d < best.d)) best = { d, tg };
+    }
+    return best;
+  }
+
+  /** Screen-space ridges of the last fold that still spring open and can be rubbed flat. */
+  function getSpringyRidges(w, h) {
+    if (!state.unpressedSpringback || !state.paperPhysics || !lastCam) return [];
+    const segs = [];
+    try {
+      const fr = state.unpressedSpringback.compiled.evaluate(1, { progress: 1, bend: false });
+      for (const g of fr?.guides || []) {
+        if (!g?.p1 || !g?.p2) continue;
+        const cl = ridgeOnPaper(g, fr.faces);
+        if (!cl) continue;
+        const c1 = worldToCamera(cl.p1, lastCam), c2 = worldToCamera(cl.p2, lastCam);
+        if (c1.z <= 0.1 || c2.z <= 0.1) continue;
+        const s1 = projectPoint(c1, w, h), s2 = projectPoint(c2, w, h);
+        if (Math.hypot(s2.x - s1.x, s2.y - s1.y) >= 24) segs.push({ s1, s2, p1: cl.p1, p2: cl.p2 });
+      }
+    } catch { /* a ridge we cannot locate is simply not rubbable */ }
+    return segs;
+  }
+
+  function ridgesNear(segs, x, y, tol) {
+    return segs.filter(({ s1, s2 }) => {
+      const dx = s2.x - s1.x, dy = s2.y - s1.y;
+      const k = Math.max(0, Math.min(1, ((x - s1.x) * dx + (y - s1.y) * dy) / (dx * dx + dy * dy)));
+      return Math.hypot(x - (s1.x + dx * k), y - (s1.y + dy * k)) <= tol;
+    });
+  }
+
+  /** Fingertip sliding along the ridge: the paper goes flat exactly as far as it was rubbed. */
+  function rubCreaseTo(x, y) {
+    const rub = state.creaseRub;
+    const sp = state.unpressedSpringback;
+    if (!rub || !sp) return;
+    const before = rub.coverage;
+    const on = advanceCreaseRub(rub, x, y, isMobileViewport() ? 40 : 30);
+    rub.pointer = { x, y };
+    if (on && rub.coverage > before) {
+      sp.targetP = rub.restP + (1 - rub.restP) * Math.min(1, rub.coverage / 0.7);
+      paperAudio.rustle(0.55);
+      if (Math.floor(rub.coverage * 8) > Math.floor(before * 8)) triggerHaptic(5);
+    }
+    if (rub.coverage >= 0.7) {
+      state.creaseRub = null;
+      gestureMode = 'unfold-hold-done';
+      paperAudio.stopRustle();
+      canvas.style.cursor = '';
+      pressUnpressedCrease();
+    }
+  }
+
   function updateDirectDragFold(sx, sy, w, h) {
     if (!state.dragStart || !lastCam || !state.compiledPlanar) return;
     lastDragSx = sx; lastDragSy = sy; lastDragW = w; lastDragH = h;
     state.dragPointer = { x: sx, y: sy };
+    if (state.dragHinge && !state.dragAltFree && updateHingeSwing(sx, sy, w, h)) return;
+    state.dragAlignLine = null;
     const S = state.dragStart;
     const snapRadius = isMobileViewport() ? 36 : 26;
     const ground = screenToPlane(sx, sy, w, h, lastCam, v3(0, 0, 0), v3(0, 0, 1));
@@ -2734,7 +3110,10 @@ export function initOrigamiStudio() {
       : singleHintList;
     const lowering = state.settle && state.settle.kind === 'lower';
     let bestUnfold = null;
-    if (hintList.length > 0 && !state.dragAltFree && !lowering) {
+    const arcSag = (arc) => handPathSag([arc.pair.folded, arc.pair.mid, arc.pair.unfolded]
+      .map(p => projectPoint(worldToCamera(p, lastCam), w, h)));
+    const mayUnfold = !(isHandMode() && state.handFlapAction === 'crease');
+    if (hintList.length > 0 && !state.dragAltFree && !lowering && mayUnfold) {
       const dragDx = rawPt.x - S.x;
       const dragDy = rawPt.y - S.y;
       const dragLen = Math.hypot(dragDx, dragDy);
@@ -2754,7 +3133,7 @@ export function initOrigamiStudio() {
 
       if (state.dragIsUnfold && state.dragUnfoldArc && state.dragUnfoldArc.hint) {
         const hit = closestOnUnfoldArc(state.dragUnfoldArc, sx, sy, w, h);
-        if (hit.distPx < keepPx) {
+        if (hit.distPx < keepPx + arcSag(state.dragUnfoldArc)) {
           bestUnfold = { hint: state.dragUnfoldArc.hint, pair: state.dragUnfoldArc.pair, arc: state.dragUnfoldArc, hit };
         }
       }
@@ -2762,9 +3141,10 @@ export function initOrigamiStudio() {
       if (!bestUnfold) {
         let bestScore = Infinity;
         for (const hnt of hintList) {
-          if (!hnt || !hnt.pairs) continue;
+          if (!hnt || !hnt.pairs || ((state.dragHinge || isWholeStackGrip()) && hnt.isTop)) continue;
+          const heldPairs = (state.dragGrabPairs || []).filter(g => g.hint === hnt).map(g => g.pair);
           const uvMatch = !!(uvPt && hnt.movingUVs && hnt.movingUVs.some(poly => ptInUV(uvPt, poly)));
-          for (const pair of hnt.pairs) {
+          for (const pair of [...heldPairs, ...hnt.pairs]) {
             const dFold = Math.hypot(pair.folded.x - S.x, pair.folded.y - S.y);
             if (dFold >= 0.36) continue;
             if (dragLen > 0.04) {
@@ -2776,7 +3156,7 @@ export function initOrigamiStudio() {
               const arc = buildUnfoldArc(pair);
               if (!arc) continue;
               const hit = closestOnUnfoldArc(arc, sx, sy, w, h);
-              if (hit.distPx >= enterPx) continue;
+              if (hit.distPx >= enterPx + arcSag({ pair })) continue;
               const isSingleHint = Number.isInteger(hnt.subFoldIdx);
               const isWholeHint = !!hnt.isWholeStack || !isSingleHint;
               const scopeBias = state.dragScopeMode === 'all'
@@ -2811,8 +3191,8 @@ export function initOrigamiStudio() {
     if (bestUnfold && bestUnfold.arc && bestUnfold.hit) {
       const { hint, pair: unfoldPair, arc, hit } = bestUnfold;
       state.dragUnfoldArc = arc;
-      const enterPx = isMobileViewport() ? 34 : 26;
-      const keepPx = enterPx * 2.1;
+      const enterPx = (isMobileViewport() ? 34 : 26) + arcSag(arc);
+      const keepPx = enterPx + (isMobileViewport() ? 37 : 29);
       const keep = state.dragIsUnfold ? hit.distPx < keepPx : hit.distPx < enterPx;
       const progressU = 1 - hit.phi / arc.total;
       if (keep && (state.dragIsUnfold || progressU > 0.04 || !dragMoved)) {
@@ -2883,14 +3263,19 @@ export function initOrigamiStudio() {
     const hgt = liftSign * Math.min(hMax, state.dragLift * groundDist);
     const fingerPt = screenToPlane(sx, sy, w, h, lastCam, v3(0, 0, hgt), v3(0, 0, 1)) || v3(rawPt.x, rawPt.y, hgt);
     const freeP = v3(fingerPt.x, fingerPt.y, hgt);
-    const freeCrease = state.dragAltFree ? null : creaseFromTip(S, freeP);
+    // Seen from the desk, lifted paper drifts away from the spot under the finger. By hand the
+    // crease follows that spot, so the line shown while folding is the line you get on release.
+    const groundCrease = isHandMode() && groundDist >= minDrag ? creaseFromTip(S, rawPt) : null;
+    const freeCrease = state.dragAltFree ? null : (groundCrease || creaseFromTip(S, freeP));
     const angSnap = freeCrease && groundDist >= minDrag ? snapCreaseDirection(freeCrease.dir) : null;
 
     // Point-snap candidates vs angle snap. Folded models are dense with midpoints,
     // intersections and quarter points, so a nearby point must not steal an intended
     // 45° fold: while the hand aims at a snapped angle, only points that KEEP that
     // angle win, unless the finger sits practically on top of a point.
-    const candidates = state.dragAltFree ? [] : findSnapCandidates(sx, sy, w, h, snapRadius, S, true);
+    // A corner lands on points; a held edge lands on lines (its grip point is arbitrary).
+    const candidates = state.dragAltFree || state.dragByEdge ? [] : findSnapCandidates(sx, sy, w, h, snapRadius, S, true);
+    const align = state.dragAltFree ? null : findAlignTarget(sx, sy, w, h, snapRadius, angSnap);
     let snapTarget = null;
     let snapAngleKind = 0;
     if (candidates.length) {
@@ -2914,8 +3299,15 @@ export function initOrigamiStudio() {
         snapAngleKind = creaseAngleKind(creaseFromTip(S, v3(snapTarget.x, snapTarget.y, 0)));
       }
     }
+    if (align && (!snapTarget || align.d + 3 < (candidates.find(c => c.sp === snapTarget)?.score ?? Infinity))) {
+      snapTarget = { kind: { scar: 'alignScar', center: 'center' }[align.tg.kind] || 'alignEdge', x: align.tg.x, y: align.tg.y };
+      snapAngleKind = creaseAngleKind(creaseFromTip(S, v3(snapTarget.x, snapTarget.y, 0)));
+      state.dragAlignLine = align.tg.line;
+    }
 
     const snapKeyMap = {
+      alignEdge: 'snapAlignEdge',
+      alignScar: 'snapAlignScar',
       vertex: 'snapVertex',
       center: 'snapCenter',
       midpoint: 'snapMid',
@@ -2973,7 +3365,7 @@ export function initOrigamiStudio() {
       // Angle snap (45° corner folds, plus edge-aligned 0°/90°) locks the crease direction
       // and keeps the corner as close to the finger as that direction allows, by projecting
       // the fingertip onto the plane the corner sweeps through (perpendicular to the crease).
-      const lockDir = angSnap ? angSnap.dir : null;
+      const lockDir = angSnap ? angSnap.dir : groundCrease ? groundCrease.dir : null;
       newAngleKind = angSnap ? angSnap.kind : 0;
       const lockToDir = (X) => {
         if (!lockDir) return X;
@@ -3011,7 +3403,7 @@ export function initOrigamiStudio() {
       paperAudio.snapTick();
     }
     state.dragAngleSnap = newAngleKind;
-    if (newAngleKind) labelKeys.push(newAngleKind === 45 ? 'snapAngle45' : 'snapAngle90');
+    if (newAngleKind && !state.dragAlignLine) labelKeys.push(newAngleKind === 45 ? 'snapAngle45' : 'snapAngle90');
     state.dragSnapLabel = labelKeys.map(k => t(k)).join(' · ');
     if (!fold) return;
 
@@ -3123,6 +3515,18 @@ export function initOrigamiStudio() {
     const prevLift = state.dragLift;
     state.dragLift += (liftTarget - state.dragLift) * (1 - Math.exp(-dt * 9));
     paperAudio.rustle(state.dragSpeed);
+    if (state.dragHingeActive) {
+      // Holding the flap still for a moment leaves it standing at that angle
+      const deg = state.dragHinge.t * state.dragHinge.maxDeg;
+      if (!state.dragHingeHeld && deg > 12 && deg < 168 && now - state.dragHinge.moveAt > 320) {
+        state.dragHingeHeld = true;
+        triggerHaptic(12);
+        paperAudio.snapTick();
+        showHingePose();
+        updateFreeBanner();
+      }
+      return;
+    }
     if (Math.abs(state.dragLift - prevLift) > 0.0015 && !state.dragIsUnfold) {
       updateDirectDragFold(lastDragSx, lastDragSy, lastDragW, lastDragH);
     }
@@ -3275,7 +3679,46 @@ export function initOrigamiStudio() {
     state.creaseFlash = { segments: segs, start: performance.now(), dur: 520 };
   }
 
+  /** Let go of a swinging flap: it falls open, falls shut, or stands where the hand paused. */
+  function releaseHingeSwing() {
+    const hg = state.dragHinge;
+    const from = state.dragProgress;
+    const target = resolveHingeRelease({ deg: hg.t * hg.maxDeg, startDeg: hg.startDeg, held: state.dragHingeHeld });
+    const step = getLastEditableFoldStep()?.step;
+    paperAudio.stopRustle();
+    clearInteractiveDraft();
+    updateFreeBanner();
+    if (!step) return;
+    startSettle({
+      compiled: hg.compiled, from, to: Math.min(1, target / hg.maxDeg), kind: 'spring', dur: 0.24,
+      onDone: () => {
+        if (target === 0) {
+          paperAudio.unfold();
+          triggerHaptic(10);
+          const lbl = (lang) => UI_STRINGS[lang].freeStepUnfoldLast(
+            (lang === 'ko' ? step.labelKo : step.labelEn) || step.label || '');
+          addFreeStep({
+            type: 'unfoldLast', label: lbl('en'), labelEn: lbl('en'), labelKo: lbl('ko'),
+            technique: 'Unfold', techniqueEn: UI_STRINGS.en.freeStepUnfoldTech, techniqueKo: UI_STRINGS.ko.freeStepUnfoldTech,
+            descEn: UI_STRINGS.en.freeStepUnfoldLastDesc, descKo: UI_STRINGS.ko.freeStepUnfoldLastDesc,
+          }, 0, true);
+          return;
+        }
+        paperAudio.crease(target === 180 ? 0.8 : 0.35);
+        if (target === hg.startDeg) return;
+        clearUnpressedSpringback();
+        setLastStepAngle(target, { commit: true });
+        if (target === 180) maybeArmSpringbackForLastStep();
+        else showToast(t('handStandToast', target), 1800);
+      },
+    });
+  }
+
   function releaseDirectDrag() {
+    if (state.dragHingeActive) {
+      releaseHingeSwing();
+      return;
+    }
     const compiled = state.dragLiveCompiled;
     const p0 = state.dragProgress || 0;
     const step = state.dragLiveStep;
@@ -3295,6 +3738,8 @@ export function initOrigamiStudio() {
       dragAltFree: state.dragAltFree,
       dragLift: state.dragLift,
       dragLiveKey: state.dragLiveKey,
+      dragByEdge: state.dragByEdge,
+      dragAlignTargets: state.dragAlignTargets,
     };
     paperAudio.stopRustle();
     clearInteractiveDraft();
@@ -3345,6 +3790,8 @@ export function initOrigamiStudio() {
     state.dragScopeMode = keepDrag.dragScopeMode || 'single';
     state.dragShiftFlip = keepDrag.dragShiftFlip;
     state.dragAltFree = keepDrag.dragAltFree;
+    state.dragByEdge = keepDrag.dragByEdge;
+    state.dragAlignTargets = keepDrag.dragAlignTargets;
     state.dragLiveCompiled = compiled;
     state.dragLiveStep = step;
     state.dragLiveKey = keepDrag.dragLiveKey;
@@ -3780,7 +4227,7 @@ export function initOrigamiStudio() {
   function computePull3DHandle() {
     if (
       state.mode !== 'free' ||
-      !isSmartMode() ||
+      !(isSmartMode() || isHandMode()) ||
       state.pickP1 ||
       state.dragFoldActive ||
       state.cutActive ||
@@ -3985,6 +4432,7 @@ export function initOrigamiStudio() {
   let angleScrubStartDeg = 90;
   let hadDraftBeforeGesture = false;
   let twoFingerTap = null;
+  let practicePullPending = null; // moving paper under the finger, until we know pull vs. trace
 
   function maybeArmTouchUnfoldHold(e, x, y) {
     if (
@@ -4164,12 +4612,163 @@ export function initOrigamiStudio() {
     paperAudio.pickup();
     paperAudio.startRustle();
     triggerHaptic(6);
-    if (!forceAll && stacked && state.freeLayerScope === 'all') {
+    state.dragTouch = ev?.pointerType === 'touch';
+    if (isHandMode()) {
+      // The pinch already waited for a hold before the paper moved
+      state.unfoldHold = null;
+    } else if (!forceAll && stacked && state.freeLayerScope === 'all') {
       maybeArmStackHold(ev, sx, sy, startPt, snap, false);
       state.unfoldHold = null;
     } else {
       maybeArmTouchUnfoldHold(ev, sx, sy);
     }
+    updateFreeBanner();
+  }
+
+  /**
+   * Follow-along folding: the spot under the finger is carried along the path the paper
+   * really takes in this step, so any model (planar or 3D technique) can be folded by hand.
+   */
+  function findPracticePull(sx, sy, w, h) {
+    const frames = getPracticeFrames();
+    const follow = (face, p, uv) => {
+      const faceIdx = nearestFrameFace(frames[0], face);
+      const whole = faceIdx >= 0 ? practiceSpotPath(frames, face, faceIdx, p, uv) : null;
+      if (!whole || whole.travel < 0.12) return null;
+      const path = outwardPath(whole);
+      const scr = projectHandPath(path, lastCam, w, h);
+      const far = scr.reduce((m, q) => (Math.hypot(q.x - scr[0].x, q.y - scr[0].y) > Math.hypot(m.x - scr[0].x, m.y - scr[0].y) ? q : m), scr[0]);
+      const reach = { x: far.x - scr[0].x, y: far.y - scr[0].y };
+      return Math.hypot(reach.x, reach.y) > 26 ? { path, t: path.samples[0].t, far: reach } : null;
+    };
+    // 1. The glowing corner, 2. the spot actually touched, 3. the closest corner that moves in this step
+    const grip = isMobileViewport() ? 40 : 30;
+    const hint = state.practice.cornerHint;
+    const near = [];
+    for (const it of lastCam.paperItems) {
+      if (it.isSpine || !it.origFace) continue;
+      it.origFace.pts.forEach((p, i) => {
+        const q = projectPoint(worldToCamera(p, lastCam), w, h);
+        const d = Math.hypot(q.x - sx, q.y - sy);
+        const isHint = hint && Math.hypot(p.x - hint.fromPt.x, p.y - hint.fromPt.y, (p.z || 0) - (hint.fromPt.z || 0)) < 0.03;
+        if (d < grip * 1.75) near.push({ d: isHint && d < grip ? -1 : d, q, p, face: it.origFace, uv: it.origFace.uvs?.[i] });
+      });
+    }
+    near.sort((a, b) => a.d - b.d);
+    const fromCorner = (n) => {
+      const got = follow(n.face, n.p, n.uv);
+      return got && { ...got, offX: n.q.x - sx, offY: n.q.y - sy };
+    };
+    for (const n of near) {
+      if (n.d >= 0) break;
+      const got = fromCorner(n);
+      if (got) return got;
+    }
+    const face = pickFrontMostFaceAt(sx, sy);
+    if (face) {
+      const p = screenToPlane(sx, sy, w, h, lastCam, face.pts[0], polyNormal(face.pts));
+      const got = p && follow(face, p, materialUVOnFace(face, p));
+      if (got) return { ...got, offX: 0, offY: 0 };
+    }
+    for (const n of near.slice(0, 8)) {
+      const got = fromCorner(n);
+      if (got) return got;
+    }
+    return null;
+  }
+
+  /** Index of the sampled face lying where the drawn face lies (the renderer may reorder them). */
+  function nearestFrameFace(faces, face) {
+    let best = -1, bestD = 0.05;
+    faces.forEach((f, i) => {
+      if (f.pts.length !== face.pts.length) return;
+      const d = f.pts.reduce((m, q, k) => Math.max(m, Math.hypot(q.x - face.pts[k].x, q.y - face.pts[k].y, (q.z || 0) - (face.pts[k].z || 0))), 0)
+        + Math.abs((f.layer || 0) - (face.layer || 0)) * 1e-3;
+      if (d < bestD) { bestD = d; best = i; }
+    });
+    return best;
+  }
+
+  function movePracticePull(x, y, w, h) {
+    const pull = state.practice.pull;
+    const hit = closestOnHandPath(projectHandPath(pull.path, lastCam, w, h), x + pull.offX, y + pull.offY, pull.goal ?? pull.t, 1);
+    if (Number.isFinite(hit.distPx)) pull.goal = hit.t;
+  }
+
+  /** The paper follows the hand smoothly, even where its path swings wide of the finger. */
+  function stepPracticePull(dt) {
+    const pull = state.practice.pull;
+    if (!pull || pull.goal === undefined || Math.abs(pull.goal - pull.t) < 5e-4) return;
+    const was = carriedFraction(pull.path, pull.t);
+    const next = pull.t + (pull.goal - pull.t) * (1 - Math.exp(-dt * 22));
+    paperAudio.rustle(Math.min(1, Math.abs(next - pull.t) * 14));
+    pull.t = next;
+    if (carriedFraction(pull.path, next) > 0.96 && was <= 0.96) { triggerHaptic(8); paperAudio.snapTick(); }
+    state.playPos = state.practice.stepIdx + Math.min(0.999, next);
+    syncPlaybackControls();
+  }
+
+  function releasePracticePull() {
+    const pull = state.practice.pull;
+    state.practice.pull = null;
+    paperAudio.stopRustle();
+    canvas.style.cursor = '';
+    if (carriedFraction(pull.path, pull.goal ?? pull.t) >= 0.5) {
+      advancePracticeStep(false);
+    } else {
+      // Not carried far enough: the paper falls back open
+      state.practice.returning = true;
+    }
+    updateFreeBanner();
+  }
+
+  /** Grab the on-paper 3D Pull / Open Pocket / Boat Hull handle if it is under the finger. */
+  function tryStartPull3D(x, y) {
+    const phRect = state.pickP1 ? null : lastCam.pullHandleRect;
+    const pad = isMobileViewport() ? 8 : 3;
+    if (!phRect || x < phRect.x - pad || x > phRect.x + phRect.w + pad || y < phRect.y - pad || y > phRect.y + phRect.h + pad) return false;
+    const ph = computePull3DHandle();
+    const compiled = ph?.step ? compilePlanarStep(state.compiledPlanar.finalState, ph.step) : null;
+    if (!compiled || compiled.blocked) return false;
+    gestureMode = 'pull-3d';
+    state.pull3DStep = ph.step;
+    state.pull3DCompiled = compiled;
+    state.pull3DActive = true;
+    state.pull3DProgress = 0.04;
+    paperAudio.pickup();
+    paperAudio.startRustle();
+    triggerHaptic(8);
+    updateFreeBanner();
+    return true;
+  }
+
+  /** Finger moved after touching an edge or ridge in hand mode: rub the ridge, or lift the paper. */
+  function commitHandPending(e, x, y, w, h) {
+    const hp = handPending;
+    const dx = x - hp.sx, dy = y - hp.sy;
+    if (Math.hypot(dx, dy) < 7) return;
+    dragMoved = true;
+    handPending = null;
+    const useAll = hp.forceAll || !!state.stackHold?.triggered;
+    state.stackHold = null;
+    if (hp.ridges.length && (!hp.grab || isRubMotion(hp.ridges, dx, dy))) {
+      gestureMode = 'crease-rub';
+      state.hoverEdge = null;
+      state.hoverCorner = null;
+      state.creaseRub = { ...createCreaseRub(getSpringyRidges(w, h)), restP: state.unpressedSpringback.targetP, pointer: { x, y } };
+      paperAudio.startRustle();
+      rubCreaseTo(hp.sx, hp.sy);
+      rubCreaseTo(x, y);
+      updateFreeBanner();
+      return;
+    }
+    if (!hp.grab) {
+      gestureMode = 'orbit';
+      return;
+    }
+    startDirectDragFold(hp.grab.pt, hp.grab.snap, hp.sx, hp.sy, w, h, e, useAll);
+    armHandGrip(hp.grab);
+    updateDirectDragFold(x, y, w, h);
     updateFreeBanner();
   }
 
@@ -4237,7 +4836,13 @@ export function initOrigamiStudio() {
 
     // Library Follow-Along Practice Mode: trace along the glowing dashed fold line to fold each step!
     if (state.mode === 'library' && state.practice.active && lastCam && state.practice.animatingTo === null) {
-      if (state.practice.guides.length > 0 && pickFrontMostFaceAt(x, y)) {
+      const pull = findPracticePull(x, y, w, h);
+      if (pull || (state.practice.guides.length > 0 && pickFrontMostFaceAt(x, y))) {
+        if (state.practice.returning) {
+          state.practice.returning = false;
+          state.playPos = state.practice.stepIdx;
+        }
+        practicePullPending = pull;
         gestureMode = 'practice-trace';
         state.practice.strokeStart = { x, y };
         state.practice.strokeEnd = { x, y };
@@ -4267,34 +4872,39 @@ export function initOrigamiStudio() {
       }
     }
 
+    // Fold by hand: pinch an edge/corner to fold, rub a ridge to crease it, push the middle to turn the paper
+    if (state.mode === 'free' && isHandMode() && lastCam && state.compiledPlanar) {
+      if (tryStartPull3D(x, y)) return;
+      const ridges = ridgesNear(getSpringyRidges(w, h), x, y, isMobileViewport() ? 34 : 24);
+      const grab = findHandGrab(x, y, w, h);
+      if (grab || ridges.length) {
+        if (state.playPos < state.freeSteps.length) {
+          state.playPos = state.freeSteps.length;
+          state.playing = false;
+          syncPlaybackControls();
+        }
+        gestureMode = 'hand-pending';
+        handPending = { grab, ridges, sx: x, sy: y, forceAll: false };
+        if (grab) maybeArmStackHold(e, x, y, grab.pt, grab.snap, true);
+        canvas.style.cursor = grab ? 'grabbing' : 'pointer';
+        return;
+      }
+      gestureMode = 'orbit';
+      handTurn = { startYaw: state.camera.yaw, startPitch: state.camera.pitch, vx: 0, vy: 0, at: performance.now() };
+      if (pickFrontMostFaceAt(x, y)) {
+        canvas.style.cursor = 'move';
+        maybeArmTouchUnfoldHold(e, x, y);
+      }
+      return;
+    }
+
     // Unified Smart Fold & Line Fold: Action Pills & 3D Pull Handle FIRST -> Smart Corner -> Crease Rub / Refold / Draw Line
     if (state.mode === 'free' && isLineCapableMode() && lastCam && state.compiledPlanar) {
       creaseRefoldPending = null;
       creaseRubPending = null;
 
       // 0a. Hit-test on-paper 3D Pull / Open Pocket / Boat Hull handle
-      if (!state.pickP1 && lastCam.pullHandleRect) {
-        const phRect = lastCam.pullHandleRect;
-        const pad = isMobileViewport() ? 8 : 3;
-        if (x >= phRect.x - pad && x <= phRect.x + phRect.w + pad && y >= phRect.y - pad && y <= phRect.y + phRect.h + pad) {
-          const ph = computePull3DHandle();
-          if (ph && ph.step) {
-            const compiled = compilePlanarStep(state.compiledPlanar.finalState, ph.step);
-            if (compiled && !compiled.blocked) {
-              gestureMode = 'pull-3d';
-              state.pull3DStep = ph.step;
-              state.pull3DCompiled = compiled;
-              state.pull3DActive = true;
-              state.pull3DProgress = 0.04;
-              paperAudio.pickup();
-              paperAudio.startRustle();
-              triggerHaptic(8);
-              updateFreeBanner();
-              return;
-            }
-          }
-        }
-      }
+      if (tryStartPull3D(x, y)) return;
 
       // 0b. Hit-test on-paper 1-tap action pills first (works in both Smart & Line modes)
       if (state.pickP1 && state.pickP2 && Array.isArray(lastCam.actionPillRects) && lastCam.actionPillRects.length > 0) {
@@ -4518,6 +5128,7 @@ export function initOrigamiStudio() {
   });
 
   canvas.addEventListener('pointerleave', () => {
+    state.hoverEdge = null;
     state.hoverCorner = null;
   });
 
@@ -4538,8 +5149,16 @@ export function initOrigamiStudio() {
       if (Math.hypot(x - state.stackHold.sx, y - state.stackHold.sy) > 11) {
         state.stackHold = null;
       } else {
-        state.stackHold.curX = x;
-        state.stackHold.curY = y;
+        const sh = state.stackHold;
+        // Lifting a flap slowly is not a hold: only a finger resting in one place counts
+        if (gestureMode === 'hand-pending' && Math.hypot(x - (sh.restX ?? sh.sx), y - (sh.restY ?? sh.sy)) > 2.5) {
+          sh.restX = x; sh.restY = y;
+          sh.startTime = performance.now();
+          sh.frames = 0;
+          sh.progress = 0;
+        }
+        sh.curX = x;
+        sh.curY = y;
       }
     }
     if (gestureMode === 'unfold-hold-done') return;
@@ -4596,6 +5215,16 @@ export function initOrigamiStudio() {
         updateDirectDragFold(x, y, w, h);
         updateFreeBanner();
       }
+      return;
+    }
+
+    // 1d. Hand mode: a touch on an edge or ridge turns into lifting the paper or rubbing the crease
+    if (gestureMode === 'hand-pending' && handPending) {
+      commitHandPending(e, x, y, w, h);
+      return;
+    }
+    if (gestureMode === 'crease-rub' && state.creaseRub) {
+      rubCreaseTo(x, y);
       return;
     }
 
@@ -4716,8 +5345,31 @@ export function initOrigamiStudio() {
 
     // 2c. Library Practice Mode live trace stroke / corner drag
     if (gestureMode === 'practice-trace' && state.practice.active) {
-      if (Math.hypot(x - dragStartX, y - dragStartY) > 6) dragMoved = true;
+      const dx = x - dragStartX, dy = y - dragStartY;
+      if (Math.hypot(dx, dy) > 6) dragMoved = true;
+      if (practicePullPending && Math.hypot(dx, dy) > 8) {
+        const pull = practicePullPending;
+        practicePullPending = null;
+        // Moving the way the paper moves carries it; moving along the dashed line traces it
+        const off = handAngleBetween(dx, dy, pull.far.x, pull.far.y);
+        if (off < 62 || state.practice.guides.length === 0 || state.practice.guides[0].type === 'action') {
+          gestureMode = 'practice-pull';
+          state.practice.pull = pull;
+          state.practice.strokeStart = null;
+          state.practice.strokeEnd = null;
+          canvas.style.cursor = 'grabbing';
+          paperAudio.pickup();
+          paperAudio.startRustle();
+          triggerHaptic(6);
+          movePracticePull(x, y, w, h);
+          return;
+        }
+      }
       state.practice.strokeEnd = { x, y };
+      return;
+    }
+    if (gestureMode === 'practice-pull' && state.practice.pull) {
+      movePracticePull(x, y, w, h);
       return;
     }
 
@@ -4734,6 +5386,14 @@ export function initOrigamiStudio() {
           state.activeCamPreset = '';
           syncCamButtons();
         }
+      }
+      if (handTurn) {
+        const now = performance.now();
+        const ms = Math.max(4, now - handTurn.at);
+        const k = Math.min(1, ms / 40);
+        handTurn.vx += (dx / ms - handTurn.vx) * k;
+        handTurn.vy += (dy / ms - handTurn.vy) * k;
+        handTurn.at = now;
       }
       dragLastX = x;
       dragLastY = y;
@@ -4759,7 +5419,19 @@ export function initOrigamiStudio() {
         return;
       }
 
-      if (lineCapable && !state.pickP2) {
+      if (isHandMode()) {
+        const grab = findHandGrab(x, y, w, h);
+        const onRidge = ridgesNear(getSpringyRidges(w, h), x, y, 14).length > 0;
+        const had = !!(state.hoverCorner || state.hoverEdge);
+        state.hoveredSnap = null;
+        state.hoveredFlatCrease = null;
+        state.hoverWorld = null;
+        state.hoverSide = 0;
+        state.hoverCorner = grab?.snap ? computeHoverCorner(grab.snap, x, y) : null;
+        state.hoverEdge = grab?.edge && !onRidge ? describeHoverEdge(grab) : null;
+        canvas.style.cursor = onRidge ? 'pointer' : grab ? 'grab' : pickFrontMostFaceAt(x, y) ? 'move' : '';
+        if (had !== !!grab) updateFreeBanner();
+      } else if (lineCapable && !state.pickP2) {
         if (isSmartMode() && !state.pickP1) {
           const cornerSnap = findNearestSnap(x, y, w, h, 26, null, false, true);
           const nextCorner = computeHoverCorner(cornerSnap, x, y);
@@ -4975,6 +5647,22 @@ export function initOrigamiStudio() {
       return;
     }
 
+    // Hand mode: touched an edge without moving -> nothing happens, the paper just stays put
+    if (gestureMode === 'hand-pending') {
+      if (activePointers.size === 0) gestureMode = 'none';
+      handPending = null;
+      canvas.style.cursor = '';
+      return;
+    }
+    if (gestureMode === 'crease-rub') {
+      if (activePointers.size === 0) gestureMode = 'none';
+      state.creaseRub = null; // a partly rubbed ridge stays partly flat
+      paperAudio.stopRustle();
+      canvas.style.cursor = '';
+      updateFreeBanner();
+      return;
+    }
+
     // Smart Fold short click on a corner: set P1 for corner-to-corner line drawing!
     if (gestureMode === 'smart-corner-pending') {
       if (activePointers.size === 0) gestureMode = 'none';
@@ -5009,8 +5697,15 @@ export function initOrigamiStudio() {
       return;
     }
 
+    if (gestureMode === 'practice-pull') {
+      gestureMode = 'none';
+      if (state.practice.pull) releasePracticePull();
+      return;
+    }
+
     if (gestureMode === 'practice-trace') {
       gestureMode = 'none';
+      practicePullPending = null;
       const stA = state.practice.strokeStart;
       const stB = state.practice.strokeEnd;
       state.practice.strokeStart = null;
@@ -5167,6 +5862,32 @@ export function initOrigamiStudio() {
       return;
     }
 
+    // Hand mode: the turned sheet flips over on a flick, or settles back onto the desk
+    if (gestureMode === 'orbit' && handTurn) {
+      const turn = handTurn;
+      handTurn = null;
+      canvas.style.cursor = '';
+      if (dragMoved) {
+        if (activePointers.size === 0) gestureMode = 'none';
+        const stale = performance.now() - turn.at > 90;
+        const rest = resolveTurnRelease({
+          yaw: state.camera.yaw, pitch: state.camera.pitch, startYaw: turn.startYaw,
+          vx: stale ? 0 : turn.vx, vy: stale ? 0 : turn.vy, dx: x - dragStartX,
+          flat: (state.compiledPlanar?.finalState?.faces || []).every(f => f.pts.every(p => Math.abs(p.z || 0) < 0.04)),
+        });
+        if (rest) {
+          state.targetCamera = { yaw: rest.yaw, pitch: rest.pitch, distance: state.camera.distance, target: getCurrentPaperBounds().center };
+          state.activeCamPreset = Math.round(rest.yaw / Math.PI) % 2 === 0 ? 'front' : 'back';
+          syncCamButtons();
+          if (rest.flipped) {
+            paperAudio.unfold();
+            triggerHaptic(10);
+          }
+        }
+        return;
+      }
+    }
+
     // Quick right-click (without drag): cancel active Free Studio draft if any, otherwise unfold!
     if (gestureMode === 'orbit' && dragStartButton === 2 && !dragMoved && state.mode === 'free') {
       if (activePointers.size === 0) gestureMode = 'none';
@@ -5216,6 +5937,11 @@ export function initOrigamiStudio() {
       gestureMode = 'none';
       paperAudio.stopRustle();
       canvas.style.cursor = '';
+      if (state.practice.pull) {
+        state.practice.pull = null;
+        state.practice.returning = true;
+      }
+      practicePullPending = null;
       clearInteractiveDraft();
       updateFreeBanner();
     }
@@ -5288,6 +6014,12 @@ export function initOrigamiStudio() {
       if (state.sheetOpen) { closeSheet(); return; }
       if (state.mode === 'library' && state.practice.active) { exitPracticeMode(true); return; }
       if (state.mode === 'free') {
+        // Let go of the paper; the rest of this gesture does nothing
+        if (gestureMode === 'hand-pending' || gestureMode === 'crease-rub' || (gestureMode === 'drag-fold' && isHandMode())) {
+          gestureMode = 'unfold-hold-done';
+          paperAudio.stopRustle();
+          canvas.style.cursor = '';
+        }
         clearInteractiveDraft();
         updateFreeBanner();
       }
@@ -5326,15 +6058,18 @@ export function initOrigamiStudio() {
     } else if (key === '1') {
       applyCameraPreset(0.52, 0.38, 4.7);
     } else if (key === '2') {
-      applyCameraPreset(0.0, 0.02, 4.4);
+      applyCameraPreset(0.0, deskPitchOr(0.02), 4.4, 'front');
     } else if (key === '3') {
       applyCameraPreset(1.48, 0.22, 4.7);
     } else if (key === '4') {
       applyCameraPreset(0.0, 1.32, 4.8);
     } else if (key === '5') {
-      applyCameraPreset(Math.PI, 0.04, 4.4);
+      applyCameraPreset(Math.PI, deskPitchOr(0.04), 4.4, 'back');
     } else if (state.mode === 'free') {
-      if (key === 'v') { setFoldDir('valley'); }
+      if (key === 'h') { setInteractMode('hand'); }
+      else if (key === 'd') { setInteractMode('smart'); }
+      else if (key === 'c') { setInteractMode('cut'); }
+      else if (key === 'v') { setFoldDir('valley'); }
       else if (key === 'm') { setFoldDir('mountain'); }
       else if (key === 't') { toggleSingleFlapScope(); }
       else if (key === 'x') { toggleMirrorFold(); }
@@ -5727,6 +6462,36 @@ export function initOrigamiStudio() {
       return;
     }
 
+    // Hand mode: the paper itself is the interface. The only choice left is what pulling a flap means.
+    if (isHandMode()) {
+      const canSwing = (state.compiledPlanar?.activeFoldCount || 0) > 0;
+      const armedPre = state.freeTool === 'precrease';
+      if (!canSwing && !armedPre) {
+        bar.style.display = 'none';
+        syncPressCreaseButton();
+        return;
+      }
+      bar.style.display = 'flex';
+      const sig = `hand:${state.lang}:${canSwing ? 1 : 0}:${hasSpringback ? 1 : 0}:${armedPre ? 1 : 0}`;
+      if (sig !== lastCtxBarSig) {
+        lastCtxBarSig = sig;
+        bar.innerHTML = `
+          ${canSwing ? `
+            <button class="ctx-chip" data-ctx-flap="swing" title="${t('handFlapSwingTitle')}">${t('handFlapSwing')}</button>
+            <button class="ctx-chip" data-ctx-flap="crease" title="${t('handFlapCreaseTitle')}">${t('handFlapCrease')}</button>` : ''}
+          ${hasSpringback ? `<span class="ctx-sep"></span><button class="ctx-chip ctx-press-crease" data-ctx-press-crease="1" title="${t('pressCreaseTitle')}">${t('ctxPressCrease')}</button>` : ''}
+          ${armedPre ? `${canSwing ? '<span class="ctx-sep"></span>' : ''}<button class="ctx-chip active-skill" data-ctx-reset-tool="1">${t('toolPrecreaseName')} ✕</button>` : ''}
+        `;
+      }
+      bar.querySelectorAll('[data-ctx-flap]').forEach(b => {
+        const on = b.dataset.ctxFlap === state.handFlapAction;
+        b.classList.toggle('active', on);
+        b.setAttribute('aria-pressed', String(on));
+      });
+      syncPressCreaseButton();
+      return;
+    }
+
     const rawLastEdit = (!state.pickP1 && !state.pleatFirstLine) ? getLastEditableFoldStep() : null;
     const lastEdit = (rawLastEdit && rawLastEdit.index !== state.dismissedPostFoldStepIdx) ? rawLastEdit : null;
     if (!isLine && !lastEdit && !hasSpringback) {
@@ -5911,7 +6676,28 @@ export function initOrigamiStudio() {
     const canUnfold = (state.compiledPlanar?.activeFoldCount || 0) > 0;
     if (state.pull3DActive) {
       textEl.textContent = t('pull3dLiveBadge', Math.round(state.pull3DProgress * 100));
-    } else if (state.freeInteractMode === 'drag' || (isSmartMode() && state.dragFoldActive)) {
+    } else if (isHandMode() && !(state.dragFoldActive && !state.dragHingeActive)) {
+      const tight = isMobileViewport();
+      if (state.dragHingeActive) {
+        textEl.textContent = state.dragHingeHeld ? t('bannerHandStand') : t('bannerHandSwing');
+      } else if (state.creaseRub) {
+        textEl.textContent = t('bannerHandRubbing');
+      } else if (state.paperPhysics && state.unpressedSpringback && !state.playing) {
+        textEl.textContent = t('bannerHandRubHint');
+      } else if (state.freeMirror) {
+        textEl.textContent = t('bannerDragMirrorHint');
+      } else if (state.freeTool === 'precrease') {
+        textEl.textContent = t('bannerHandPrecrease');
+      } else if (state.freeLayerScope !== 'all') {
+        textEl.textContent = t('bannerSingleLayerHint');
+      } else if (canUnfold) {
+        textEl.textContent = state.handFlapAction === 'crease'
+          ? t('bannerHandNewCrease')
+          : t(tight ? 'bannerHandFoldedMobile' : 'bannerHandFolded');
+      } else {
+        textEl.textContent = t(tight ? 'bannerHandIdleMobile' : 'bannerHandIdle');
+      }
+    } else if (state.freeInteractMode === 'drag' || ((isSmartMode() || isHandMode()) && state.dragFoldActive)) {
       if (state.dragFoldActive) {
         if (state.dragCancelZone) {
           textEl.textContent = t('bannerDragCancel');
@@ -6112,13 +6898,14 @@ export function initOrigamiStudio() {
     $('mob-bar-free').style.display = state.mode === 'free' ? 'flex' : 'none';
 
     const interactLabels = {
+      hand: t('mobInteractHand'),
       smart: t('mobInteractSmart'),
       drag: t('mobInteractDrag'),
       line: t('mobInteractLine'),
       orbit: t('mobInteractOrbit'),
       cut: t('mobInteractCut'),
     };
-    $('mob-interact-toggle').textContent = interactLabels[state.freeInteractMode] || t('mobInteractSmart');
+    $('mob-interact-toggle').textContent = interactLabels[state.freeInteractMode] || t('mobInteractHand');
 
     const isMountain = state.freeFoldDir === 'mountain';
     const dirBtn = $('mob-fold-dir');
@@ -6286,6 +7073,9 @@ export function initOrigamiStudio() {
           b.classList.toggle('active', b.dataset.interact === state.freeInteractMode);
         }
       });
+      document.querySelectorAll('.input-mode-row').forEach(row => {
+        row.style.display = isLineCapableMode() || state.freeInteractMode === 'orbit' ? '' : 'none';
+      });
       const activePreset = state.freePaper?.presetId || 'square';
       document.querySelectorAll('[data-paper-size]').forEach(b => {
         b.classList.toggle('active', b.dataset.paperSize === activePreset);
@@ -6355,6 +7145,36 @@ export function initOrigamiStudio() {
     return state.freeTool;
   }
 
+  /** A fingertip hides exactly the spot that has to line up, so show it magnified beside it. */
+  function drawTouchLoupe(w, h) {
+    const { x, y } = state.dragPointer;
+    const R = 52, ZOOM = 1.55;
+    const above = y - 150 > R + 8;
+    const cx = Math.max(R + 8, Math.min(w - R - 8, above ? x : x + (x < w / 2 ? 104 : -104)));
+    const cy = above ? y - 128 : Math.max(R + 8, y - 30);
+    const dpr = canvas.width / w;
+    const src = (R / ZOOM) * 2;
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(cx, cy, R, 0, Math.PI * 2);
+    ctx.shadowColor = 'rgba(30, 20, 10, 0.32)';
+    ctx.shadowBlur = 16;
+    ctx.shadowOffsetY = 5;
+    ctx.fillStyle = state.isDark ? '#1b1a20' : '#f0e9df';
+    ctx.fill();
+    ctx.shadowColor = 'transparent';
+    ctx.clip();
+    const sx = Math.max(0, Math.min(w - src, x - src / 2));
+    const sy = Math.max(0, Math.min(h - src, y - src / 2));
+    ctx.drawImage(canvas, sx * dpr, sy * dpr, src * dpr, src * dpr, cx - R, cy - R, R * 2, R * 2);
+    ctx.restore();
+    ctx.beginPath();
+    ctx.arc(cx, cy, R, 0, Math.PI * 2);
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = state.isDark ? 'rgba(255,255,255,0.75)' : '#ffffff';
+    ctx.stroke();
+  }
+
   function renderAll() {
     const { w, h } = resizeCanvas();
 
@@ -6381,10 +7201,12 @@ export function initOrigamiStudio() {
       else creaseFlash = { segments: state.creaseFlash.segments, t: ft };
     }
 
+    // Sitting a little lower at the desk keeps the near edge clear of the bars at the bottom
+    const deskLift = isMobileViewport() ? 0 : deskBlend * state.camera.distance * 0.03;
     const showFreeOverlay = state.mode === 'free'
       && state.freeInteractMode !== 'orbit'
       && !state.settle
-      && (state.dragFoldActive || state.pull3DActive || state.cutActive || state.angleScrubActive || state.unfoldHold || state.stackHold || (!state.playing && state.playPos >= state.freeSteps.length - 0.01));
+      && (state.dragFoldActive || state.creaseRub || state.pull3DActive || state.cutActive || state.angleScrubActive || state.unfoldHold || state.stackHold || (!state.playing && state.playPos >= state.freeSteps.length - 0.01));
 
     const effDir = state.dragFoldActive ? getEffectiveFoldDir() : state.freeFoldDir;
     const mirrorAxisX = (showFreeOverlay && state.freeMirror && state.compiledPlanar)
@@ -6403,8 +7225,22 @@ export function initOrigamiStudio() {
 
     const freeOverlay = showFreeOverlay
       ? {
-          interactMode: state.freeInteractMode,
-          snapPoints: lineCapable ? state.lineSnapPoints : state.snapPoints,
+          interactMode: state.dragFoldActive ? 'drag' : state.freeInteractMode,
+          snapPoints: state.dragFoldActive ? state.snapPoints : lineCapable ? state.lineSnapPoints : isHandMode() ? [] : state.snapPoints,
+          hoverEdge: state.hoverEdge,
+          alignLine: state.dragAlignLine,
+          dragGripEdge: state.dragByEdge,
+          swingArc: state.dragHingeActive ? state.dragHinge.path.samples.map(q => q.p) : null,
+          creaseRub: state.creaseRub
+            ? {
+                pointer: state.creaseRub.pointer,
+                pressed: state.creaseRub.segs.flatMap(sg => rubbedSpans(sg).map(([k0, k1]) => ({ p1: sg.p1, p2: sg.p2, k0, k1 }))),
+              }
+            : null,
+          rubHint: isHandMode() && !state.creaseRub && !state.dragFoldActive && !handPending && !state.playing
+            ? getSpringyRidges(w, h).slice(0, 2)
+            : null,
+          clock: performance.now() / 1000,
           lineBadge,
           lineReach: lineCapable && state.compiledPlanar ? computePaperBounds(state.compiledPlanar.finalState.faces) : null,
           activeLineEdge: lineCapable ? state.activeLineEdge : null,
@@ -6472,7 +7308,7 @@ export function initOrigamiStudio() {
     const isFinishedFinal = totalSteps > 0 && state.playPos >= totalSteps - 0.005 && !state.dragFoldActive && !state.angleScrubActive && !state.pull3DActive;
     const nowMs = performance.now();
 
-    const practiceOverlay = (state.mode === 'library' && state.practice.active && state.practice.guides.length > 0 && state.practice.animatingTo === null)
+    const practiceOverlay = (state.mode === 'library' && state.practice.active && state.practice.guides.length > 0 && state.practice.animatingTo === null && !state.practice.pull && !state.practice.returning)
       ? {
           guides: state.practice.guides,
           cornerHint: state.practice.cornerHint,
@@ -6484,8 +7320,20 @@ export function initOrigamiStudio() {
         }
       : null;
 
-    const coachMark = (state.mode === 'free' && state.coachMarkActive && state.freeSteps.length === 0 && !state.pickP1 && !state.dragFoldActive && lineCapable)
+    const coachIdle = state.mode === 'free' && state.coachMarkActive && state.freeSteps.length === 0 && !state.pickP1 && !state.dragFoldActive;
+    const coachMark = coachIdle && isHandMode() && !handPending
       ? {
+          hand: true,
+          phase: ((nowMs - (state.coachMarkStart || nowMs)) / 5200) % 1,
+          labels: [t('coachHandCorner'), t('coachHandEdge')],
+          halfW: (state.freePaper?.width || 2) * 0.5,
+          halfH: (state.freePaper?.height || 2) * 0.5,
+          rotationDeg: state.freePaper?.rotationDeg || 0,
+          paperColor: state.backColor,
+        }
+      : coachIdle && lineCapable
+      ? {
+          hand: false,
           phase: ((nowMs - (state.coachMarkStart || nowMs)) / 3600) % 1,
           labelDraw: isSmartMode() ? t('coachSmartDraw') : t('coachDraw'),
           labelTap: isSmartMode() ? t('coachSmartCorner') : t('coachTap'),
@@ -6501,7 +7349,7 @@ export function initOrigamiStudio() {
     const activeKawasaki = state.showKawasaki ? analyzeCreasePatternKawasaki(frame.creases, pAspectCur) : null;
 
     lastCam = renderOrigami3D(ctx, w, h, frame, {
-      camera: state.camera,
+      camera: { ...state.camera, target: { ...state.camera.target, y: state.camera.target.y - deskLift } },
       frontColor: state.frontColor,
       backColor: state.backColor,
       paperPattern: state.paperPattern,
@@ -6513,6 +7361,7 @@ export function initOrigamiStudio() {
       showWireframe: state.showWireframe,
       showXRay: state.showXRay,
       showShadow: true,
+      desk: deskBlend > 0.01 ? { alpha: deskBlend, half: Math.max(state.freePaper?.width || 2, state.freePaper?.height || 2) * 0.8 } : null,
       freeOverlay,
       practiceOverlay,
       coachMark,
@@ -6521,6 +7370,8 @@ export function initOrigamiStudio() {
       showKawasaki: state.showKawasaki,
       kawasakiData: activeKawasaki,
     });
+
+    if (state.dragFoldActive && state.dragTouch && state.dragPointer && !state.settle) drawTouchLoupe(w, h);
 
     if (state.showCP && !isMobileViewport()) {
       renderCreasePattern2D(cpCtx, cpCanvas.width, frame.creases, state.isDark, pAspectCur, frame.faces, frame.cuts, {
@@ -6561,6 +7412,18 @@ export function initOrigamiStudio() {
       );
     }
 
+    stepPracticePull(dt);
+
+    // Practice Mode: a half-finished pull falls back open
+    if (state.mode === 'library' && state.practice.active && state.practice.returning) {
+      state.playPos -= dt * 1.9;
+      if (state.playPos <= state.practice.stepIdx + 0.002) {
+        state.playPos = state.practice.stepIdx;
+        state.practice.returning = false;
+      }
+      syncPlaybackControls();
+    }
+
     // Practice Mode smooth step animation after user matches a guide line
     if (state.mode === 'library' && state.practice.active && state.practice.animatingTo !== null) {
       const targetPos = state.practice.animatingTo;
@@ -6593,12 +7456,16 @@ export function initOrigamiStudio() {
         const elapsed = now - state.stackHold.startTime;
         const RING_DELAY = 100;
         const HOLD_TOTAL = 340;
-        if (elapsed >= HOLD_TOTAL) {
+        // One long stalled frame is not a hold: movement may still be waiting to be delivered
+        state.stackHold.frames = (state.stackHold.frames || 0) + 1;
+        if (elapsed >= HOLD_TOTAL && state.stackHold.frames >= 5) {
           state.stackHold.triggered = true;
           state.stackHold.progress = 1;
           triggerHaptic(14);
           paperAudio.snapTick();
-          if (smartCornerPending) {
+          if (handPending) {
+            handPending.forceAll = true;
+          } else if (smartCornerPending) {
             smartCornerPending.forceAllLayers = true;
           } else if (lineReadyHold && state.stackHold.forLineTap) {
             lineReadyHold.forceAllLayers = true;
@@ -6612,7 +7479,7 @@ export function initOrigamiStudio() {
           }
           showToast(t('toastLongClickAllLayers'), 2200);
         } else if (elapsed > RING_DELAY) {
-          state.stackHold.progress = (elapsed - RING_DELAY) / (HOLD_TOTAL - RING_DELAY);
+          state.stackHold.progress = Math.min(1, (elapsed - RING_DELAY) / (HOLD_TOTAL - RING_DELAY));
         }
       }
     }
@@ -6670,8 +7537,12 @@ export function initOrigamiStudio() {
       }
     }
 
+    const onDesk = state.mode === 'free' && isHandMode();
+    deskBlend += ((onDesk ? 1 : 0) - deskBlend) * (1 - Math.exp(-dt * 9));
+
     // Smooth camera transitions & continuous auto-framing around the paper's true 3D center
-    if (!state.dragFoldActive && !state.angleScrubActive && !state.pull3DActive) {
+    const handsOnPaper = state.practice.pull || state.creaseRub || handPending;
+    if (!state.dragFoldActive && !state.angleScrubActive && !state.pull3DActive && !handsOnPaper) {
       const bounds = getCurrentPaperBounds();
       if (state.targetCamera) {
         const k = Math.min(1, dt * 8);
@@ -7482,10 +8353,8 @@ export function initOrigamiStudio() {
   $('mob-redo').addEventListener('click', redoFreeStep);
   $('mob-unfold').addEventListener('click', unfoldLastFreeStep);
   $('mob-interact-toggle').addEventListener('click', () => {
-    // Safe 1-tap toggle between unified Smart Fold and Cut; returns straight to Smart from any other mode
-    state.freeInteractMode = state.freeInteractMode === 'smart' ? 'cut' : 'smart';
-    clearInteractiveDraft();
-    syncUI();
+    // 1-tap cycle: fold by hand -> draw a line -> scissors -> back to the hands
+    setInteractMode(isHandMode() ? 'smart' : isLineCapableMode() ? 'cut' : 'hand');
   });
   $('mob-fold-dir').addEventListener('click', () => {
     setFoldDir(state.freeFoldDir === 'mountain' ? 'valley' : 'mountain');
@@ -7576,7 +8445,8 @@ export function initOrigamiStudio() {
   }
   function resetCameraView(notify = false) {
     if (state.mode === 'free') {
-      applyCameraPreset(0.0, 0.14, 4.4, 'front');
+      const home = getFreeHomeView();
+      applyCameraPreset(home.yaw, home.pitch, 4.4, 'front');
     } else {
       const m = getActiveModel();
       const c = m.defaultCamera || { yaw: 0.52, pitch: 0.38, distance: 4.7 };
@@ -7585,8 +8455,9 @@ export function initOrigamiStudio() {
     if (notify) showToast(t('toastCamReset'), 1400);
   }
   $('cam-3d').addEventListener('click', () => applyCameraPreset(0.52, 0.38, 4.7, '3d'));
-  $('cam-front').addEventListener('click', () => applyCameraPreset(0.0, 0.02, 4.4, 'front'));
-  if ($('cam-back')) $('cam-back').addEventListener('click', () => applyCameraPreset(Math.PI, 0.04, 4.4, 'back'));
+  const deskPitchOr = (pitch) => (state.mode === 'free' && isHandMode() ? HAND_HOME_PITCH : pitch);
+  $('cam-front').addEventListener('click', () => applyCameraPreset(0.0, deskPitchOr(0.02), 4.4, 'front'));
+  if ($('cam-back')) $('cam-back').addEventListener('click', () => applyCameraPreset(Math.PI, deskPitchOr(0.04), 4.4, 'back'));
   $('cam-side').addEventListener('click', () => applyCameraPreset(1.48, 0.22, 4.7, 'side'));
   $('cam-top').addEventListener('click', () => applyCameraPreset(0.0, 1.32, 4.8, 'top'));
   $('cam-spin').addEventListener('click', () => { state.autoOrbit = !state.autoOrbit; syncCamButtons(); });
@@ -7631,9 +8502,7 @@ export function initOrigamiStudio() {
   });
   document.querySelectorAll('[data-interact]').forEach(btn => {
     btn.addEventListener('click', () => {
-      state.freeInteractMode = btn.dataset.interact;
-      clearInteractiveDraft();
-      syncUI();
+      setInteractMode(btn.dataset.interact);
     });
   });
   document.querySelectorAll('[data-fold-dir]').forEach(btn => {
@@ -7684,6 +8553,9 @@ export function initOrigamiStudio() {
       if (!chip) return;
       if (chip.dataset.ctxPressCrease) {
         pressUnpressedCrease();
+      } else if (chip.dataset.ctxFlap) {
+        state.handFlapAction = chip.dataset.ctxFlap === 'crease' ? 'crease' : 'swing';
+        updateFreeBanner();
       } else if (chip.dataset.ctxFork !== undefined) {
         forkFreeFromStep(Number(chip.dataset.ctxFork));
       } else if (chip.dataset.ctxDir) {
@@ -7856,7 +8728,7 @@ export function initOrigamiStudio() {
         const tool = useBtn.dataset.guideUse;
         closeFoldGuideModal();
         if (state.mode !== 'free') switchMode('free');
-        state.freeInteractMode = 'smart';
+        setInteractMode(tool === 'fold' ? 'hand' : 'smart');
         setFoldTool(tool === 'fold' ? state.freeFoldDir : tool);
         closeSheet();
         return;

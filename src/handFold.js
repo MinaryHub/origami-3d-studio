@@ -1,0 +1,665 @@
+// ============================================================================
+// handFold.js — "Fold by hand" gesture geometry (pure, DOM-free, unit-testable)
+//
+// Real hands do five things to a sheet of paper, and each has a helper here:
+//   1. pinch ANY edge or corner            -> findPaperEdgeGrab
+//   2. line one edge up with another       -> computeHandAlignTargets
+//   3. swing a flap around its crease      -> sampleMaterialPath / closestOnHandPath
+//   4. let go (falls, stands or lies flat) -> resolveHingeRelease
+//   5. run a fingertip along the ridge     -> createCreaseRub / advanceCreaseRub
+// plus turning the whole sheet over        -> resolveTurnRelease
+// ============================================================================
+
+import { v3, sub, dot, cross, worldToCamera, projectPoint } from './math3d.js';
+
+const HF_DEG = 180 / Math.PI;
+
+// ---------------------------------------------------------------------------
+// Material points: follow one spot of the sheet while the paper moves
+// ---------------------------------------------------------------------------
+
+/** Largest-area triangle (by UV) of a face, used as an affine frame. */
+function hfFaceTriangle(face) {
+  const { uvs, pts } = face;
+  if (!uvs || !pts || uvs.length < 3 || uvs.length !== pts.length) return null;
+  let best = 0, i1 = 1, i2 = 2;
+  for (let a = 1; a < uvs.length - 1; a++) {
+    for (let b = a + 1; b < uvs.length; b++) {
+      const ar = Math.abs(
+        (uvs[a].u - uvs[0].u) * (uvs[b].v - uvs[0].v) - (uvs[b].u - uvs[0].u) * (uvs[a].v - uvs[0].v)
+      );
+      if (ar > best) { best = ar; i1 = a; i2 = b; }
+    }
+  }
+  return best > 1e-9 ? [0, i1, i2] : null;
+}
+
+/** How far (UV units) a point lies outside a face polygon; 0 when inside. */
+function hfUvDistance(uv, uvs) {
+  let inside = false;
+  let best = Infinity;
+  for (let i = 0, j = uvs.length - 1; i < uvs.length; j = i++) {
+    const a = uvs[j], b = uvs[i];
+    if (((b.v > uv.v) !== (a.v > uv.v)) && (uv.u < ((a.u - b.u) * (uv.v - b.v)) / (a.v - b.v + 1e-15) + b.u)) {
+      inside = !inside;
+    }
+    const ex = b.u - a.u, ey = b.v - a.v;
+    const L2 = ex * ex + ey * ey;
+    const t = L2 > 1e-14 ? Math.max(0, Math.min(1, ((uv.u - a.u) * ex + (uv.v - a.v) * ey) / L2)) : 0;
+    best = Math.min(best, Math.hypot(uv.u - (a.u + ex * t), uv.v - (a.v + ey * t)));
+  }
+  return inside ? 0 : best;
+}
+
+/** 3D position of the sheet spot `uv` in the given faces, or null if it was cut away. */
+export function materialPointAt(faces, uv, tol = 0.02) {
+  if (!Array.isArray(faces) || !uv) return null;
+  let best = null, bestD = tol;
+  for (const f of faces) {
+    if (!f?.uvs || f.uvs.length < 3) continue;
+    const d = hfUvDistance(uv, f.uvs);
+    if (d < bestD || (d === 0 && !best)) {
+      best = f;
+      bestD = d;
+      if (d === 0) break;
+    }
+  }
+  if (!best) return null;
+  const tri = hfFaceTriangle(best);
+  if (!tri) return null;
+  const [A, B, C] = tri.map(i => best.uvs[i]);
+  const [P, Q, R] = tri.map(i => best.pts[i]);
+  const det = (B.u - A.u) * (C.v - A.v) - (C.u - A.u) * (B.v - A.v);
+  const s = ((uv.u - A.u) * (C.v - A.v) - (C.u - A.u) * (uv.v - A.v)) / det;
+  const t = ((B.u - A.u) * (uv.v - A.v) - (uv.u - A.u) * (B.v - A.v)) / det;
+  return v3(
+    P.x + (Q.x - P.x) * s + (R.x - P.x) * t,
+    P.y + (Q.y - P.y) * s + (R.y - P.y) * t,
+    (P.z || 0) + ((Q.z || 0) - (P.z || 0)) * s + ((R.z || 0) - (P.z || 0)) * t
+  );
+}
+
+/** Inverse of materialPointAt: which spot of the sheet is at 3D point `p` on `face`? */
+export function materialUVOnFace(face, p) {
+  const tri = face ? hfFaceTriangle(face) : null;
+  if (!tri || !p) return null;
+  const [A, B, C] = tri.map(i => face.pts[i]);
+  const [ua, ub, uc] = tri.map(i => face.uvs[i]);
+  const ab = [B.x - A.x, B.y - A.y, (B.z || 0) - (A.z || 0)];
+  const ac = [C.x - A.x, C.y - A.y, (C.z || 0) - (A.z || 0)];
+  const ap = [p.x - A.x, p.y - A.y, (p.z || 0) - (A.z || 0)];
+  const d3 = (m, n) => m[0] * n[0] + m[1] * n[1] + m[2] * n[2];
+  const bb = d3(ab, ab), cc = d3(ac, ac), bc = d3(ab, ac);
+  const det = bb * cc - bc * bc;
+  if (Math.abs(det) < 1e-12) return null;
+  const pb = d3(ap, ab), pc = d3(ap, ac);
+  const s = (pb * cc - pc * bc) / det;
+  const t = (pc * bb - pb * bc) / det;
+  const clamp01 = (x) => Math.max(0, Math.min(1, x));
+  return {
+    u: clamp01(ua.u + (ub.u - ua.u) * s + (uc.u - ua.u) * t),
+    v: clamp01(ua.v + (ub.v - ua.v) * s + (uc.v - ua.v) * t),
+  };
+}
+
+/**
+ * Trajectory of one sheet spot over t = 0..1 of any animation (planar, kinematic or
+ * hinge). Returns { samples: [{ t, p }], travel } where travel is the largest 3D
+ * displacement from the start, or null if the spot cannot be followed.
+ */
+export function sampleMaterialPath(facesAt, uv, count = 24) {
+  const samples = [];
+  let travel = 0;
+  for (let i = 0; i <= count; i++) {
+    const t = i / count;
+    const p = materialPointAt(facesAt(t), uv);
+    if (!p) return null;
+    samples.push({ t, p });
+    travel = Math.max(travel, Math.hypot(p.x - samples[0].p.x, p.y - samples[0].p.y, p.z - samples[0].p.z));
+  }
+  return { samples, travel };
+}
+
+/** Snapshots of the sheet through one step, shared by every spot we want to follow. */
+export function sampleHandFrames(facesAt, count = 96) {
+  return Array.from({ length: count + 1 }, (_, i) => facesAt(i / count));
+}
+
+/** Remember a spot by the face corners around it. */
+function hfAnchorSpot(face, faceIdx, p) {
+  const vert = face.pts.findIndex(q => Math.hypot(q.x - p.x, q.y - p.y, (q.z || 0) - (p.z || 0)) < 1e-4);
+  if (vert >= 0) return { faceIdx, tri: [vert, vert, vert], s: 0, t: 0 };
+  let best = 0, tri = null;
+  const [A] = face.pts;
+  for (let a = 1; a < face.pts.length - 1; a++) {
+    const ar = hfLen(cross(sub(face.pts[a], A), sub(face.pts[a + 1], A)));
+    if (ar > best) { best = ar; tri = [0, a, a + 1]; }
+  }
+  if (!tri || best < 1e-9) return null;
+  const ab = sub(face.pts[tri[1]], A), ac = sub(face.pts[tri[2]], A), ap = sub(v3(p.x, p.y, p.z || 0), A);
+  const bb = dot(ab, ab), cc = dot(ac, ac), bc = dot(ab, ac), pb = dot(ap, ab), pc = dot(ap, ac);
+  const det = bb * cc - bc * bc;
+  if (Math.abs(det) < 1e-12) return null;
+  return { faceIdx, tri, s: (pb * cc - pc * bc) / det, t: (pc * bb - pb * bc) / det };
+}
+
+function hfLen(a) {
+  return Math.hypot(a.x, a.y, a.z);
+}
+
+function hfSpotFromAnchor(faces, an) {
+  const f = faces[an.faceIdx];
+  if (!f || an.tri.some(i => i >= f.pts.length)) return null;
+  const [A, B, C] = an.tri.map(i => f.pts[i]);
+  return v3(
+    A.x + (B.x - A.x) * an.s + (C.x - A.x) * an.t,
+    A.y + (B.y - A.y) * an.s + (C.y - A.y) * an.t,
+    (A.z || 0) + ((B.z || 0) - (A.z || 0)) * an.s + ((C.z || 0) - (A.z || 0)) * an.t
+  );
+}
+
+/** The face corner closest to p, if any lies within maxD. */
+function hfNearestVertexAnchor(faces, p, maxD) {
+  let best = null, bestD = maxD;
+  faces.forEach((f, faceIdx) => f.pts.forEach((q, i) => {
+    const d = Math.hypot(q.x - p.x, q.y - p.y, (q.z || 0) - (p.z || 0));
+    if (d < bestD) { bestD = d; best = { faceIdx, tri: [i, i, i], s: 0, t: 0 }; }
+  }));
+  return best;
+}
+
+/**
+ * Follow a spot of face `faceIdx` through the frames by the face corners around it. Used for
+ * the hand-modelled 3D techniques, whose texture coordinates do not mark sheet positions.
+ * Where the model re-cuts its faces the spot is picked up again at the place it had reached.
+ */
+export function trackSpotPath(frames, faceIdx, p) {
+  if (!frames?.[0]?.[faceIdx]) return null;
+  let anchor = hfAnchorSpot(frames[0][faceIdx], faceIdx, p);
+  if (!anchor) return null;
+  const n = frames.length - 1;
+  const samples = [];
+  let travel = 0;
+  for (let i = 0; i <= n; i++) {
+    let q = hfSpotFromAnchor(frames[i], anchor);
+    const prev = samples.length ? samples[samples.length - 1].p : null;
+    if (prev && (!q || hfLen(sub(q, prev)) > 0.7)) {
+      const again = hfNearestVertexAnchor(frames[i], prev, 0.35);
+      if (!again) break; // tucked away for good: the hand has carried it as far as it goes
+      anchor = again;
+      q = hfSpotFromAnchor(frames[i], anchor);
+    }
+    samples.push({ t: i / n, p: q });
+    travel = Math.max(travel, hfLen(sub(q, samples[0].p)));
+  }
+  return samples.length > 2 ? { samples, travel } : null;
+}
+
+/**
+ * The corner a hand should take hold of in this step: the suggested one if it really gets
+ * carried along, otherwise the corner that travels furthest. Returns { p, path } with the
+ * outward part of its path, or null when nothing moves.
+ */
+export function pickCarryCorner(frames, suggested, pathOf) {
+  const seen = [];
+  (frames?.[0] || []).forEach((f, faceIdx) => f.pts.forEach((p, i) => {
+    const path = pathOf(f, faceIdx, i);
+    if (!path) return;
+    // Stacked sheets share corners: remember the sheet that moves
+    const same = seen.find(s => hfLen(sub(s.p, p)) < 0.02);
+    if (!same) seen.push({ p: v3(p.x, p.y, p.z || 0), path });
+    else if (path.travel > same.path.travel) same.path = path;
+  }));
+  const most = Math.max(0, ...seen.map(s => s.path.travel));
+  if (most < 0.12) return null;
+  const near = suggested && seen.find(s => hfLen(sub(s.p, suggested)) < 0.03);
+  const pick = near && near.path.travel > most * 0.55
+    ? near
+    // Ties go to the corner nearest the person sitting at the table
+    : seen.reduce((m, s) => (s.path.travel - s.p.y * 0.02 > m.path.travel - m.p.y * 0.02 ? s : m));
+  return { p: pick.p, path: outwardPath(pick.path) };
+}
+
+/**
+ * The part of a path the hand really carries: up to the point furthest from the start. Many
+ * steps fold and open again; the way back is the paper's own business. Pauses, while other
+ * parts of the model move, are skipped so the paper never seems stuck to the finger.
+ */
+export function outwardPath({ samples, travel }) {
+  let far = 0;
+  samples.forEach((s, i) => {
+    if (hfLen(sub(s.p, samples[0].p)) > hfLen(sub(samples[far].p, samples[0].p)) + 1e-3) far = i;
+  });
+  const out = samples.slice(0, Math.max(2, far + 1));
+  const moving = out.filter((s, i) => i === out.length - 1 || hfLen(sub(out[i + 1].p, s.p)) > 0.003);
+  return { samples: moving.length > 1 ? moving : out, travel };
+}
+
+/** How much of the way (0..1, as the crow flies) the spot has been carried at time t. */
+export function carriedFraction({ samples, travel }, t) {
+  const at = samples.reduce((m, s) => (Math.abs(s.t - t) < Math.abs(m.t - t) ? s : m));
+  return travel > 1e-6 ? Math.min(1, hfLen(sub(at.p, samples[0].p)) / travel) : 0;
+}
+
+export function projectHandPath(path, cam, w, h) {
+  return path.samples.map(({ t, p }) => {
+    const s = projectPoint(worldToCamera(p, cam), w, h);
+    return { t, x: s.x, y: s.y };
+  });
+}
+
+/**
+ * Position along a projected path closest to the finger. The search stays within
+ * `window` of the previous position so a path that doubles back (fold & unfold)
+ * never teleports, and going forward wins ties.
+ */
+export function closestOnHandPath(scr, x, y, prevT = 0, window = 0.3) {
+  let best = { t: prevT, distPx: Infinity, score: Infinity };
+  for (let i = 0; i + 1 < scr.length; i++) {
+    const a = scr[i], b = scr[i + 1];
+    if (b.t < prevT - window || a.t > prevT + window) continue;
+    const dx = b.x - a.x, dy = b.y - a.y;
+    const L2 = dx * dx + dy * dy;
+    const k = L2 > 1e-9 ? Math.max(0, Math.min(1, ((x - a.x) * dx + (y - a.y) * dy) / L2)) : 0;
+    const t = a.t + (b.t - a.t) * k;
+    if (t < prevT - window || t > prevT + window) continue;
+    const distPx = Math.hypot(x - (a.x + dx * k), y - (a.y + dy * k));
+    const score = distPx + Math.abs(t - prevT) * 6;
+    if (score < best.score) best = { t, distPx, score };
+  }
+  return best;
+}
+
+/**
+ * Where the hand holds the swinging flap. A quick hand (or a slow screen) can cover most of
+ * the arc between two samples, so when nothing nearby fits, the whole arc is searched.
+ * `off` is how far the pull points away from the route, in degrees.
+ */
+export function trackHandSwing(scr, x, y, startX, startY, prevT, homeT, reach) {
+  let hit = closestOnHandPath(scr, x, y, prevT, 0.36);
+  if (hit.distPx > reach) {
+    const far = closestOnHandPath(scr, x, y, prevT, 1);
+    if (far.distPx < Math.min(reach, hit.distPx * 0.5)) hit = far;
+  }
+  const at = (t) => {
+    const f = Math.max(0, Math.min(1, t)) * (scr.length - 1), i = Math.min(scr.length - 2, Math.floor(f));
+    return { x: scr[i].x + (scr[i + 1].x - scr[i].x) * (f - i), y: scr[i].y + (scr[i + 1].y - scr[i].y) * (f - i) };
+  };
+  const home = at(homeT);
+  let off = 180;
+  const aims = [scr[0], scr[scr.length - 1]];
+  // Well along the arc, the arc itself is the direction to compare with
+  if (hit.distPx < reach) aims.push(at(hit.t));
+  for (const aim of aims) {
+    const ex = aim.x - home.x, ey = aim.y - home.y;
+    if (Math.hypot(ex, ey) > 18) off = Math.min(off, handAngleBetween(x - startX, y - startY, ex, ey));
+  }
+  return { t: hit.t, distPx: hit.distPx, off };
+}
+
+/** How far a projected path bows away from the straight line between its ends (px). */
+export function handPathSag(scr) {
+  if (!scr || scr.length < 3) return 0;
+  const a = scr[0], b = scr[scr.length - 1];
+  const L = Math.hypot(b.x - a.x, b.y - a.y);
+  if (L < 1) return Math.max(...scr.map(s => Math.hypot(s.x - a.x, s.y - a.y)));
+  return Math.max(...scr.map(s => Math.abs((s.x - a.x) * (b.y - a.y) - (s.y - a.y) * (b.x - a.x)) / L));
+}
+
+// ---------------------------------------------------------------------------
+// 1. Pinching an edge
+// ---------------------------------------------------------------------------
+
+/**
+ * Nearest graspable paper edge (raw border or folded ridge) to the finger.
+ * `isHidden(px, py, layerKey)` lets the caller reject edges covered by other layers.
+ */
+export function findPaperEdgeGrab(paperItems, sx, sy, radiusPx, cam, isHidden = null) {
+  if (!Array.isArray(paperItems)) return null;
+  let best = null;
+  for (let i = paperItems.length - 1; i >= 0; i--) {
+    const it = paperItems[i];
+    if (it.isSpine || !it.origFace || it.isBendStrip) continue;
+    if (sx < it.minX - radiusPx || sx > it.maxX + radiusPx || sy < it.minY - radiusPx || sy > it.maxY + radiusPx) continue;
+    const scr = it.scrPts;
+    const kinds = it.edgeKinds || [];
+    for (let e = 0; e < scr.length; e++) {
+      if (kinds[e] !== 'border' && kinds[e] !== 'fold') continue;
+      const j = (e + 1) % scr.length;
+      const a = scr[e], b = scr[j];
+      const dx = b.x - a.x, dy = b.y - a.y;
+      const L2 = dx * dx + dy * dy;
+      if (L2 < 64) continue;
+      let k = Math.max(0, Math.min(1, ((sx - a.x) * dx + (sy - a.y) * dy) / L2));
+      const L = Math.sqrt(L2);
+      const A = it.origFace.pts[e], B = it.origFace.pts[j];
+      // Along an edge running away from the eye, equal screen steps are not equal paper steps
+      const za = worldToCamera(v3(A.x, A.y, A.z || 0), cam).z, zb = worldToCamera(v3(B.x, B.y, B.z || 0), cam).z;
+      const paperK = () => (k * za) / (zb * (1 - k) + k * za);
+      // Pinching near the middle of an edge means the middle: both halves then match up
+      const midK = zb / (za + zb);
+      if (Math.abs(k - midK) * L < Math.min(12, L * 0.12)) k = midK;
+      const px = a.x + dx * k, py = a.y + dy * k;
+      const distPx = Math.hypot(sx - px, sy - py);
+      if (distPx > radiusPx) continue;
+      // Nearest edge wins; for coincident edges in a stack the front-most sheet wins
+      if (best && distPx > best.distPx - 0.75) continue;
+      if (isHidden && isHidden(px, py, it.layerKey)) continue;
+      const s = paperK();
+      best = {
+        distPx,
+        kind: kinds[e],
+        face: it.origFace,
+        layer: it.origFace.layer ?? 0,
+        a: v3(A.x, A.y, A.z || 0),
+        b: v3(B.x, B.y, B.z || 0),
+        pt: v3(A.x + (B.x - A.x) * s, A.y + (B.y - A.y) * s, (A.z || 0) + ((B.z || 0) - (A.z || 0)) * s),
+        scr: { x: px, y: py },
+        scrDir: { x: dx / L, y: dy / L },
+      };
+    }
+  }
+  return best;
+}
+
+/**
+ * A fresh fold still springs up a little, so the flap is drawn just off the place where it
+ * belongs. Move a pinched edge to its pressed-flat position, and where two sheets meet there
+ * take the upper one, as fingers would. `shown` is the same edge as currently drawn.
+ */
+export function restingEdgeGrab(grab, drawnFaces, restFaces, viewSign = 1) {
+  const spot = (p) => {
+    const uv = materialUVOnFace(grab.face, p);
+    return uv && materialPointAt(restFaces, uv);
+  };
+  const P = spot(grab.pt), A = spot(grab.a), B = spot(grab.b);
+  if (!P || !A || !B) return grab;
+  const len = (m, n) => Math.hypot(n.x - m.x, n.y - m.y, (n.z || 0) - (m.z || 0));
+  const AB = len(A, B);
+  if (AB < 1e-6) return grab;
+  let best = null;
+  for (const f of restFaces) {
+    if (!f?.uvs || f.uvs.length !== f.pts.length) continue;
+    for (let i = 0; i < f.pts.length; i++) {
+      const a = f.pts[i], b = f.pts[(i + 1) % f.pts.length];
+      const L = len(a, b);
+      if (L < 1e-6 || len(a, P) + len(P, b) - L > 1e-4) continue;
+      const along = Math.abs(((b.x - a.x) * (B.x - A.x) + (b.y - a.y) * (B.y - A.y) + ((b.z || 0) - (a.z || 0)) * ((B.z || 0) - (A.z || 0))) / (L * AB));
+      if (along < 0.9999) continue;
+      if (!best || (f.layer || 0) * viewSign > (best.face.layer || 0) * viewSign) best = { face: f, a, b };
+    }
+  }
+  if (!best) return grab;
+  const drawn = (p) => {
+    const uv = materialUVOnFace(best.face, p);
+    return (uv && materialPointAt(drawnFaces, uv)) || p;
+  };
+  return {
+    ...grab,
+    face: best.face,
+    layer: best.face.layer ?? 0,
+    a: v3(best.a.x, best.a.y, best.a.z || 0),
+    b: v3(best.b.x, best.b.y, best.b.z || 0),
+    pt: P,
+    shown: { a: drawn(best.a), b: drawn(best.b), pt: drawn(P), face: { pts: best.face.pts.map(drawn) } },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 2. Lining edges up
+// ---------------------------------------------------------------------------
+
+function hfPointInPoly(x, y, pts) {
+  let inside = false;
+  for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+    const a = pts[i], b = pts[j];
+    if (((a.y > y) !== (b.y > y)) && (x < ((b.x - a.x) * (y - a.y)) / (b.y - a.y + 1e-15) + a.x)) inside = !inside;
+  }
+  return inside;
+}
+
+/** Unique straight lines (edges and old creases) lying flat on the table, collinear pieces merged. */
+export function collectFlatPaperLines(faces, limit = 64) {
+  const lines = [];
+  for (const f of faces || []) {
+    const n = f.pts.length;
+    for (let i = 0; i < n; i++) {
+      const a = f.pts[i], b = f.pts[(i + 1) % n];
+      if (Math.abs(a.z || 0) > 0.02 || Math.abs(b.z || 0) > 0.02) continue;
+      const L = Math.hypot(b.x - a.x, b.y - a.y);
+      if (L < 0.06) continue;
+      const dx = (b.x - a.x) / L, dy = (b.y - a.y) / L;
+      let host = null;
+      for (const ln of lines) {
+        if (Math.abs(ln.dx * dy - ln.dy * dx) > 0.004) continue;
+        if (Math.abs((a.x - ln.x) * -ln.dy + (a.y - ln.y) * ln.dx) > 0.006) continue;
+        const ta = (a.x - ln.x) * ln.dx + (a.y - ln.y) * ln.dy;
+        const tb = (b.x - ln.x) * ln.dx + (b.y - ln.y) * ln.dy;
+        if (Math.max(ta, tb) < ln.t0 - 0.01 || Math.min(ta, tb) > ln.t1 + 0.01) continue;
+        ln.t0 = Math.min(ln.t0, ta, tb);
+        ln.t1 = Math.max(ln.t1, ta, tb);
+        host = ln;
+        break;
+      }
+      if (!host) lines.push({ x: a.x, y: a.y, dx, dy, t0: 0, t1: L });
+    }
+  }
+  lines.sort((p, q) => (q.t1 - q.t0) - (p.t1 - p.t0));
+  return lines.slice(0, limit).map((ln) => {
+    const a = v3(ln.x + ln.dx * ln.t0, ln.y + ln.dy * ln.t0, 0);
+    const b = v3(ln.x + ln.dx * ln.t1, ln.y + ln.dy * ln.t1, 0);
+    // Paper on both sides near the middle => an old crease (or a layer edge) to fold along
+    const mx = (a.x + b.x) * 0.5, my = (a.y + b.y) * 0.5;
+    const onPaper = (s) => (faces || []).some(f => hfPointInPoly(mx - ln.dy * s, my + ln.dx * s, f.pts));
+    return { a, b, interior: onPaper(0.012) && onPaper(-0.012) };
+  });
+}
+
+/** The middle line of the sheet running alongside a pinched edge (for gate folds judged by eye). */
+export function middleLineAlong(edge, center, reach) {
+  const L = Math.hypot(edge.b.x - edge.a.x, edge.b.y - edge.a.y) || 1;
+  const dx = ((edge.b.x - edge.a.x) / L) * reach, dy = ((edge.b.y - edge.a.y) / L) * reach;
+  return { a: v3(center.x - dx, center.y - dy, 0), b: v3(center.x + dx, center.y + dy, 0), interior: false, center: true };
+}
+
+/**
+ * Where should the pinched spot S land so the paper lines up exactly?
+ *  - 'edge': the pinched edge lands on another edge / crease (crease = their bisector)
+ *  - 'scar': the paper folds along a crease that is already there
+ *  - 'center': the pinched edge lands on the invisible middle line of the sheet
+ * `grabEdges` are the edge(s) held by the hand: one for an edge pinch, two for a corner.
+ */
+export function computeHandAlignTargets(S, grabEdges, lines) {
+  const out = [];
+  const push = (kind, x, y, line) => {
+    if (Math.hypot(x - S.x, y - S.y) < 0.08) return;
+    const dup = out.find(o => Math.hypot(o.x - x, o.y - y) < 0.012);
+    if (dup) {
+      if (kind === 'scar') { dup.kind = 'scar'; dup.line = line; }
+      return;
+    }
+    out.push({ kind, x, y, line });
+  };
+  for (const T of lines || []) {
+    const tx = T.b.x - T.a.x, ty = T.b.y - T.a.y;
+    const tl = Math.hypot(tx, ty);
+    if (tl < 1e-6) continue;
+    const ux = tx / tl, uy = ty / tl;
+    const onSegment = (x, y) => {
+      const k = (x - T.a.x) * ux + (y - T.a.y) * uy;
+      return k > -0.02 && k < tl + 0.02;
+    };
+    const along = (S.x - T.a.x) * ux + (S.y - T.a.y) * uy;
+    const foot = { x: T.a.x + ux * along, y: T.a.y + uy * along };
+    if (T.interior) push('scar', 2 * foot.x - S.x, 2 * foot.y - S.y, T);
+
+    for (const L of grabEdges || []) {
+      const lx = L.b.x - L.a.x, ly = L.b.y - L.a.y;
+      const ll = Math.hypot(lx, ly);
+      if (ll < 1e-6) continue;
+      const vx = lx / ll, vy = ly / ll;
+      const cr = vx * uy - vy * ux;
+      if (Math.abs(cr) < 0.026) {
+        // Parallel lines meet edge-to-edge straight across
+        if (onSegment(foot.x, foot.y)) push(T.center ? 'center' : 'edge', foot.x, foot.y, T);
+        continue;
+      }
+      // Lines that cross at O swing around O, so S keeps its distance from O
+      const k = ((T.a.x - S.x) * uy - (T.a.y - S.y) * ux) / cr;
+      const ox = S.x + vx * k, oy = S.y + vy * k;
+      const r = Math.abs(k);
+      if (r < 0.05 || r > 8) continue;
+      for (const sgn of [1, -1]) {
+        const x = ox + ux * r * sgn, y = oy + uy * r * sgn;
+        if (onSegment(x, y)) push('edge', x, y, T);
+      }
+    }
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// 4. Letting go of a swinging flap
+// ---------------------------------------------------------------------------
+
+/** Angle a flap is set down at: common angles are easy to hit, others keep 5° steps. */
+export function snapStandingAngle(deg) {
+  for (const a of [30, 45, 60, 90, 120, 135, 150]) if (Math.abs(deg - a) <= 5) return a;
+  return Math.max(15, Math.min(165, Math.round(deg / 5) * 5));
+}
+
+/**
+ * Final fold angle after the hand lets go (0 = open, 180 = flat folded).
+ * Pausing before letting go leaves the flap standing there; a moving hand carries it
+ * the rest of the way, and a half-hearted pull falls back.
+ */
+export function resolveHingeRelease({ deg, startDeg, held }) {
+  if (deg <= 12) return 0;
+  if (deg >= 168) return 180;
+  if (held) return snapStandingAngle(deg);
+  const opening = deg <= startDeg;
+  const span = opening ? startDeg : 180 - startDeg;
+  const done = span > 1 ? Math.abs(deg - startDeg) / span : 0;
+  if (done < 0.42) return startDeg;
+  return opening ? 0 : 180;
+}
+
+// ---------------------------------------------------------------------------
+// 5. Running a fingertip along the ridge
+// ---------------------------------------------------------------------------
+
+const HF_RUB_BINS = 28;
+
+export function createCreaseRub(segs) {
+  return { segs: segs.map(s => ({ ...s, bins: new Uint8Array(HF_RUB_BINS), last: null })), coverage: 0 };
+}
+
+/** Mark the stretch of ridge the fingertip just passed over; returns true if it touched. */
+export function advanceCreaseRub(rub, x, y, tolPx = 26) {
+  let touched = false;
+  let marked = 0, total = 0;
+  for (const s of rub.segs) {
+    const dx = s.s2.x - s.s1.x, dy = s.s2.y - s.s1.y;
+    const L = Math.hypot(dx, dy) || 1;
+    const k = ((x - s.s1.x) * dx + (y - s.s1.y) * dy) / (L * L);
+    const perp = Math.abs((x - s.s1.x) * dy - (y - s.s1.y) * dx) / L;
+    if (perp <= tolPx && k > -0.12 && k < 1.12) {
+      const b = Math.max(0, Math.min(HF_RUB_BINS - 1, Math.floor(k * HF_RUB_BINS)));
+      const from = s.last === null ? b : s.last;
+      for (let i = Math.min(from, b); i <= Math.max(from, b); i++) s.bins[i] = 1;
+      s.last = b;
+      touched = true;
+    } else {
+      s.last = null;
+    }
+    for (const m of s.bins) marked += m * L;
+    total += HF_RUB_BINS * L;
+  }
+  rub.coverage = total > 0 ? marked / total : 0;
+  return touched;
+}
+
+/** Contiguous pressed stretches of a ridge as [from, to] fractions (for drawing). */
+export function rubbedSpans(seg) {
+  const spans = [];
+  for (let i = 0; i < seg.bins.length; i++) {
+    if (!seg.bins[i]) continue;
+    const start = i;
+    while (i + 1 < seg.bins.length && seg.bins[i + 1]) i++;
+    spans.push([start / seg.bins.length, (i + 1) / seg.bins.length]);
+  }
+  return spans;
+}
+
+/** The part of a crease line that really is a ridge: from its first to its last vertex on the paper. */
+export function ridgeOnPaper(line, faces, tol = 2e-3) {
+  const dx = line.p2.x - line.p1.x, dy = line.p2.y - line.p1.y;
+  const L = Math.hypot(dx, dy);
+  if (L < 1e-9) return null;
+  let lo = null, hi = null;
+  for (const f of faces || []) {
+    for (const p of f.pts) {
+      if (Math.abs((p.x - line.p1.x) * dy - (p.y - line.p1.y) * dx) / L > tol) continue;
+      const k = ((p.x - line.p1.x) * dx + (p.y - line.p1.y) * dy) / L;
+      if (!lo || k < lo.k) lo = { k, p };
+      if (!hi || k > hi.k) hi = { k, p };
+    }
+  }
+  if (!lo || hi.k - lo.k < 1e-3) return null;
+  return { p1: v3(lo.p.x, lo.p.y, lo.p.z || 0), p2: v3(hi.p.x, hi.p.y, hi.p.z || 0) };
+}
+
+/** Is the finger moving along the ridge (rub) rather than away from it (lift the paper)? */
+export function isRubMotion(segs, dx, dy) {
+  const L = Math.hypot(dx, dy);
+  if (L < 1) return false;
+  return (segs || []).some((s) => {
+    const sx = s.s2.x - s.s1.x, sy = s.s2.y - s.s1.y;
+    const sl = Math.hypot(sx, sy) || 1;
+    return Math.abs(dx * sx + dy * sy) / (L * sl) > 0.8;
+  });
+}
+
+// ---------------------------------------------------------------------------
+// 6. Turning the sheet in the hands
+// ---------------------------------------------------------------------------
+
+/** Desk view: the sheet lies on the table and you lean over its near edge. */
+export const HAND_HOME_PITCH = -0.4;
+
+/**
+ * Where the sheet comes to rest after it was turned. A sideways flick turns it over. A flat
+ * sheet cannot balance on its edge: it drops back, or over once it was turned far enough.
+ * A model with standing parts stays exactly as held, unless it was only nudged.
+ * vx is in px/ms. Returns { yaw, pitch, flipped } or null.
+ */
+export function resolveTurnRelease({ yaw, pitch, startYaw, vx, vy, dx, flat = false }) {
+  const face = Math.round(startYaw / Math.PI);
+  if (Math.abs(vx) > 0.75 && Math.abs(vx) > Math.abs(vy) * 1.4 && Math.abs(dx) > 40) {
+    return { yaw: (face + (vx > 0 ? -1 : 1)) * Math.PI, pitch: HAND_HOME_PITCH, flipped: true };
+  }
+  if (flat) {
+    const turned = yaw - face * Math.PI;
+    const over = Math.abs(turned) > 0.9 ? Math.max(1, Math.round(Math.abs(turned) / Math.PI)) * Math.sign(turned) : 0;
+    return { yaw: (face + over) * Math.PI, pitch: HAND_HOME_PITCH, flipped: over % 2 !== 0 };
+  }
+  const near = Math.round(yaw / Math.PI);
+  if (Math.abs(yaw - near * Math.PI) < 0.24 && Math.abs(pitch - HAND_HOME_PITCH) < 0.24) {
+    return { yaw: near * Math.PI, pitch: HAND_HOME_PITCH, flipped: near !== face };
+  }
+  return null;
+}
+
+/** 1 when looking straight at the sheet on the desk, fading to 0 as it is lifted edge-on. */
+export function deskVisibility(cam) {
+  const dx = cam.eye.x - cam.target.x, dy = cam.eye.y - cam.target.y, dz = cam.eye.z - cam.target.z;
+  const c = Math.abs(dz) / (Math.hypot(dx, dy, dz) || 1);
+  const t = Math.max(0, Math.min(1, (c - 0.6) / 0.22));
+  return t * t * (3 - 2 * t);
+}
+
+export function handAngleBetween(ax, ay, bx, by) {
+  const la = Math.hypot(ax, ay), lb = Math.hypot(bx, by);
+  if (la < 1e-6 || lb < 1e-6) return 180;
+  return Math.acos(Math.max(-1, Math.min(1, (ax * bx + ay * by) / (la * lb)))) * HF_DEG;
+}

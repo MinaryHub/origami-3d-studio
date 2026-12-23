@@ -155,7 +155,7 @@
 
         <!-- Mode 2: Free Fold Studio Panel -->
         <div id="panel-free" class="sidebar-scroll" style="display:none;">
-          <!-- 1. Tool: unified Fold (corner drag + line draw) or Cut -->
+          <!-- 1. Tool: fold by hand, draw a crease line, or cut -->
           <section class="panel-group">
             <div class="section-label">
               <span data-i18n="secInteract">Tool</span>
@@ -164,10 +164,14 @@
                 <span data-i18n="foldGuideBtn">How to Fold</span>
               </button>
             </div>
-            <div class="interact-seg tool-seg tool-seg-duo">
-              <button class="interact-btn active" data-interact="smart" data-i18n-title="interactSmartTitle" title="Drag a corner to fold directly, or draw a crease line and tap a side">
+            <div class="interact-seg tool-seg tool-seg-trio">
+              <button class="interact-btn active" data-interact="hand" data-i18n-title="interactHandTitle" title="Pinch any edge or corner and fold it like real paper (H)">
+                <svg class="seg-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 11.5V5a1.6 1.6 0 0 1 3.2 0v5.5"/><path d="M12.2 10.5V9.2a1.5 1.5 0 0 1 3 0v1.6"/><path d="M15.2 10.8v-.6a1.5 1.5 0 0 1 3 0v4.6a5.7 5.7 0 0 1-5.7 5.7h-.9a5.6 5.6 0 0 1-4.5-2.3l-2.8-3.9a1.55 1.55 0 0 1 2.3-2.1L9 13.6"/></svg>
+                <span data-i18n="interactHand">By Hand</span>
+              </button>
+              <button class="interact-btn" data-interact="smart" data-i18n-title="interactSmartTitle" title="Draw a crease line, then tap a side to fold (D)">
                 <svg class="seg-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19 19 5" stroke-dasharray="3 3"/><path d="M5 19 5 9l4-4h10" stroke-width="1.6"/><circle cx="19" cy="5" r="2.2"/></svg>
-                <span data-i18n="interactSmart">Fold</span>
+                <span data-i18n="interactSmart">Draw Line</span>
               </button>
               <button class="interact-btn" data-interact="cut" data-i18n-title="interactCutTitle" title="Cut the paper along a straight line">
                 <svg class="seg-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="6" r="2.8"/><circle cx="6" cy="18" r="2.8"/><path d="M20 4 8.2 15.8M14.6 14.6 20 20M8.2 8.2 12 12"/></svg>
@@ -558,7 +562,7 @@
 
           <!-- Free Studio Quick Row -->
           <div id="mob-bar-free" class="mob-bar-row" style="display:none;">
-            <button id="mob-interact-toggle" class="mob-pill-accent">Fold</button>
+            <button id="mob-interact-toggle" class="mob-pill-accent">Hand</button>
             <button id="mob-fold-dir" class="mob-pill-dir">Front ▲</button>
             <button id="mob-unfold" class="mob-pill-unfold" data-i18n="mobUnfold" aria-label="Unfold last fold" disabled>Unfold</button>
             <button id="mob-undo" class="mob-icon-btn" aria-label="Undo" data-i18n-title="quickUndoTitle" title="Undo">↩</button>
@@ -873,6 +877,7 @@
         <div class="sc-row"><span class="sc-keys"><kbd>Dbl-Click</kbd></span><span data-i18n="scDblClick">Reset &amp; auto-frame camera</span></div>
         <div class="sc-row"><span class="sc-keys"><kbd>R</kbd></span><span data-i18n="scCamReset">Reset camera view</span></div>
         <div class="sc-row"><span class="sc-keys"><kbd>1</kbd>–<kbd>5</kbd></span><span data-i18n="scCamPresets">3D / Front / Side / Top / Back view</span></div>
+        <div class="sc-row"><span class="sc-keys"><kbd>H</kbd> / <kbd>D</kbd> / <kbd>C</kbd></span><span data-i18n="scTools">By Hand / Draw Line / Cut</span></div>
         <div class="sc-row"><span class="sc-keys"><kbd>V</kbd> / <kbd>M</kbd></span><span data-i18n="scValleyMtn">Switch Valley / Mountain fold</span></div>
         <div class="sc-row"><span class="sc-keys"><kbd>T</kbd></span><span data-i18n="scLayerToggle">Toggle All Layers ↔ Single Flap (1 Layer)</span></div>
         <div class="sc-row"><span class="sc-keys"><kbd>Shift</kbd> + Drag</span><span data-i18n="scShiftDrag">Flip Valley ↔ Mountain while dragging</span></div>

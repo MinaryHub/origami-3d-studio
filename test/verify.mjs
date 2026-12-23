@@ -12,9 +12,36 @@ import {
   PAPER_MATERIALS, getPaperMaterial, createSpringState, stepDampedSpring,
   computeSpringbackDeg, applyCreaseMemoryRelief, OrigamiXPBDSolver, solveInextensibleDeform,
 } from '../src/paperPhysics.js';
+import {
+  materialPointAt, materialUVOnFace, sampleMaterialPath, sampleHandFrames, trackSpotPath, pickCarryCorner,
+  carriedFraction, projectHandPath, closestOnHandPath, trackHandSwing, handPathSag, findPaperEdgeGrab, restingEdgeGrab, collectFlatPaperLines,
+  middleLineAlong, computeHandAlignTargets, snapStandingAngle, resolveHingeRelease, createCreaseRub,
+  advanceCreaseRub, rubbedSpans, ridgeOnPaper, isRubMotion, HAND_HOME_PITCH, resolveTurnRelease, deskVisibility,
+} from '../src/handFold.js';
+import { UI_STRINGS } from '../src/i18n.js';
 
 let passed = 0;
 let failed = 0;
+
+/** Canvas 2D context that swallows every call, for render smoke tests. */
+function makeMockCtx(W = 900, H = 650) {
+  const noop = () => {};
+  const grad = { addColorStop: noop };
+  const api = {
+    createLinearGradient: () => grad,
+    createRadialGradient: () => grad,
+    createPattern: () => null,
+    getTransform: () => ({ a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 }),
+    measureText: (txt) => ({ width: String(txt || '').length * 6.5 }),
+    getImageData: () => ({ data: new Uint8ClampedArray(4) }),
+    putImageData: noop,
+    canvas: { width: W, height: H },
+  };
+  return new Proxy(api, {
+    get: (t, p) => (p in t ? t[p] : noop),
+    set: (t, p, v) => { t[p] = v; return true; },
+  });
+}
 
 function assert(cond, msg) {
   if (cond) {
@@ -2285,25 +2312,6 @@ console.log('\n=== 31. Stacked Drag Scope: Single-Sheet vs Whole-Stack Unfold Hi
 console.log('\n=== 32. Direct On-Paper Manipulation, Practice Corner-Drag & 3D Surface Realism (v2.9.0) ===');
 {
   const W = 800, H = 600;
-  const makeMockCtx = () => {
-    const noop = () => {};
-    const grad = { addColorStop: noop };
-    const api = {
-      createLinearGradient: () => grad,
-      createRadialGradient: () => grad,
-      createPattern: () => null,
-      getTransform: () => ({ a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 }),
-      measureText: (txt) => ({ width: String(txt || '').length * 6.5 }),
-      getImageData: () => ({ data: new Uint8ClampedArray(4) }),
-      putImageData: noop,
-      canvas: { width: W, height: H },
-    };
-    return new Proxy(api, {
-      get: (t, p) => (p in t ? t[p] : noop),
-      set: (t, p, v) => { t[p] = v; return true; },
-    });
-  };
-
   // 32a. Practice Mode corner-drag hint extraction & gesture matching
   const boat = ORIGAMI_CATALOG.find(m => m.id === 'model-boat');
   const tlBoat = compilePlanarTimeline(boat.paper, boat.steps);
@@ -2387,6 +2395,201 @@ console.log('\n=== 32. Direct On-Paper Manipulation, Practice Corner-Drag & 3D S
     }
   }
   console.log('  [OK] Practice corner-drag, 1-click 3D pre-crease pick, Pull-3D handle & surface embossing verified');
+}
+
+// ============================================================================
+console.log('\n=== 33. Fold by Hand: Pinch, Align, Swing, Rub, Turn & Carry-Along Practice (v2.10.0) ===');
+{
+  const W = 900, H = 650;
+  const near = (a, b, tol = 1e-6) => Math.hypot(a.x - b.x, a.y - b.y, (a.z || 0) - (b.z || 0)) < tol;
+  const deskCam = { yaw: 0, pitch: HAND_HOME_PITCH, distance: 4.4, target: { x: 0, y: 0, z: 0 } };
+  const flat = { width: 2, height: 2 };
+  const book = { type: 'valley', p1: [0, 1.5], p2: [0, -1.5], side: 1, angleDeg: 180, layerScope: 'all' };
+  const tlBook = compilePlanarTimeline(flat, [book]);
+  const bookFlap = tlBook.finalState.faces.find(f => f.uvs.some(q => q.u > 0.9));
+
+  // 33a. A spot of the sheet keeps its identity between 3D and sheet coordinates
+  for (const f of tlBook.finalState.faces) {
+    const c = { x: 0, y: 0, z: 0 };
+    f.pts.forEach(p => { c.x += p.x / f.pts.length; c.y += p.y / f.pts.length; c.z += (p.z || 0) / f.pts.length; });
+    const uv = materialUVOnFace(f, c);
+    assert(uv && near(materialPointAt([f], uv), c, 1e-6), '33a: UV <-> 3D round trip');
+  }
+  assert(materialPointAt(tlBook.finalState.faces, { u: 3, v: 3 }) === null, '33a: spot outside the sheet is rejected');
+
+  // 33b. The held flap travels a half circle around its crease
+  const swing = sampleMaterialPath((k) => tlBook.compiledSteps[0].evaluate(0, { progress: k, bend: false }).faces, { u: 1, v: 0.5 }, 36);
+  assert(swing && swing.travel > 1.95, '33b: flap edge swings from one side to the other');
+  assert(swing.samples.every(({ p }) => Math.abs(Math.hypot(p.x, p.z) - 1) < 1e-3), '33b: every sample stays on the arc');
+  assert(Math.abs(swing.samples[18].p.z) > 0.99, '33b: halfway the flap stands upright');
+  const front = buildCamera(0, 0, 4.4), desk = buildCamera(0, HAND_HOME_PITCH, 4.4);
+  assert(handPathSag(projectHandPath(swing, front, W, H)) < 1, '33b: seen square on, the arc is a straight stroke');
+  const deskScr = projectHandPath(swing, desk, W, H);
+  assert(handPathSag(deskScr) > 20, '33b: from the desk the arc bows');
+  let ht = 0;
+  for (const q of deskScr) ht = closestOnHandPath(deskScr, q.x + 3, q.y - 3, ht, 0.36).t;
+  assert(ht > 0.97, '33b: finger following the arc brings the flap all the way over');
+  // A quick hand skips most of the arc between two samples and still holds the flap
+  const grip = deskScr[36], at = (k) => deskScr[k];
+  for (const k of [30, 24, 18, 12, 6, 1]) {
+    const s = trackHandSwing(deskScr, at(k).x + 2, at(k).y - 2, grip.x, grip.y, 1, 1, 26);
+    assert(Math.abs(s.t - k / 36) < 0.05 && s.distPx < 26 && s.off < 42, `33b: one jump to ${k * 5} deg keeps hold of the flap`);
+  }
+  const away = trackHandSwing(deskScr, grip.x + 20, grip.y + 160, grip.x, grip.y, 1, 1, 26);
+  assert(away.off > 42 || away.distPx > 26 + handPathSag(deskScr), '33b: pulling off the arc makes a new fold instead');
+
+  // 33c. Release: rest flat, rest open, stay standing or fall back
+  assert(resolveHingeRelease({ deg: 5, startDeg: 180, held: false }) === 0, '33c: opened flap stays open');
+  assert(resolveHingeRelease({ deg: 90, startDeg: 180, held: true }) === 90, '33c: held flap stays standing');
+  assert(resolveHingeRelease({ deg: 60, startDeg: 180, held: false }) === 0, '33c: past the turning point it falls open');
+  assert(resolveHingeRelease({ deg: 150, startDeg: 180, held: false }) === 180, '33c: a half-hearted pull falls back');
+  assert(resolveHingeRelease({ deg: 160, startDeg: 90, held: false }) === 180, '33c: a standing flap can be pushed flat');
+  for (let d = 13; d < 168; d++) {
+    const st = snapStandingAngle(d);
+    assert(st > 0 && st < 180 && Math.abs(st - d) <= 5, `33c: standing angle ${d} -> ${st}`);
+  }
+
+  // 33d. Paper lines up with edges, old creases and the middle of the sheet
+  const sheet = createInitialPaper(2, 2, 0);
+  const rightEdge = { a: { x: 1, y: -1, z: 0 }, b: { x: 1, y: 1, z: 0 } };
+  const S = { x: 1, y: 0.3, z: 0 };
+  const plain = computeHandAlignTargets(S, [rightEdge], collectFlatPaperLines(sheet.faces));
+  assert(plain.some(q => q.kind === 'edge' && near(q, { x: -1, y: 0.3 })), '33d: book fold lands edge on edge');
+  const mid = computeHandAlignTargets(S, [rightEdge], [middleLineAlong(rightEdge, { x: 0, y: 0 }, 1)]);
+  assert(mid.some(q => q.kind === 'center' && near(q, { x: 0, y: 0.3 })), '33d: gate fold lands on the middle line');
+  const tlDiag = compilePlanarTimeline(flat, [{ type: 'precrease', p1: [-1, -1], p2: [1, 1], side: 1 }]);
+  const kite = computeHandAlignTargets(S, [rightEdge], collectFlatPaperLines(tlDiag.finalState.faces));
+  const onDiag = kite.find(q => q.kind === 'edge' && Math.abs(q.x - q.y) < 1e-6);
+  assert(!!onDiag && Math.abs(Math.hypot(1 - onDiag.x, 1 - onDiag.y) - 0.7) < 1e-6, '33d: kite fold lays the edge on the diagonal');
+  assert(kite.some(q => q.kind === 'scar' && near(q, { x: 0.3, y: 1 })), '33d: paper can be refolded along its old crease');
+
+  // 33e. Any edge can be pinched, the front sheet first, never a hidden one or the middle of the paper
+  const ctxMock = makeMockCtx();
+  const draw = (frame, extra = {}) => renderOrigami3D(ctxMock, W, H, { creases: [], guides: [], ...frame }, { camera: deskCam, desk: { half: 1.6, alpha: 1 }, ...extra });
+  const camFlat = draw(sheet);
+  const scrOf = (p, cam) => projectPoint(worldToCamera(p, cam), W, H);
+  for (const p of [{ x: 1, y: 0.4, z: 0 }, { x: -1, y: -0.3, z: 0 }, { x: 0.2, y: 1, z: 0 }, { x: -0.6, y: -1, z: 0 }]) {
+    const q = scrOf(p, camFlat);
+    const g = findPaperEdgeGrab(camFlat.paperItems, q.x + 2, q.y - 2, 18, camFlat);
+    assert(g && near(g.pt, p, 0.02), `33e: edge pinched at ${p.x},${p.y}`);
+  }
+  const centre = scrOf({ x: 0, y: 0, z: 0 }, camFlat);
+  assert(findPaperEdgeGrab(camFlat.paperItems, centre.x, centre.y, 18, camFlat) === null, '33e: the middle of the paper is not an edge');
+  const camBook = draw(tlBook.finalState);
+  const onFlap = scrOf({ x: -1, y: 0.3, z: 0 }, camBook);
+  const gFlap = findPaperEdgeGrab(camBook.paperItems, onFlap.x, onFlap.y, 18, camBook);
+  assert(gFlap && gFlap.layer === bookFlap.layer, '33e: of two stacked edges the upper sheet is taken');
+  assert(findPaperEdgeGrab(camBook.paperItems, onFlap.x, onFlap.y, 18, camBook, () => true) === null, '33e: covered edges cannot be taken');
+  // A springy fold is drawn slightly open; the pinch still takes the flap, from its pressed-flat place
+  const springy = tlBook.compiledSteps[0].evaluate(0, { progress: 0.967, bend: true });
+  const camSpring = draw(springy);
+  const drawnFaces = camSpring.paperItems.filter(it => it.origFace && !it.isSpine).map(it => it.origFace);
+  const flapUv = { u: 1, v: 0.65 };
+  const lifted = materialPointAt(springy.faces, flapUv);
+  assert(lifted.z > 0.05, '33e: the springy flap really is lifted');
+  for (const [what, p] of [['the lifted flap', lifted], ['the sheet right under it', { x: -1, y: 0.3, z: 0 }]]) {
+    const q = scrOf(p, camSpring);
+    const raw = findPaperEdgeGrab(camSpring.paperItems, q.x, q.y, 18, camSpring);
+    const g = raw && restingEdgeGrab(raw, drawnFaces, tlBook.finalState.faces, 1);
+    assert(g && g.layer === bookFlap.layer, `33e: pinching ${what} takes the flap`);
+    // Along the edge the finger touches whatever is drawn there; across it the place must be exact
+    assert(g && Math.abs(g.pt.y - 0.3) < 0.08 && Math.abs(g.pt.x + 1) < 1e-6 && Math.abs(g.pt.z) < 1e-6, `33e: pinching ${what} starts from its resting place`);
+    assert(g && near(g.shown.pt, { ...lifted, y: g.pt.y }, 1e-3), `33e: pinching ${what} highlights the flap where it is drawn`);
+  }
+
+  // 33f. Rubbing along the ridge
+  const ridge = ridgeOnPaper({ p1: { x: 0, y: 9, z: 0 }, p2: { x: 0, y: -9, z: 0 } }, tlBook.finalState.faces);
+  assert(ridge && Math.abs(Math.abs(ridge.p1.y) - 1) < 1e-6 && Math.abs(Math.abs(ridge.p2.y) - 1) < 1e-6, '33f: ridge ends where the paper ends');
+  const seg = { s1: { x: 100, y: 100 }, s2: { x: 100, y: 400 } };
+  const rub = createCreaseRub([seg]);
+  assert(!advanceCreaseRub(rub, 300, 200) && rub.coverage === 0, '33f: rubbing beside the ridge does nothing');
+  advanceCreaseRub(rub, 104, 110); advanceCreaseRub(rub, 98, 250);
+  assert(rub.coverage > 0.4 && rub.coverage < 0.6, '33f: half rubbed is half pressed');
+  assert(rubbedSpans(rub.segs[0]).length === 1, '33f: pressed part is one stretch');
+  advanceCreaseRub(rub, 101, 400);
+  assert(rub.coverage > 0.9, '33f: the whole ridge is pressed');
+  assert(isRubMotion([seg], 3, 40) && !isRubMotion([seg], 40, 3), '33f: along the ridge rubs, across it lifts');
+
+  // 33g. Turning the sheet over
+  const turn = (o) => resolveTurnRelease({ yaw: 0, pitch: HAND_HOME_PITCH, startYaw: 0, vx: 0, vy: 0, dx: 0, flat: true, ...o });
+  assert(turn({ yaw: -0.6 }).yaw === 0 && !turn({ yaw: -0.6 }).flipped, '33g: a small push drops back');
+  assert(Math.abs(turn({ yaw: -1.2 }).yaw + Math.PI) < 1e-9 && turn({ yaw: -1.2 }).flipped, '33g: far enough, a flat sheet falls over');
+  assert(turn({ yaw: -0.3, vx: 1.4, dx: 80 }).flipped, '33g: a flick turns it over');
+  assert(Math.abs(turn({ yaw: -Math.PI - 1.2, startYaw: -Math.PI }).yaw + 2 * Math.PI) < 1e-9, '33g: and over again to the front');
+  assert(turn({ yaw: -1.2, flat: false }) === null, '33g: a standing model stays as held');
+  assert(deskVisibility(desk) > 0.99 && deskVisibility(buildCamera(Math.PI, HAND_HOME_PITCH, 4.4)) > 0.99, '33g: desk under both sides');
+  assert(deskVisibility(buildCamera(Math.PI / 2, 0, 4.4)) === 0, '33g: no desk when the sheet is held edge-on');
+
+  // 33h. Every catalogue step can be carried through by hand: a straight stroke from the glowing corner completes it
+  let carried = 0, still = 0;
+  for (const m of ORIGAMI_CATALOG) {
+    const kin = typeof m.evaluate === 'function';
+    const comp = kin ? null : compilePlanarTimeline(m.paper || flat, m.steps);
+    for (let i = 0; i < m.steps.length; i++) {
+      const facesAt = (k) => (kin ? m.evaluate(i, k * 0.999) : comp.evaluate(i, k * 0.999)).faces;
+      const frames = sampleHandFrames(facesAt);
+      const hint = extractPracticeCornerHint({ faces: frames[0] }, extractStepPracticeGuides(m, i, comp));
+      const carry = pickCarryCorner(frames, hint?.fromPt, (f, fi, j) => (kin
+        ? trackSpotPath(frames, fi, f.pts[j])
+        : sampleMaterialPath((k) => frames[Math.round(k * (frames.length - 1))], f.uvs[j], frames.length - 1)));
+      if (!carry) { still++; continue; }
+      const { samples } = carry.path;
+      assert(samples.every((q, k) => k === 0 || (q.t > samples[k - 1].t && near(q.p, samples[k - 1].p, 0.7))),
+        `33h: ${m.id} step ${i + 1} path is continuous`);
+      const scr = projectHandPath(carry.path, buildCamera(0.52, 0.38, 4.7), W, H);
+      const A = scr[0], B = scr[scr.length - 1];
+      let t = samples[0].t;
+      for (let k = 1; k <= 16; k++) t = closestOnHandPath(scr, A.x + ((B.x - A.x) * k) / 16, A.y + ((B.y - A.y) * k) / 16, t, 1).t;
+      assert(carriedFraction(carry.path, t) >= 0.5, `33h: ${m.id} step ${i + 1} completes by hand`);
+      carried++;
+    }
+  }
+  assert(carried > 100 && still <= 3, `33h: ${carried} steps carried by hand, ${still} without visibly moving paper`);
+
+  // 33i. All hand cues draw in both themes and from both sides
+  for (const isDark of [false, true]) {
+    for (const yaw of [0, Math.PI]) {
+      const camera = { ...deskCam, yaw };
+      for (const phase of [0.05, 0.3, 0.45, 0.6, 0.9]) {
+        draw(sheet, { camera, isDark, coachMark: { hand: true, phase, labels: ['a', 'b'], halfW: 1, halfH: 1, rotationDeg: 45, paperColor: '#fff' } });
+      }
+      const cam = draw(tlBook.finalState, {
+        camera, isDark,
+        freeOverlay: {
+          interactMode: 'hand', snapPoints: [], clock: 1.2,
+          hoverEdge: { a: { x: -1, y: -1, z: 0 }, b: { x: -1, y: 1, z: 0 }, pt: { x: -1, y: 0, z: 0 }, layer: 1, inwardDir: { x: 1, y: 0, z: 0 } },
+          rubHint: [{ s1: { x: 100, y: 100 }, s2: { x: 100, y: 300 } }],
+          creaseRub: { pointer: { x: 100, y: 200 }, pressed: [{ ...ridge, k0: 0, k1: 0.5 }] },
+        },
+      });
+      assert(cam.paperItems.length >= 2, '33i: hand cues render');
+      draw(tlBook.finalState, {
+        camera, isDark,
+        freeOverlay: {
+          interactMode: 'drag', snapPoints: [], dragStart: S, dragCurrent: { x: 0, y: 0.3, z: 0 }, dragPointer: { x: 300, y: 300 },
+          dragGripEdge: true, alignLine: { a: { x: 0, y: -1, z: 0 }, b: { x: 0, y: 1, z: 0 } }, swingArc: swing.samples.map(q => q.p), dragIsUnfold: true,
+        },
+      });
+    }
+  }
+
+  // 33j. English and Korean cover the same texts; the bundle shares one scope, so names must be unique
+  const kinds = (o) => Object.fromEntries(Object.entries(o).map(([k, v]) => [k, typeof v]));
+  const en = kinds(UI_STRINGS.en), ko = kinds(UI_STRINGS.ko);
+  for (const k of Object.keys(en).filter(k => /hand|interact|coach|snapAlign|scTools/i.test(k))) assert(en[k] === ko[k], `33j: "${k}" exists in Korean`);
+  const appSrc = fs.readFileSync(new URL('../src/app.js', import.meta.url), 'utf8');
+  for (const [, k] of appSrc.matchAll(/\bt\('([A-Za-z0-9_]*[Hh]and[A-Za-z0-9_]*)'/g)) assert(k in UI_STRINGS.en, `33j: text "${k}" is defined`);
+  const buildSrc = fs.readFileSync(new URL('../build.js', import.meta.url), 'utf8');
+  const owner = new Map();
+  for (const [, rel] of buildSrc.matchAll(/'(src\/[A-Za-z0-9]+\.js)',/g)) {
+    const src = fs.readFileSync(new URL(`../${rel}`, import.meta.url), 'utf8');
+    for (const [, name] of src.matchAll(/^(?:export )?(?:async )?(?:function\*?|const|let|class) ([A-Za-z_$][\w$]*)/gm)) {
+      assert(!owner.has(name) || owner.get(name) === rel, `33j: top-level "${name}" in ${rel} clashes with ${owner.get(name)}`);
+      owner.set(name, rel);
+    }
+  }
+  assert(owner.size > 100, '33j: bundle modules scanned');
+  console.log(`  [OK] Pinch, align, swing, rub and turn verified; ${carried} catalogue steps can be carried through by hand`);
 }
 
 console.log(`\nSUMMARY: ${passed} passed, ${failed} failed`);

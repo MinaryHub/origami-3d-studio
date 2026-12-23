@@ -8,6 +8,7 @@ import {
   buildCamera, worldToCamera, projectPoint,
 } from './math3d.js';
 import { getPaperMaterial } from './paperPhysics.js';
+import { deskVisibility } from './handFold.js';
 
 export function hexToRgb(hex) {
   const clean = (hex || '#cf4436').replace('#', '');
@@ -1064,6 +1065,322 @@ function sortFacesBackToFront(items, view = null) {
 /**
  * Render a 3D origami frame onto a CanvasRenderingContext2D.
  */
+/** Desk mat under the sheet plus the contact shadow of every face, seen from either side. */
+function drawDeskSurface(ctx, width, height, cam, faces, half, alpha, isDark) {
+  const side = cam.eye.z >= cam.target.z ? 1 : -1;
+  let floor = Infinity;
+  for (const f of faces) for (const p of f.pts) floor = Math.min(floor, (p.z || 0) * side);
+  const deskZ = (floor - 0.012) * side;
+  const toScr = (x, y) => {
+    const c = worldToCamera(v3(x, y, deskZ), cam);
+    return c.z > 0.1 ? projectPoint(c, width, height) : null;
+  };
+  const roundedRect = (hx, hy, r) => {
+    const pts = [];
+    for (const [cx, cy, a0] of [[hx - r, hy - r, 0], [r - hx, hy - r, 1], [r - hx, r - hy, 2], [hx - r, r - hy, 3]]) {
+      for (let i = 0; i <= 6; i++) {
+        const a = (a0 + i / 6) * Math.PI * 0.5;
+        const q = toScr(cx + Math.cos(a) * r, cy + Math.sin(a) * r);
+        if (!q) return null;
+        pts.push(q);
+      }
+    }
+    return pts;
+  };
+  const trace = (pts) => {
+    ctx.moveTo(pts[0].x, pts[0].y);
+    for (let k = 1; k < pts.length; k++) ctx.lineTo(pts[k].x, pts[k].y);
+    ctx.closePath();
+  };
+
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  const mat = roundedRect(half * 1.12, half, 0.12);
+  if (mat) {
+    ctx.save();
+    ctx.shadowColor = isDark ? 'rgba(0, 0, 0, 0.5)' : 'rgba(90, 66, 40, 0.22)';
+    ctx.shadowBlur = 26;
+    ctx.shadowOffsetY = 12;
+    ctx.beginPath();
+    trace(mat);
+    ctx.fillStyle = isDark ? '#2f2c35' : '#e6dac7';
+    ctx.fill();
+    ctx.restore();
+    const seam = roundedRect(half * 1.12 - 0.05, half - 0.05, 0.085);
+    if (seam) {
+      ctx.beginPath();
+      trace(seam);
+      ctx.setLineDash([5, 4]);
+      ctx.lineWidth = 1;
+      ctx.strokeStyle = isDark ? 'rgba(255, 255, 255, 0.11)' : 'rgba(120, 90, 55, 0.26)';
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+  }
+
+  // Contact shadow: tight where the paper touches the desk, wider and softer as it is lifted
+  for (const [reach, blur, tone] of [[0.16, 3, isDark ? 0.42 : 0.2], [0.42, 13, isDark ? 0.34 : 0.15]]) {
+    ctx.save();
+    if ('filter' in ctx) ctx.filter = `blur(${blur}px)`;
+    ctx.fillStyle = isDark ? `rgba(0, 0, 0, ${tone})` : `rgba(66, 44, 22, ${tone})`;
+    ctx.beginPath();
+    for (const f of faces) {
+      const pts = [];
+      for (const p of f.pts) {
+        const d = 0.05 + Math.max(0, (p.z || 0) * side - floor);
+        const q = toScr(p.x + d * reach * 0.7 * side, p.y - d * reach);
+        if (!q) { pts.length = 0; break; }
+        pts.push(q);
+      }
+      if (pts.length < 3) continue;
+      let area2 = 0;
+      for (let k = 0; k < pts.length; k++) {
+        const a = pts[k], b = pts[(k + 1) % pts.length];
+        area2 += a.x * b.y - b.x * a.y;
+      }
+      if (Math.abs(area2) < 1) continue;
+      if (area2 < 0) pts.reverse();
+      trace(pts);
+    }
+    ctx.fill('nonzero');
+    ctx.restore();
+  }
+  ctx.restore();
+}
+
+/**
+ * A simple hand drawn with its index fingertip at (x, y). `pinch` brings the thumb up to
+ * the fingertip as if holding paper; `press` (0..1) shows contact pressure.
+ */
+function drawHandGlyph(ctx, x, y, { alpha = 1, scale = 1, pinch = false, press = 0 } = {}) {
+  if (alpha <= 0.01) return;
+  const bones = [
+    [0, 7, 1, 36, 6.2],
+    [12.5, 27, 12.5, 40, 5.8],
+    [23.5, 30, 23, 42, 5.5],
+    [33, 34, 32, 44, 4.9],
+    pinch ? [-7, 13, -6, 40, 5.4] : [-15, 31, -3, 46, 5.4],
+  ];
+  const strokeBones = (extra) => {
+    for (const [x1, y1, x2, y2, r] of bones) {
+      ctx.beginPath();
+      ctx.lineWidth = r * 2 + extra;
+      ctx.moveTo(x1, y1);
+      ctx.lineTo(x2, y2);
+      ctx.stroke();
+    }
+    ctx.beginPath();
+    ctx.lineWidth = 22 + extra;
+    ctx.moveTo(6, 49);
+    ctx.lineTo(25, 49);
+    ctx.stroke();
+  };
+  ctx.save();
+  ctx.globalAlpha *= alpha;
+  if (press > 0.01) {
+    ctx.beginPath();
+    ctx.arc(x, y, 8 + press * 9, 0, Math.PI * 2);
+    ctx.fillStyle = `rgba(255, 255, 255, ${(0.42 * press).toFixed(3)})`;
+    ctx.fill();
+  }
+  ctx.translate(x, y - 2);
+  ctx.rotate(-0.38);
+  ctx.scale(scale * (1 - press * 0.05), scale * (1 - press * 0.05));
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  // Outline first, fill on top: overlapping fingers merge into one clean silhouette
+  ctx.shadowColor = 'rgba(30, 18, 8, 0.28)';
+  ctx.shadowBlur = 9;
+  ctx.shadowOffsetY = 4;
+  ctx.strokeStyle = '#3b2f28';
+  strokeBones(3.4);
+  ctx.shadowColor = 'transparent';
+  ctx.strokeStyle = '#fffaf3';
+  strokeBones(0);
+  ctx.strokeStyle = 'rgba(59, 47, 40, 0.42)';
+  ctx.lineWidth = 1.2;
+  for (const lx of [6.4, 18, 28.4]) {
+    ctx.beginPath();
+    ctx.moveTo(lx, 31);
+    ctx.lineTo(lx, 42);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function drawHintPill(ctx, width, text, x, y, isDark) {
+  ctx.font = '650 12px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+  const bw = ctx.measureText(text).width + 20, bh = 26;
+  const bx = Math.min(width - bw - 10, Math.max(10, x - bw * 0.5));
+  const by = Math.max(54, y);
+  ctx.fillStyle = isDark ? 'rgba(250,250,249,0.94)' : 'rgba(28,25,23,0.9)';
+  roundRect(ctx, bx, by, bw, bh, 13);
+  ctx.fill();
+  ctx.fillStyle = isDark ? '#1c1917' : '#ffffff';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(text, bx + 10, by + bh * 0.5 + 0.5);
+}
+
+/** First-use demo: a hand folds a corner over, then an edge, on the user's own sheet. */
+function drawHandCoachOverlay(ctx, width, height, cam, coach, isDark) {
+  const { phase = 0, labels = [], halfW = 1, halfH = 1, rotationDeg = 0, paperColor = '#f7f1e3' } = coach;
+  const act = phase < 0.5 ? 0 : 1;
+  const t = (phase % 0.5) * 2;
+  const alpha = Math.min(1, t / 0.08) * Math.min(1, Math.max(0, (1 - t) / 0.12));
+  if (alpha <= 0.02) return;
+  const k = Math.max(0, Math.min(1, (t - 0.14) / 0.5));
+  const ease = k * k * (3 - 2 * k);
+  // Right-hand corner to the middle, then the right edge to the middle line
+  const S = act === 0 ? [halfW, -halfH] : [halfW, 0];
+  const T = act === 0 ? [halfW * 0.12, -halfH * 0.12] : [0, 0];
+  const P = [S[0] + (T[0] - S[0]) * ease, S[1] + (T[1] - S[1]) * ease];
+  const rad = (rotationDeg * Math.PI) / 180;
+  const cosR = Math.cos(rad), sinR = Math.sin(rad);
+  const side = cam.eye.z >= cam.target.z ? 1 : -1;
+  const scr = ([lx, ly], lift = 0) => projectPoint(
+    worldToCamera(v3(lx * cosR - ly * sinR, lx * sinR + ly * cosR, (0.012 + lift) * side), cam), width, height);
+
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  const nx = P[0] - S[0], ny = P[1] - S[1];
+  const n2 = nx * nx + ny * ny;
+  if (n2 > 1e-4) {
+    const c = ((P[0] + S[0]) * nx + (P[1] + S[1]) * ny) * 0.5;
+    const rect = [[-halfW, -halfH], [halfW, -halfH], [halfW, halfH], [-halfW, halfH]];
+    const flap = [];
+    for (let i = 0; i < 4; i++) {
+      const a = rect[i], b = rect[(i + 1) % 4];
+      const da = a[0] * nx + a[1] * ny - c, db = b[0] * nx + b[1] * ny - c;
+      if (da <= 0) flap.push(a);
+      if (da * db < 0) {
+        const m = da / (da - db);
+        flap.push([a[0] + (b[0] - a[0]) * m, a[1] + (b[1] - a[1]) * m]);
+      }
+    }
+    if (flap.length >= 3) {
+      const fillPoly = (pts) => {
+        ctx.beginPath();
+        pts.forEach((q, i) => (i ? ctx.lineTo(q.x, q.y) : ctx.moveTo(q.x, q.y)));
+        ctx.closePath();
+        ctx.fill();
+      };
+      ctx.fillStyle = isDark ? 'rgba(47, 44, 53, 0.9)' : 'rgba(230, 218, 199, 0.9)';
+      fillPoly(flap.map(q => scr(q)));
+      ctx.save();
+      ctx.shadowColor = 'rgba(40, 24, 10, 0.4)';
+      ctx.shadowBlur = 16 * (1 - ease) + 5;
+      ctx.shadowOffsetY = 8 * (1 - ease) + 2;
+      ctx.fillStyle = paperColor;
+      fillPoly(flap.map((q) => {
+        const d = (q[0] * nx + q[1] * ny - c) / n2;
+        return scr([q[0] - 2 * d * nx, q[1] - 2 * d * ny], 0.1 * (1 - ease));
+      }));
+      ctx.restore();
+    }
+  }
+  const tip = scr(P, 0.1 * (1 - ease));
+  const landed = Math.max(0, 1 - Math.abs(t - 0.74) / 0.1);
+  drawHandGlyph(ctx, tip.x, tip.y, { pinch: true, press: landed });
+  if (labels[act]) drawHintPill(ctx, width, labels[act], tip.x, tip.y - 54, isDark);
+  ctx.restore();
+}
+
+/** Idle and rubbing cues of the fold-by-hand mode. */
+function drawHandModeCues(ctx, width, height, cam, cues, isDark, layerThick) {
+  const { hoverEdge = null, rubHint = null, creaseRub = null, clock = 0, backColor = '#f7f1e3', accent = '#2563eb' } = cues;
+  const side = cam.eye.z >= cam.target.z ? 1 : -1;
+  const scr = (p, dz = 0) => projectPoint(worldToCamera(v3(p.x, p.y, (p.z || 0) + dz), cam), width, height);
+
+  // The edge under the pointer lifts a little, ready to be pinched
+  if (hoverEdge && hoverEdge.inwardDir) {
+    const { a, b, pt, inwardDir } = hoverEdge;
+    const L = Math.hypot(b.x - a.x, b.y - a.y, (b.z || 0) - (a.z || 0)) || 1;
+    const u = v3((b.x - a.x) / L, (b.y - a.y) / L, ((b.z || 0) - (a.z || 0)) / L);
+    const at = Math.hypot(pt.x - a.x, pt.y - a.y, (pt.z || 0) - (a.z || 0));
+    const reach = Math.min(0.3, L * 0.42);
+    const lo = Math.max(0, at - reach), hi = Math.min(L, at + reach);
+    const on = (d, inward = 0) => v3(
+      a.x + u.x * d + inwardDir.x * inward, a.y + u.y * d + inwardDir.y * inward, (a.z || 0) + u.z * d);
+    const z0 = (hoverEdge.layer || 0) * layerThick;
+    const e1 = scr(on(lo), z0), e2 = scr(on(hi), z0);
+    const lip = scr(on(at, 0.15), z0 + 0.07 * side);
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(e1.x, e1.y);
+    ctx.quadraticCurveTo(lip.x, lip.y, e2.x, e2.y);
+    ctx.closePath();
+    ctx.shadowColor = 'rgba(40, 26, 14, 0.38)';
+    ctx.shadowBlur = 7;
+    ctx.shadowOffsetY = 2;
+    ctx.fillStyle = backColor;
+    ctx.fill();
+    ctx.shadowColor = 'transparent';
+    ctx.lineWidth = 1.4;
+    ctx.strokeStyle = accent;
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // Ridge that is still springy: a fingertip slides along it to show what to do
+  if (rubHint && rubHint.length && !hoverEdge) {
+    const cyc = (clock / 2.6) % 1;
+    const go = Math.max(0, Math.min(1, (cyc - 0.12) / 0.6));
+    const fade = Math.min(1, cyc / 0.1) * Math.min(1, Math.max(0, (0.92 - cyc) / 0.14));
+    ctx.save();
+    ctx.lineCap = 'round';
+    for (const { s1, s2 } of rubHint) {
+      const tip = { x: s1.x + (s2.x - s1.x) * go, y: s1.y + (s2.y - s1.y) * go };
+      ctx.beginPath();
+      ctx.moveTo(s1.x, s1.y);
+      ctx.lineTo(s2.x, s2.y);
+      ctx.setLineDash([2, 7]);
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = 'rgba(207, 68, 54, 0.55)';
+      ctx.stroke();
+      ctx.setLineDash([]);
+      if (fade > 0.02 && go > 0) {
+        ctx.beginPath();
+        ctx.moveTo(s1.x, s1.y);
+        ctx.lineTo(tip.x, tip.y);
+        ctx.lineWidth = 4;
+        ctx.strokeStyle = `rgba(255, 255, 255, ${(0.75 * fade).toFixed(3)})`;
+        ctx.stroke();
+      }
+    }
+    const { s1, s2 } = rubHint[0];
+    drawHandGlyph(ctx, s1.x + (s2.x - s1.x) * go, s1.y + (s2.y - s1.y) * go, { alpha: Math.max(0, fade) * 0.95, scale: 0.86, press: 0.7 });
+    ctx.restore();
+  }
+
+  // Pressed stretches of the ridge glow behind the fingertip
+  if (creaseRub) {
+    ctx.save();
+    ctx.lineCap = 'round';
+    for (const sp of creaseRub.pressed || []) {
+      const at = (k) => scr(v3(sp.p1.x + (sp.p2.x - sp.p1.x) * k, sp.p1.y + (sp.p2.y - sp.p1.y) * k, (sp.p1.z || 0) + ((sp.p2.z || 0) - (sp.p1.z || 0)) * k));
+      const a = at(sp.k0), b = at(sp.k1);
+      for (const [lw, col] of [[9, 'rgba(207, 68, 54, 0.22)'], [3, '#fffaf3']]) {
+        ctx.beginPath();
+        ctx.moveTo(a.x, a.y);
+        ctx.lineTo(b.x, b.y);
+        ctx.lineWidth = lw;
+        ctx.strokeStyle = col;
+        ctx.stroke();
+      }
+    }
+    if (creaseRub.pointer) {
+      ctx.beginPath();
+      ctx.arc(creaseRub.pointer.x, creaseRub.pointer.y, 15, 0, Math.PI * 2);
+      ctx.fillStyle = isDark ? 'rgba(255, 255, 255, 0.16)' : 'rgba(207, 68, 54, 0.14)';
+      ctx.fill();
+      ctx.lineWidth = 1.6;
+      ctx.strokeStyle = '#cf4436';
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+}
+
 export function renderOrigami3D(ctx, width, height, frameData, options = {}) {
   const {
     camera = { yaw: 0.4, pitch: 0.38, distance: 4.6, target: v3(0, 0, 0) },
@@ -1076,6 +1393,7 @@ export function renderOrigami3D(ctx, width, height, frameData, options = {}) {
     showWireframe = false,
     showXRay = false,
     showShadow = true,
+    desk = null, // { half, alpha } lays the sheet on a desk mat (fold-by-hand view)
     transparentBg = false,
     freeOverlay = null,
     practiceOverlay = null,
@@ -1120,8 +1438,12 @@ export function renderOrigami3D(ctx, width, height, frameData, options = {}) {
   const frontRgb = hexToRgb(frontColor);
   const backRgb = hexToRgb(backColor);
 
-  // 2. Soft unified studio desk shadow projected neatly below the paper's actual vertical span
-  if (showShadow && faces.length > 0) {
+  // 2a. Fold-by-hand view: the sheet lies on a desk mat, lifted parts cast shadows onto it
+  const deskK = desk && faces.length > 0 ? deskVisibility(cam) * (desk.alpha ?? 1) : 0;
+  if (deskK > 0.01) drawDeskSurface(ctx, width, height, cam, faces, desk.half || 1.6, deskK, isDark);
+
+  // 2b. Soft unified studio desk shadow projected neatly below the paper's actual vertical span
+  if (showShadow && faces.length > 0 && deskK < 0.99) {
     let minY = Infinity, maxY = -Infinity;
     for (let i = 0; i < faces.length; i++) {
       const pts = faces[i].pts;
@@ -1133,6 +1455,7 @@ export function renderOrigami3D(ctx, width, height, frameData, options = {}) {
     const spanY = Math.max(0.4, maxY - minY);
     const floorY = minY - Math.max(0.24, Math.min(0.42, spanY * 0.18));
     ctx.save();
+    ctx.globalAlpha = 1 - deskK;
     if ('filter' in ctx) ctx.filter = 'blur(7px)';
     ctx.fillStyle = isDark ? 'rgba(0, 0, 0, 0.34)' : 'rgba(65, 48, 32, 0.135)';
     ctx.beginPath();
@@ -2532,7 +2855,9 @@ export function renderOrigami3D(ctx, width, height, frameData, options = {}) {
   }
 
   // 6c. First-visit 1-time animated onboarding coachmark on fresh Free Fold paper
-  if (coachMark) {
+  if (coachMark?.hand) {
+    drawHandCoachOverlay(ctx, width, height, cam, coachMark, isDark);
+  } else if (coachMark) {
     drawCoachMarkOverlay(ctx, width, height, cam, coachMark, isDark);
   }
 
@@ -2559,29 +2884,37 @@ function drawPracticeOverlay(ctx, width, height, cam, practice, isDark) {
       const adx = sTo.x - sFrom.x, ady = sTo.y - sFrom.y;
       const aLen = Math.hypot(adx, ady);
       if (aLen > 24) {
-        const ctrlX = (sFrom.x + sTo.x) * 0.5 - ady * 0.18;
-        const ctrlY = (sFrom.y + sTo.y) * 0.5 + adx * 0.18;
+        // The way the paper really goes when known, else a plain arc between the two spots
+        const route = Array.isArray(cornerHint.path) && cornerHint.path.length > 2
+          ? cornerHint.path.map(p => projectPoint(worldToCamera(p, cam), width, height))
+          : Array.from({ length: 25 }, (_, i) => {
+              const k = i / 24, j = 1 - k;
+              return {
+                x: j * j * sFrom.x + 2 * j * k * ((sFrom.x + sTo.x) * 0.5 - ady * 0.18) + k * k * sTo.x,
+                y: j * j * sFrom.y + 2 * j * k * ((sFrom.y + sTo.y) * 0.5 + adx * 0.18) + k * k * sTo.y,
+              };
+            });
+        const strokeRoute = () => {
+          ctx.beginPath();
+          route.forEach((q, i) => (i ? ctx.lineTo(q.x, q.y) : ctx.moveTo(q.x, q.y)));
+          ctx.stroke();
+        };
         ctx.save();
+        ctx.lineJoin = 'round';
         ctx.lineCap = 'round';
         // Soft contrast halo so the trajectory reads clearly even over red paper
-        ctx.beginPath();
         ctx.strokeStyle = isDark ? 'rgba(0, 0, 0, 0.55)' : 'rgba(255, 255, 255, 0.86)';
         ctx.lineWidth = 4.4;
-        ctx.moveTo(sFrom.x, sFrom.y);
-        ctx.quadraticCurveTo(ctrlX, ctrlY, sTo.x, sTo.y);
-        ctx.stroke();
-
-        ctx.beginPath();
+        strokeRoute();
         ctx.setLineDash([6, 4]);
         ctx.strokeStyle = '#0d9488';
         ctx.lineWidth = 2.3;
-        ctx.moveTo(sFrom.x, sFrom.y);
-        ctx.quadraticCurveTo(ctrlX, ctrlY, sTo.x, sTo.y);
-        ctx.stroke();
+        strokeRoute();
         ctx.setLineDash([]);
 
         // Directional arrowhead pointing into the landing ring
-        const tx = sTo.x - ctrlX, ty = sTo.y - ctrlY;
+        const back = route[Math.max(0, route.length - 5)];
+        const tx = sTo.x - back.x, ty = sTo.y - back.y;
         const tLen = Math.hypot(tx, ty);
         if (tLen > 1) {
           const tux = tx / tLen, tuy = ty / tLen;
@@ -2597,6 +2930,16 @@ function drawPracticeOverlay(ctx, width, height, cam, practice, isDark) {
           ctx.lineWidth = 1.1;
           ctx.stroke();
         }
+
+        // A hand carries the corner along the arrow, over and over
+        const cyc = (pulsePhase / 2.8) % 1;
+        const go = Math.max(0, Math.min(1, (cyc - 0.16) / 0.56));
+        const ez = go * go * (3 - 2 * go);
+        const at = ez * (route.length - 1);
+        const r0 = route[Math.floor(at)], r1 = route[Math.min(route.length - 1, Math.floor(at) + 1)];
+        const hx = r0.x + (r1.x - r0.x) * (at % 1);
+        const hy = r0.y + (r1.y - r0.y) * (at % 1);
+        const handAlpha = Math.min(1, cyc / 0.1) * Math.min(1, Math.max(0, (0.94 - cyc) / 0.14));
 
         // Target landing ring
         ctx.beginPath();
@@ -2622,6 +2965,7 @@ function drawPracticeOverlay(ctx, width, height, cam, practice, isDark) {
         ctx.strokeStyle = '#ffffff';
         ctx.lineWidth = 2.2;
         ctx.stroke();
+        drawHandGlyph(ctx, hx, hy, { alpha: handAlpha, scale: 0.92, pinch: true, press: go >= 1 ? 0.6 : 0 });
         ctx.restore();
       }
     }
@@ -2840,6 +3184,8 @@ function drawFreeStudioOverlay(ctx, width, height, cam, overlay, isDark, layerTh
     activeBisector = null, pleatLine1 = null, angleScrub = null, unfoldHold = null,
     cmPerUnit = 7.5, hoverCorner = null, ghostFoldFaces = null,
     backColor = '#f7f1e3', hoveredFlatCrease = null, pullHandle = null,
+    hoverEdge = null, alignLine = null, dragGripEdge = false, swingArc = null,
+    creaseRub = null, rubHint = null, clock = 0,
   } = overlay;
   cam.actionPillRects = [];
   cam.pullHandleRect = null;
@@ -3087,6 +3433,11 @@ function drawFreeStudioOverlay(ctx, width, height, cam, overlay, isDark, layerTh
     return;
   }
 
+  // ---- Hand mode: pinchable edge, springy ridge and fingertip rubbing cues ----
+  if (interactMode === 'hand') {
+    drawHandModeCues(ctx, width, height, cam, { hoverEdge, rubHint, creaseRub, clock, backColor, accent }, isDark, layerThick);
+  }
+
   // ---- Mode A: Direct Drag-to-Fold / Unfold visual cues ----
   if (interactMode === 'drag') {
     // 1. When idle (not dragging), show clean, occlusion-culled grab rings ONLY on visible corners & major edges
@@ -3132,6 +3483,40 @@ function drawFreeStudioOverlay(ctx, width, height, cam, overlay, isDark, layerTh
           if (!isTarget) continue; // minimal guides: only the target the corner snaps to
           drawSnapDot(pr, sp, isTarget, true);
         }
+      }
+
+      // The line the held edge (or old crease) is lined up with lights up on contact
+      if (alignLine && !dragCancelZone) {
+        const a = projectPoint(worldToCamera(alignLine.a, cam), width, height);
+        const b = projectPoint(worldToCamera(alignLine.b, cam), width, height);
+        ctx.save();
+        ctx.lineCap = 'round';
+        for (const [lw, col] of [[9, 'rgba(13, 148, 136, 0.28)'], [3.2, '#14b8a6']]) {
+          ctx.beginPath();
+          ctx.moveTo(a.x, a.y);
+          ctx.lineTo(b.x, b.y);
+          ctx.lineWidth = lw;
+          ctx.strokeStyle = col;
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
+
+      // Arc the held flap swings along on its crease
+      if (swingArc && swingArc.length > 2) {
+        ctx.save();
+        ctx.beginPath();
+        swingArc.forEach((p, i) => {
+          const q = projectPoint(worldToCamera(p, cam), width, height);
+          if (i) ctx.lineTo(q.x, q.y); else ctx.moveTo(q.x, q.y);
+        });
+        ctx.setLineDash([2, 6]);
+        ctx.lineCap = 'round';
+        ctx.lineWidth = 2.2;
+        ctx.strokeStyle = isDark ? 'rgba(94, 234, 212, 0.7)' : 'rgba(13, 148, 136, 0.62)';
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.restore();
       }
 
       // Dashed teal ghost target ring showing where this folded corner came from (pull here to unfold!)
@@ -3199,7 +3584,7 @@ function drawFreeStudioOverlay(ctx, width, height, cam, overlay, isDark, layerTh
       const sP = dragPointer || sB;
       const dLen = Math.hypot(sB.x - sA.x, sB.y - sA.y);
 
-      if (!dragCancelZone && !dragIsUnfold && dLen > 10) {
+      if (!dragCancelZone && !dragIsUnfold && dLen > 10 && !(dragGripEdge && alignLine)) {
         // Landing spot: soft "drop shadow" target where the corner will touch down
         ctx.save();
         const ringR = dragSnapped ? 11 : 8;

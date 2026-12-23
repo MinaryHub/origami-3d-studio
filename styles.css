@@ -2164,14 +2164,14 @@ html, body {
 }
 .panel-group .section-label { margin-bottom: 0; }
 
-/* Tool: clean 2-button primary bar (Fold / Cut) */
+/* Tool: 3-button primary bar (By Hand / Draw Line / Cut) */
 .interact-seg.tool-seg {
   grid-template-columns: repeat(4, 1fr);
   gap: 3px;
 }
-.interact-seg.tool-seg.tool-seg-duo {
-  grid-template-columns: repeat(2, 1fr);
-  gap: 6px;
+.interact-seg.tool-seg.tool-seg-trio {
+  grid-template-columns: 1.25fr 1fr 1fr;
+  gap: 5px;
 }
 .tool-seg .interact-btn {
   display: flex;
@@ -2181,12 +2181,11 @@ html, body {
   padding: 7px 2px 6px;
   font-size: 11px;
 }
-.tool-seg-duo .interact-btn {
-  flex-direction: row;
+.tool-seg-trio .interact-btn {
   justify-content: center;
-  gap: 7px;
-  padding: 9px 10px;
-  font-size: 12.5px;
+  gap: 4px;
+  padding: 8px 4px 7px;
+  font-size: 12px;
   font-weight: 650;
   border-radius: 9px;
 }
@@ -2218,7 +2217,7 @@ html, body {
 :root.dark .ctx-chip.ctx-flip:hover {
   background: rgba(248, 113, 113, 0.25);
 }
-:root.dark .tool-seg-duo .interact-btn.active {
+:root.dark .tool-seg-trio .interact-btn.active {
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.32);
 }
 .seg-ico {

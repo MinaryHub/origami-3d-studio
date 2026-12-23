@@ -6,7 +6,7 @@
 const DRAFT_KEY = 'origami3d_free_draft_v1';
 const GALLERY_KEY = 'origami3d_gallery_v1';
 const THEME_KEY = 'origami3d_theme_v1';
-const COACH_KEY = 'origami3d_coach_seen_v1';
+const COACH_KEY = 'origami3d_coach_seen_v2';
 const MAX_GALLERY_ITEMS = 24;
 
 const MAX_TEX_DATA_URL_LEN = 260000;

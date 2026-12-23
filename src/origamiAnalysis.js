@@ -7,7 +7,7 @@
  * Segment-segment intersection in 2D metric space.
  * Returns { t, u, x, y } if segments intersect strictly or near endpoints.
  */
-function segIntersect2D(ax, ay, bx, by, cx, cy, dx, dy) {
+function segIntersectParams2D(ax, ay, bx, by, cx, cy, dx, dy) {
   const rX = bx - ax, rY = by - ay;
   const sX = dx - cx, sY = dy - cy;
   const denom = rX * sY - rY * sX;
@@ -60,7 +60,7 @@ export function analyzeCreasePatternKawasaki(creases, paperAspect = 1) {
     const a = segs[i];
     for (let j = i + 1; j < segs.length; j++) {
       const b = segs[j];
-      const hit = segIntersect2D(a.x1, a.y1, a.x2, a.y2, b.x1, b.y1, b.x2, b.y2);
+      const hit = segIntersectParams2D(a.x1, a.y1, a.x2, a.y2, b.x1, b.y1, b.x2, b.y2);
       if (!hit) continue;
       if (hit.t > 1e-3 && hit.t < 1 - 1e-3) a.splits.push(hit.t);
       if (hit.u > 1e-3 && hit.u < 1 - 1e-3) b.splits.push(hit.u);
