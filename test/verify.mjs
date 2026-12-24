@@ -982,12 +982,12 @@ console.log('\n=== 20. Advanced Origami Skills: Inside/Outside Reverse, Sink, 2-
   // 1. Inside Reverse Fold on a 2-layer folded diagonal corner: tucks reversed tip INSIDE the pocket
   const inRevTl = compilePlanarTimeline({ width: 2, height: 2 }, [
     { type: 'valley', p1: [-1, 1], p2: [1, -1], side: 1, angleDeg: 180 },
-    { type: 'insideReverse', p1: [-0.8, 0.2], p2: [0.2, -0.8], side: -1, angleDeg: 180 },
+    { type: 'insideReverse', p1: [-1, 0], p2: [0, -1], side: -1, angleDeg: 180 },
   ]);
   assert(!inRevTl.compiledSteps[1].blocked, 'Inside Reverse Fold on 2-layer corner succeeds without block');
   assert(inRevTl.finalState.faces.length === 4, `Inside Reverse yields 4 faces (got ${inRevTl.finalState.faces.length})`);
   assert(Math.abs(uvAreaTotal(inRevTl.finalState.faces) - 1.0) < 1e-5, 'Inside Reverse preserves exact UV paper area');
-  // Stationary faces contain (1, -1); reversed tip faces contain (0.4, 0.4) (reflected (-1,-1) across x + y = -0.6)
+  // Stationary faces contain (1, -1); reversed tip faces contain (0, 0) (reflected (-1,-1) across x + y = -1)
   const inStayLayers = inRevTl.finalState.faces
     .filter(f => f.pts.some(p => Math.hypot(p.x - 1, p.y - (-1)) < 0.05))
     .map(f => f.layer).sort((a, b) => a - b);
@@ -1525,20 +1525,23 @@ console.log('\n=== 26. Interactive 3D Techniques: Squash, Petal, Tuck & Swivel (
   const stayBottom = squashMid.faces.some(f => f.pts.every(p => Math.abs(p.z || 0) < 0.01) && f.pts.some(p => p.y < -0.5));
   assert(stayBottom, '26a: squash keeps lower pocket layer flat while upper flap opens');
 
-  // 26b. Petal fold on a corner triangle splits into 3 rigid sub-triangles and blocks non-triangles
+  // 26b. Petal fold lifts the top flap of a Square Base; there is no pocket to open on a plain sheet
+  const kneeY = Math.SQRT1_2 * (Math.SQRT2 - 1), kneeX = Math.SQRT1_2 * (2 - Math.SQRT2);
   const tlPetal = compilePlanarTimeline({ width: 2, height: 2 }, [
-    { type: 'petal', foldDir: 'valley', p1: [0, 1], p2: [1, 0], side: 1, angleDeg: 180 },
+    { type: 'preliminaryBase' },
+    { type: 'petal', foldDir: 'valley', p1: [-kneeX, kneeY], p2: [kneeX, kneeY], side: -1, angleDeg: 180, layerScope: 'top' },
   ]);
-  const petalStep = tlPetal.compiledSteps[0];
-  assert(!petalStep.blocked, `26b: petal on corner triangle compiles unblocked (blocked=${petalStep.blocked})`);
-  assert(petalStep.endState.faces.length >= 4, `26b: petal produces stay + 3 sub-triangles (got ${petalStep.endState.faces.length})`);
+  const petalStep = tlPetal.compiledSteps[1];
+  assert(!petalStep.blocked, `26b: petal on a Square Base compiles unblocked (blocked=${petalStep.blocked})`);
   checkRigidUV(petalStep.endState.faces, 2, 2, '26b petal');
   assert(Math.abs(uvAreaTotal(petalStep.endState.faces) - 1.0) < 1e-4, '26b: petal preserves total UV area 1.0');
+  const petalTip = petalStep.endState.faces.flatMap(f => f.pts).reduce((m, q) => (q.y > m.y ? q : m));
+  assert(Math.hypot(petalTip.x, petalTip.y - (2 * kneeY + Math.SQRT1_2)) < 1e-3, `26b: the tip ends up mirrored above the hinge (${petalTip.y.toFixed(3)})`);
   const tlPetalBad = compilePlanarTimeline({ width: 2, height: 2 }, [
-    { type: 'petal', foldDir: 'valley', p1: [-1, 0], p2: [1, 0], side: 1, angleDeg: 180 },
+    { type: 'petal', foldDir: 'valley', p1: [0, 1], p2: [1, 0], side: 1, angleDeg: 180 },
   ]);
-  assert(tlPetalBad.compiledSteps[0].blocked === 'notTriangle',
-    `26b: petal blocks non-triangular quad region (got ${tlPetalBad.compiledSteps[0].blocked})`);
+  assert(tlPetalBad.compiledSteps[0].blocked === 'notPetal',
+    `26b: petal needs a pocket, not the corner of a single sheet (got ${tlPetalBad.compiledSteps[0].blocked})`);
 
   // 26c. Tuck fold slides moving flap strictly between lower and upper layers of a 2-layer pocket
   const tlTuck = compilePlanarTimeline({ width: 2, height: 2 }, [
@@ -2694,6 +2697,204 @@ console.log('\n=== 34. Only Shapes Real Paper Can Take ===');
     assert(UI_STRINGS.en[k] && UI_STRINGS.ko[k] && UI_STRINGS.en[k] !== UI_STRINGS.ko[k], `34f: "${k}" exists in both languages`);
   }
   console.log(`  [OK] Impossible folds refused, ${steps34} library steps still possible, pinched paper slides at its limit`);
+}
+
+console.log('\n=== 35. Technique Tools Only Make Shapes Real Paper Can Take ===');
+{
+  const crease = (p1, p2, side) => ({ type: 'valley', p1, p2, side, angleDeg: 180 });
+  const bases = {
+    sheet: [],
+    diagonal: [crease([-1, 1], [1, -1], 1)],
+    quarter: [crease([-1, 0], [1, 0], 1), crease([0, -1], [0, 1], 1)],
+    square: [{ type: 'preliminaryBase' }],
+    waterbomb: [{ type: 'waterbombBase' }],
+  };
+  const stateOf = Object.fromEntries(Object.entries(bases).map(([k, steps]) => {
+    const tl = compilePlanarTimeline({}, steps);
+    return [k, steps.length ? tl.finalState : createInitialPaper(2, 2, 0)];
+  }));
+  // Shared points of the sheet must stay in one place, wherever two faces meet
+  const widestTear = (faces) => {
+    let worst = 0;
+    for (const A of faces) {
+      for (const B of faces) {
+        if (A === B) continue;
+        A.uvs.forEach((q, i) => {
+          B.uvs.forEach((a, j) => {
+            const n = (j + 1) % B.uvs.length, b = B.uvs[n];
+            const len2 = (b.u - a.u) ** 2 + (b.v - a.v) ** 2;
+            if (len2 < 1e-8) return;
+            const k = ((q.u - a.u) * (b.u - a.u) + (q.v - a.v) * (b.v - a.v)) / len2;
+            if (k < 0 || k > 1 || Math.hypot(a.u + (b.u - a.u) * k - q.u, a.v + (b.v - a.v) * k - q.v) > 1e-5) return;
+            const P = B.pts[j], Q = B.pts[n], at = (c) => (P[c] || 0) + ((Q[c] || 0) - (P[c] || 0)) * k;
+            worst = Math.max(worst, Math.hypot(at('x') - A.pts[i].x, at('y') - A.pts[i].y, at('z') - (A.pts[i].z || 0)));
+          });
+        });
+      }
+    }
+    return worst;
+  };
+  const uvArea = (faces) => faces.reduce((sum, f) => sum + Math.abs(f.uvs.reduce((acc, a, i) => {
+    const b = f.uvs[(i + 1) % f.uvs.length];
+    return acc + a.u * b.v - b.u * a.v;
+  }, 0)) / 2, 0);
+  const checkReal = (c, label, steps = [0.25, 0.5, 0.75, 1]) => {
+    for (const p of steps) {
+      const faces = p === 1 ? c.endState.faces : c.evaluate(p, { progress: p, bend: false }).faces;
+      assert(widestTear(faces) < 8e-3, `35: ${label} at ${p}: nothing tears (${widestTear(faces).toFixed(4)})`);
+      assert(!paperPassesThroughItself(faces), `35: ${label} at ${p}: no sheet runs through another`);
+      assert(Math.abs(uvArea(faces) - 1) < 1e-4, `35: ${label} at ${p}: no paper is lost or doubled`);
+      const stretch = Math.max(...faces.flatMap(f => f.pts.map((q, i) => {
+        const j = (i + 1) % f.pts.length;
+        return Math.abs(dist(q, f.pts[j]) - 2 * Math.hypot(f.uvs[j].u - f.uvs[i].u, f.uvs[j].v - f.uvs[i].v));
+      })));
+      assert(stretch < 1e-4, `35: ${label} at ${p}: nothing stretches (${stretch.toFixed(5)})`);
+    }
+    assert(!stackOrderBroken(c.endState.faces), `35: ${label}: the sheets can lie in this order`);
+  };
+  const use = (type, base, p1, p2, tap, extra = {}) => {
+    const side = (tap[0] - p1[0]) * -(p2[1] - p1[1]) + (tap[1] - p1[1]) * (p2[0] - p1[0]) > 0 ? 1 : -1;
+    const single = ['rabbitEar', 'petal', 'tuck'].includes(type);
+    return compilePlanarStep(stateOf[base], {
+      type, foldDir: 'valley', p1, p2, side, angleDeg: 180, layerScope: single ? 'top' : 'all', offset: 0.2,
+      seedPoint: [...tap, 0], ...extra,
+    });
+  };
+
+  // 35a. The ways each tool is meant to be used work, and every moment of them is real paper
+  const natural = [
+    ['insideReverse', 'diagonal', [-0.6, 0.6], [-1, 0.2], [-0.95, 0.8]],
+    ['insideReverse', 'diagonal', [-0.5, 0.5], [-1, 0], [-0.95, 0.7]],
+    ['insideReverse', 'diagonal', [-1, 0], [0, -1], [-0.9, -0.9]],
+    ['outsideReverse', 'diagonal', [-0.6, 0.6], [-1, 0.2], [-0.95, 0.8]],
+    ['outsideReverse', 'diagonal', [-1, 0.2], [0.2, -1], [-0.9, -0.9]],
+    ['sink', 'quarter', [0.4, 0], [0, -0.4], [0.1, -0.1]],
+    ['sink', 'square', [-0.3, 0.4], [0.3, 0.4], [0, 0.55]],
+    ['sink', 'waterbomb', [-0.2, 0.3], [0.2, 0.3], [0, 0.4]],
+    ['squash', 'diagonal', [-0.5, 0.5], [-1, 0.5], [-0.95, 0.8]],
+    ['squash', 'diagonal', [0, 0], [-1, -1], [-0.8, 0.2]],
+    ['squash', 'quarter', [0, 0], [1, -1], [0.8, -0.3]],
+    ['squash', 'square', [0, 0.7071], [0, -0.7071], [0.4, 0]],
+    ['squash', 'waterbomb', [0, 0.5], [0, -0.5], [0.4, -0.3]],
+    ['petal', 'square', [-0.41421, 0.29289], [0.41421, 0.29289], [0, -0.4]],
+    ['petal', 'square', [-0.5, 0.2], [0.5, 0.2], [0, -0.4]],
+    ['petal', 'square', [-0.3, 0.4], [0.3, 0.4], [0, -0.4]],
+    ['petal', 'waterbomb', [-0.5, 0], [0.5, 0], [0, -0.4]],
+    ['tuck', 'square', [-0.3, -0.4], [0.3, -0.4], [0, -0.6]],
+    ['tuck', 'quarter', [0.7, 0], [0.7, -1], [0.9, -0.5]],
+    ['swivel', 'sheet', [-0.5, -1], [0.3, 1], [-0.8, 0]],
+    ['swivel', 'quarter', [0, -1], [0.5, 0], [0.1, -0.2]],
+    ['rabbitEar', 'sheet', [0, 1], [1, 0], [0.9, 0.9]],
+    ['rabbitEar', 'diagonal', [-1, -0.5], [-0.5, -1], [-0.9, -0.9]],
+    ['pleat', 'quarter', [0.5, -1], [0.5, 0], [0.9, -0.5]],
+    ['pleat', 'square', [-0.4, -0.2], [0.4, -0.2], [0, -0.5]],
+    ['pleat', 'square', [-0.4, -0.2], [0.4, -0.2], [0, -0.5], { layerScope: 'top' }],
+  ];
+  for (const [type, base, p1, p2, tap, extra] of natural) {
+    const label = `${type} on ${base} ${p1}→${p2}`;
+    const c = use(type, base, p1, p2, tap, extra);
+    assert(!c.blocked, `35a: ${label} can be folded (${c.blocked})`);
+    if (!c.blocked) checkReal(c, label);
+  }
+  for (const base of ['quarter', 'waterbomb']) {
+    const c = compilePlanarStep(stateOf[base], { type: 'pocketOpen' });
+    assert(!c.blocked, `35a: the pocket of the ${base} opens (${c.blocked})`);
+    checkReal(c, `pocketOpen on ${base}`);
+  }
+
+  // 35b. What real paper cannot do is refused, with a reason that fits
+  const refused = [
+    ['pocketSmall', use('insideReverse', 'diagonal', [-0.8, 0.2], [0.2, -0.8], [-0.9, -0.9]), 'a tip larger than its pocket'],
+    ['pocketSmall', use('outsideReverse', 'diagonal', [-0.5, 0.5], [-1, 0.5], [-0.95, 0.8]), 'a tip that cannot wrap around'],
+    ['notPetal', use('petal', 'square', [-0.7, 0], [0.7, 0], [0, -0.4]), 'a petal hinge below the side corners'],
+    ['notPetal', use('petal', 'diagonal', [-0.5, 0.5], [-1, 0.5], [-0.95, 0.8]), 'a petal without a pocket'],
+    ['notSquash', use('squash', 'waterbomb', [0, 0.5], [0.4142, -0.5], [0.1, -0.4]), 'a squash without a ridge to spread'],
+    ['tear', use('rabbitEar', 'square', [-0.6, -0.1], [0.6, -0.1], [0, -0.5]), 'a rabbit ear of joined sheets'],
+    ['tear', compilePlanarStep(stateOf.diagonal, { type: 'pocketOpen' }), 'opening a triangle that has no pocket'],
+    ['notPocket', compilePlanarStep(stateOf.square, { type: 'pocketOpen' }), 'opening a base that has no such pocket'],
+    ['notBoat', compilePlanarStep(stateOf.square, { type: 'shape3d', mode: 'boatHull' }), 'pulling a boat out of something else'],
+  ];
+  for (const [why, c, what] of refused) assert(c.blocked === why, `35b: ${what} is refused as "${why}" (got "${c.blocked}")`);
+
+  // 35c. Any line, any tool: either refused or real
+  let seed = 20261;
+  const rnd = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
+  const tools = ['pleat', 'insideReverse', 'outsideReverse', 'sink', 'rabbitEar', 'squash', 'petal', 'tuck', 'swivel'];
+  const keys = Object.keys(bases);
+  const folded = Object.fromEntries(tools.map(q => [q, 0]));
+  for (let n = 0; n < 1400; n++) {
+    const type = tools[n % tools.length], base = keys[Math.floor(rnd() * keys.length)];
+    const near = () => {
+      const pts = stateOf[base].faces[Math.floor(rnd() * stateOf[base].faces.length)].pts;
+      const i = Math.floor(rnd() * pts.length), a = pts[i], b = pts[(i + 1) % pts.length], k = [0, 0.5, rnd()][Math.floor(rnd() * 3)];
+      return [a.x + (b.x - a.x) * k, a.y + (b.y - a.y) * k];
+    };
+    const p1 = near(), p2 = near();
+    if (Math.hypot(p1[0] - p2[0], p1[1] - p2[1]) < 0.15) continue;
+    const c = compilePlanarStep(stateOf[base], {
+      type, foldDir: rnd() < 0.7 ? 'valley' : 'mountain', p1, p2, side: rnd() < 0.5 ? 1 : -1,
+      angleDeg: rnd() < 0.7 ? 180 : 90, layerScope: ['top', 'all', 'bottom'][Math.floor(rnd() * 3)], offset: 0.2,
+    });
+    if (c.blocked) continue;
+    folded[type]++;
+    checkReal(c, `${type} on ${base} ${p1.map(q => q.toFixed(3))}→${p2.map(q => q.toFixed(3))}`, [0.5, 1]);
+  }
+  for (const q of tools) assert(folded[q] >= 5, `35c: ${q} still folds in many places (${folded[q]})`);
+
+  // 35e. A whole crane, folded with nothing but the tools
+  let bird = createInitialPaper(2, 2, 0);
+  const R = Math.SQRT1_2, hinge = R * (Math.SQRT2 - 1), slim = Math.tan(Math.PI / 16), flip = { type: 'flip', axis: 'y' };
+  const topAt = ([x, y]) => Math.max(...bird.faces.filter(f => {
+    const turns = f.pts.map((p, i) => {
+      const q = f.pts[(i + 1) % f.pts.length];
+      return (q.x - p.x) * (y - p.y) - (q.y - p.y) * (x - p.x);
+    });
+    return turns.every(k => k > -1e-9) || turns.every(k => k < 1e-9);
+  }).map(f => f.layer));
+  const next = (label, step) => {
+    const c = compilePlanarStep(bird, step);
+    assert(!c.blocked, `35e: ${label} can be folded (${c.blocked})`);
+    checkReal(c, `crane: ${label}`);
+    bird = c.endState;
+  };
+  const tapped = (label, type, p1, p2, tap, extra = {}) => next(label, {
+    type, foldDir: 'valley', p1, p2, angleDeg: 180, seedPoint: [...tap, 0],
+    side: (tap[0] - p1[0]) * -(p2[1] - p1[1]) + (tap[1] - p1[1]) * (p2[0] - p1[0]) > 0 ? 1 : -1,
+    ...(type === 'insideReverse' ? { layerScope: 'all' } : { layerScope: 'top', targetLayer: topAt(tap) }), ...extra,
+  });
+  next('square base', { type: 'preliminaryBase' });
+  for (const face of ['front', 'back']) {
+    tapped(`${face} petal`, 'petal', [-0.41421, hinge], [0.41421, hinge], [0, -0.4]);
+    next('turning over', flip);
+  }
+  for (const face of ['front', 'back']) {
+    for (const k of [1, -1]) tapped(`${face} leg made slim`, 'valley', [0, -R], [slim * k, hinge], [0.3 * k, 0.15]);
+    next('turning over', flip);
+  }
+  const before = bird.faces.length;
+  tapped('neck', 'insideReverse', [0, 0.12], [0.3, 0.02], [0.03, -0.4]);
+  assert(bird.faces.length - before === 8, `35e: only the leg under the finger is reversed (${bird.faces.length - before} new faces)`);
+  tapped('tail', 'insideReverse', [0, 0.12], [-0.3, 0.02], [-0.03, -0.4]);
+  tapped('wing', 'valley', [-0.5, 0.45], [0.5, 0.45], [0.02, 1], { angleDeg: 90 });
+
+  // 35d. The library keeps to it as well, and every refusal is explained in both languages
+  for (const m of ORIGAMI_CATALOG.filter(q => !q.evaluate)) {
+    compilePlanarTimeline(m.paper || {}, m.steps).compiledSteps.forEach((c, i) => {
+      if (['pleat', 'pocketOpen', 'insideReverse', 'sink', 'petal', 'squash'].includes(m.steps[i].type)) {
+        assert(!stackOrderBroken(c.endState.faces), `35d: ${m.id} step ${i + 1}: the sheets can lie in this order`);
+      }
+    });
+  }
+  const appSrc = fs.readFileSync(new URL('../src/app.js', import.meta.url), 'utf8');
+  const engineSrc = fs.readFileSync(new URL('../src/planarEngine.js', import.meta.url), 'utf8');
+  const map = appSrc.slice(appSrc.indexOf('function blockedToastKey'), appSrc.indexOf('function addFreeStep'));
+  const reasons = new Set([...engineSrc.matchAll(/(?:blocked[:]|blocked =|reason[:=]?) *'(\w+)'/g)].map(q => q[1]));
+  assert(reasons.size >= 12, `35d: refusal reasons found (${[...reasons]})`);
+  for (const why of reasons) if (why !== 'collide') assert(new RegExp(`\\b${why}:`).test(map), `35d: "${why}" has its own message`);
+  for (const [, key] of map.matchAll(/'(toast\w+)'/g)) {
+    assert(UI_STRINGS.en[key] && UI_STRINGS.ko[key] && UI_STRINGS.en[key] !== UI_STRINGS.ko[key], `35d: "${key}" exists in both languages`);
+  }
+  console.log(`  [OK] ${natural.length} natural uses fold like real paper, ${refused.length} impossible ones refused, ${Object.values(folded).reduce((a, b) => a + b)} random technique folds clean`);
 }
 
 console.log(`\nSUMMARY: ${passed} passed, ${failed} failed`);

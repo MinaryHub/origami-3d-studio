@@ -1441,16 +1441,45 @@ export function paperPassesThroughItself(faces) {
   return false;
 }
 
+/** How far sheet A sticks out on both sides of sheet B, measured where the two cross. */
+function reachThrough(A, B) {
+  const n = polyNormal(B), c = polyCentroid(B);
+  let part = { pts: A, uvs: A.map(() => ({ u: 0, v: 0 })) };
+  for (let i = 0; i < B.length && part; i++) {
+    const m = cross(n, sub(B[(i + 1) % B.length], B[i]));
+    if (Math.hypot(m.x, m.y, m.z) < 1e-6) continue;
+    const inside = dot(sub(c, B[i]), m) >= 0 ? norm(m) : scale(norm(m), -1);
+    part = splitPolygonByPlane(part.pts, part.uvs, B[i], inside).pos;
+  }
+  if (!part) return 0;
+  const d = part.pts.map(p => dot(sub(p, B[0]), n));
+  return Math.min(Math.max(0, ...d), Math.max(0, ...d.map(x => -x)));
+}
+
+/** Like paperPassesThroughItself, but lets softly bent sheets touch: only a deep crossing counts. */
+function paperCrossesDeeply(faces, limit = 0.03) {
+  for (let i = 0; i < faces.length; i++) {
+    for (let j = i + 1; j < faces.length; j++) {
+      const a = faces[i].pts, b = faces[j].pts;
+      if (facesInterpenetrate(a, b) && Math.min(reachThrough(a, b), reachThrough(b, a)) > limit) return true;
+    }
+  }
+  return false;
+}
+
 /**
- * Is the stacking order impossible? Two rules of flat-folded paper, checked along every ridge:
- * no sheet may lie between the two halves of a ridge while continuing past it (it would have
- * to run through the fold), and two ridges on one line must nest instead of interleaving.
+ * What flat-folded paper forbids, found once from where the sheets lie and checked against any
+ * stacking order. Every shared edge is either a ridge (its two halves lie on one side of it) or
+ * a flat seam (one sheet carrying on across the line):
+ *  - no sheet may lie between the two sides of an edge while continuing past it,
+ *  - two ridges on one line must nest instead of interleaving,
+ *  - two flat seams on one line must not swap places when they cross it.
  */
-export function stackOrderBroken(faces) {
+function stackRules(faces) {
   const meta = faces.map(f => ({ n: polyNormal(f.pts), c: polyCentroid(f.pts) }));
   const coplanar = (i, j) => Math.abs(dot(meta[i].n, meta[j].n)) > 0.9995
     && Math.abs(dot(meta[i].n, sub(meta[j].c, meta[i].c))) < 4e-3;
-  const ridges = [];
+  const edges = [], flat = [];
   for (let i = 0; i < faces.length; i++) {
     for (let j = i + 1; j < faces.length; j++) {
       if (!coplanar(i, j)) continue;
@@ -1462,33 +1491,189 @@ export function stackOrderBroken(faces) {
         const d = scale(sub(b, a), 1 / len);
         const m = cross(meta[i].n, d);
         const si = Math.sign(dot(sub(meta[i].c, a), m));
-        if (si !== Math.sign(dot(sub(meta[j].c, a), m))) return; // still flat across this seam
-        ridges.push({ i, j, a, d, m, si, len, lo: Math.min(faces[i].layer, faces[j].layer), hi: Math.max(faces[i].layer, faces[j].layer) });
+        const sj = Math.sign(dot(sub(meta[j].c, a), m));
+        edges.push({ i, j, a, d, m, si, sj, len });
+        if (si !== sj) flat.push([i, j]);
       });
     }
   }
-  const E = 1e-3;
-  for (const r of ridges) {
+  const through = [], nests = [], swaps = [];
+  for (const r of edges) {
     for (let k = 0; k < faces.length; k++) {
-      if (k === r.i || k === r.j || faces[k].layer <= r.lo + E || faces[k].layer >= r.hi - E || !coplanar(r.i, k)) continue;
+      if (k === r.i || k === r.j || !coplanar(r.i, k)) continue;
       const run = lineInsideFace(r.a, r.d, faces[k].pts, meta[k].n, 0.012);
-      if (run && Math.min(r.len, run[1]) - Math.max(0, run[0]) > 0.02) return true;
+      if (run && Math.min(r.len, run[1]) - Math.max(0, run[0]) > 0.02) through.push([k, r.i, r.j]);
     }
   }
-  for (let u = 0; u < ridges.length; u++) {
-    for (let v = u + 1; v < ridges.length; v++) {
-      const r = ridges[u], q = ridges[v];
+  for (let u = 0; u < edges.length; u++) {
+    for (let v = u + 1; v < edges.length; v++) {
+      const r = edges[u], q = edges[v];
       if (r.i === q.i || r.i === q.j || r.j === q.i || r.j === q.j || !coplanar(r.i, q.i)) continue;
-      const nested = !((r.lo + E < q.lo && q.lo + E < r.hi && r.hi + E < q.hi) || (q.lo + E < r.lo && r.lo + E < q.hi && q.hi + E < r.hi));
-      if (nested) continue;
       const w = sub(q.a, r.a), t0 = dot(w, r.d), t1 = t0 + q.len * dot(q.d, r.d);
       const away = (t, p) => dist(p, add(r.a, scale(r.d, t))) > 3e-3;
       if (away(t0, q.a) || away(t1, add(q.a, scale(q.d, q.len)))) continue;
       if (Math.min(r.len, Math.max(t0, t1)) - Math.max(0, Math.min(t0, t1)) < 0.03) continue;
-      if (Math.sign(dot(sub(meta[q.i].c, r.a), r.m)) === r.si) return true;
+      const qi = Math.sign(dot(sub(meta[q.i].c, r.a), r.m)), qj = Math.sign(dot(sub(meta[q.j].c, r.a), r.m));
+      if (r.si === r.sj && qi === qj) {
+        if (qi === r.si) nests.push([r.i, r.j, q.i, q.j]);
+      } else if (r.si === r.sj) through.push([qi === r.si ? q.i : q.j, r.i, r.j]);
+      else if (qi === qj) through.push([r.si === qi ? r.i : r.j, q.i, q.j]);
+      else swaps.push(qi === r.si ? [r.i, r.j, q.i, q.j] : [r.i, r.j, q.j, q.i]);
     }
   }
-  return false;
+  return { through, nests, swaps, flat };
+}
+
+const LAYER_EPS = 1e-3;
+const liesBetween = (L, [k, i, j]) => (L[k] > L[i] + LAYER_EPS && L[k] < L[j] - LAYER_EPS)
+  || (L[k] > L[j] + LAYER_EPS && L[k] < L[i] - LAYER_EPS);
+const interleaves = (L, [i, j, p, q]) => {
+  const a = Math.min(L[i], L[j]), b = Math.max(L[i], L[j]), c = Math.min(L[p], L[q]), d = Math.max(L[p], L[q]);
+  return (a + LAYER_EPS < c && c + LAYER_EPS < b && b + LAYER_EPS < d)
+    || (c + LAYER_EPS < a && a + LAYER_EPS < d && d + LAYER_EPS < b);
+};
+const swapsSides = (L, [i, j, p, q]) => (L[i] - L[p] > LAYER_EPS && L[j] - L[q] < -LAYER_EPS)
+  || (L[i] - L[p] < -LAYER_EPS && L[j] - L[q] > LAYER_EPS);
+
+/** Is the stacking order impossible for real paper? */
+export function stackOrderBroken(faces, rules = stackRules(faces)) {
+  const L = faces.map(f => f.layer);
+  return rules.through.some(r => liesBetween(L, r))
+    || rules.nests.some(r => interleaves(L, r))
+    || rules.swaps.some(r => swapsSides(L, r));
+}
+
+/**
+ * Find a place in the stack for the sheets a technique has just laid flat, so that no paper runs
+ * through a ridge. `faces[i].layer` holds the wished-for height; sheets with `loose[i]` may move
+ * away from it, the others keep their order. `above` lists [upper, lower] face pairs the
+ * technique insists on. Returns the new heights, or null when real paper has no such order.
+ */
+function settleSheets(faces, loose, above = [], accept = null, rules = stackRules(faces)) {
+  // One unfolded sheet moves as one unit
+  const unit = faces.map((_, i) => i);
+  const root = (i) => (unit[i] === i ? i : (unit[i] = root(unit[i])));
+  for (const [i, j] of rules.flat) {
+    if (loose[i] && loose[j] && Math.abs(faces[i].layer - faces[j].layer) < 1e-6) unit[root(i)] = root(j);
+  }
+  const units = new Map();
+  faces.forEach((f, i) => {
+    if (!loose[i]) return;
+    const r = root(i);
+    if (!units.has(r)) units.set(r, []);
+    units.get(r).push(i);
+  });
+  const fixed = Array.from(new Set(faces.filter((_, i) => !loose[i]).map(f => f.layer))).sort((a, b) => a - b);
+  const slots = fixed.map(v => ({ at: v, members: faces.map((_, i) => i).filter(i => !loose[i] && faces[i].layer === v), rests: true }));
+  const checks = [];
+  const note = (list, broken) => list.forEach(r => checks.push({ r, broken }));
+  note(rules.through, liesBetween);
+  note(rules.nests, interleaves);
+  note(rules.swaps, swapsSides);
+  note(above, (L, [hi, lo]) => L[hi] <= L[lo]);
+  const waiting = [...units.values()].sort((a, b) => faces[a[0]].layer - faces[b[0]].layer)
+    .map(members => ({ members, own: [], tied: new Set(), ties: 0, gaps: null, room: 0 }));
+  const unitOf = faces.map(() => null);
+  for (const u of waiting) for (const i of u.members) unitOf[i] = u;
+  for (const check of checks) {
+    const involved = [...new Set(check.r.map(i => unitOf[i]).filter(Boolean))];
+    if (involved.length === 1) involved[0].own.push(check);
+    else for (const u of involved) for (const v of involved) if (u !== v) u.tied.add(v);
+  }
+  // Which gaps of the resting stack can take each unit, seen on its own
+  const at = faces.map((f, i) => (loose[i] ? 0 : fixed.indexOf(f.layer)));
+  for (const u of waiting) {
+    u.gaps = [];
+    for (let k = 0; k <= fixed.length; k++) {
+      for (const i of u.members) at[i] = k - 0.5;
+      u.gaps.push(!u.own.some(({ r, broken }) => broken(at, r)));
+    }
+    u.room = u.gaps.filter(Boolean).length;
+  }
+  // Place the sheets with the least room and the most ties to those already placed first
+  const order = [];
+  while (waiting.length) {
+    let best = 0;
+    for (let q = 1; q < waiting.length; q++) {
+      if (waiting[q].room - waiting[q].ties < waiting[best].room - waiting[best].ties) best = q;
+    }
+    const [next] = waiting.splice(best, 1);
+    order.push(next);
+    for (const v of next.tied) v.ties++;
+  }
+  const queue = order.map(u => u.members);
+  // Each rule is checked as soon as the last sheet it mentions has been placed
+  const turn = faces.map(() => -1);
+  queue.forEach((members, q) => members.forEach(i => { turn[i] = q; }));
+  const due = queue.map(() => []);
+  for (const check of checks) {
+    const q = Math.max(...check.r.map(i => turn[i]));
+    if (q >= 0) due[q].push(check);
+  }
+  const joinedTo = faces.map(() => []);
+  for (const [i, j] of rules.flat) { joinedTo[i].push(j); joinedTo[j].push(i); }
+  const rank = faces.map(() => 0);
+  let budget = 6000;
+  // Returns true, or which of the earlier sheets are to blame: the search goes straight back to
+  // the last of those instead of reshuffling sheets that have nothing to do with the problem
+  const place = (q) => {
+    const blame = new Uint8Array(queue.length);
+    if (q === queue.length) return !accept || accept(rank) || blame.fill(1);
+    const members = queue[q], wish = faces[members[0]].layer;
+    const blameSheets = (list) => { for (const i of list) if (turn[i] >= 0) blame[turn[i]] = 1; };
+    const tries = [];
+    for (let k = 0, gap = 0; k <= slots.length; k++) {
+      const lo = k > 0 ? slots[k - 1].at : -Infinity, hi = k < slots.length ? slots[k].at : Infinity;
+      if (k > 0 && slots[k - 1].rests) gap++;
+      if (order[q].gaps[gap]) tries.push({ k, off: wish < lo ? lo - wish + 0.01 : (wish > hi ? wish - hi + 0.01 : 0) });
+      // Carrying on from a sheet that is already there keeps both at one height
+      if (k < slots.length && slots[k].members.some(i => members.some(j => joinedTo[j].includes(i)))) {
+        const inWay = slots[k].members.filter(i => members.some(j => sheetsOverlap(faces[i].pts, faces[j].pts)));
+        if (!inWay.length) tries.push({ k, join: true, off: -1 });
+        else blameSheets(inWay);
+      }
+    }
+    tries.sort((a, b) => a.off - b.off);
+    for (const { k, join } of tries) {
+      if (budget-- <= 0) return blame.fill(0);
+      if (join) slots[k].members.push(...members);
+      else {
+        const lo = k > 0 ? slots[k - 1].at : null, hi = k < slots.length ? slots[k].at : null;
+        const at = lo === null && hi === null ? wish : (lo === null ? Math.min(wish, hi - 1) : (hi === null ? Math.max(wish, lo + 1)
+          : (wish > lo + 1e-6 && wish < hi - 1e-6 ? wish : (lo + hi) / 2)));
+        slots.splice(k, 0, { at, members: [...members] });
+      }
+      slots.forEach((s, r) => s.members.forEach(i => { rank[i] = r; }));
+      const hit = due[q].find(({ r, broken }) => broken(rank, r));
+      const rest = hit || place(q + 1);
+      if (rest === true) return true;
+      if (join) slots[k].members.length -= members.length;
+      else slots.splice(k, 1);
+      if (hit) blameSheets(hit.r);
+      else if (!rest[q]) return rest;
+      else rest.forEach((b, i) => { if (b) blame[i] = 1; });
+    }
+    blame[q] = 0;
+    return blame;
+  };
+  if (place(0) !== true) return null;
+  // Evenly spaced heights, so that many sheets slid into one gap stay apart
+  const isFixed = slots.map(s => s.members.some(i => !loose[i]));
+  for (let k = 0; k < slots.length; k++) {
+    if (isFixed[k]) continue;
+    let end = k;
+    while (end < slots.length && !isFixed[end]) end++;
+    const lo = k > 0 ? slots[k - 1].at : null, hi = end < slots.length ? slots[end].at : null;
+    const n = end - k;
+    for (let q = 0; q < n; q++) {
+      slots[k + q].at = lo === null ? (hi === null ? q - (n - 1) / 2 : hi - n + q)
+        : (hi === null ? lo + 1 + q : lo + (hi - lo) * (q + 1) / (n + 1));
+    }
+    k = end - 1;
+  }
+  const out = faces.map(f => f.layer);
+  for (const s of slots) for (const i of s.members) out[i] = s.at;
+  return out;
 }
 
 export function isFlatPaper(faces) {
@@ -1571,6 +1756,419 @@ function foldCollides(evaluate) {
     }
   }
   return false;
+}
+
+/**
+ * Round off a technique (pleat, reverse, squash, petal ...): slide its sheets into the stack where
+ * real paper would lie, build the end state, and say why when real paper could not get there.
+ *
+ * `move(t, opts)` returns { faces, guides, landed } — `landed` once the sheets lie in the stack.
+ * `plans` are the ways to stack them, best first: { layers?, above?, accept? } as in settleSheets.
+ */
+function finishTechnique(baseState, move, addedCreases, { plans = [{}], settle = true, reason = 'collide', checkSwing = true } = {}) {
+  let landing = null, chosen = plans[0];
+  const newCreases = () => (typeof addedCreases === 'function' ? addedCreases(chosen) : addedCreases);
+  let creases = null;
+  const evaluate = (t, opts) => {
+    const r = move(t, opts);
+    if (r.landed) {
+      const at = landing || chosen.layers;
+      if (at) r.faces.forEach((f, i) => { if (f.moving) f.layer = at[i]; });
+    }
+    return { faces: r.faces, creases, guides: r.guides };
+  };
+  const end = move(1, { progress: 1, bend: false });
+  const torn = foldTears(evaluate);
+  const rules = stackRules(end.faces);
+  let stacked = !settle;
+  for (const plan of settle && !torn ? plans : []) {
+    const wished = end.faces.map((f, i) => (plan.layers ? { ...f, layer: plan.layers[i] } : f));
+    const found = settleSheets(wished, wished.map(f => !!f.moving), plan.above, plan.accept, rules);
+    if (!found) continue;
+    landing = found;
+    chosen = plan;
+    stacked = true;
+    break;
+  }
+  creases = [...baseState.creases, ...newCreases()];
+  const last = evaluate(1, { progress: 1, bend: false });
+  const endState = {
+    faces: last.faces.map(f => ({
+      pts: f.pts.map(p => ({ x: p.x, y: p.y, z: Math.abs(p.z || 0) < 1e-4 ? 0 : p.z })),
+      uvs: f.uvs.map(u => ({ ...u })),
+      layer: f.layer,
+      ...(f.up ? { up: f.up } : {}),
+    })),
+    creases,
+    width: baseState.width,
+    height: baseState.height,
+    rotationDeg: baseState.rotationDeg,
+  };
+  compactLayers(endState.faces);
+
+  let blocked = '';
+  if (torn) blocked = 'tear';
+  else if ((!stacked || stackOrderBroken(endState.faces, rules)) && !stackOrderBroken(baseState.faces)) blocked = reason;
+  else if (!isFlatPaper(baseState.faces) && foldCollides(evaluate)) blocked = 'collide';
+  else if ((checkSwing ? [1, 0.5, 0.15, 0.3, 0.7, 0.88] : [1]).some(p => paperPassesThroughItself(evaluate(p, { progress: p, bend: false }).faces))
+    && !paperPassesThroughItself(baseState.faces)) blocked = 'collide';
+  return { evaluate, endState, physicsNote: '', blocked };
+}
+
+/** Rigid motion about O that carries the directions (a0, b0) onto (a1, b1). */
+function turnFrame(O, a0, b0, a1, b1) {
+  const basis = (a, b) => {
+    const u = norm(a), w = norm(cross(a, b));
+    return [u, cross(w, u), w];
+  };
+  const F = basis(a0, b0), G = basis(a1, b1);
+  const turn = (d) => add(add(scale(G[0], dot(d, F[0])), scale(G[1], dot(d, F[1]))), scale(G[2], dot(d, F[2])));
+  return { point: (p) => add(O, turn(sub(p, O))), turn };
+}
+
+/** Which faces are one unfolded sheet: joined along seams that are still flat. */
+function flatSheets(faces) {
+  const id = faces.map((_, i) => i);
+  const root = (i) => (id[i] === i ? i : (id[i] = root(id[i])));
+  for (const [i, j] of stackRules(faces).flat) id[root(i)] = root(j);
+  return faces.map((_, i) => root(i));
+}
+
+/** Split a face along a line through O; `ahead` is the part on the side `n` points to. */
+function cutAlong(f, O, n) {
+  const { pos, neg } = splitPolygonByPlane(f.pts, f.uvs, O, n);
+  const keep = (part) => (part && polyArea3D(part.pts) >= 1e-5 ? { ...part, layer: f.layer, up: f.up } : null);
+  return { ahead: keep(pos), behind: keep(neg), crease: extractCreaseSegmentUV(pos, neg, O, n) };
+}
+
+/**
+ * SQUASH FOLD of a flap whose top sheet T is joined to the sheet U below it along a ridge.
+ * The line L leaves the ridge at O. U folds over L and takes the ridge along; T opens like a
+ * pocket: it swings about a fixed line h and creases once more at c, so that the ridge spreads
+ * out flat. With b = angle(L, ridge), c lies exactly b away from h; that is what lets the four
+ * creases around O close at every moment, so nothing stretches or tears on the way.
+ */
+function openSquash(baseState, { p1, axis, inward, lift, angleDeg, seed, progressOf, guides }) {
+  const faces = baseState.faces;
+  if (!isFlatPaper(faces)) return null;
+  const sheet = flatSheets(faces);
+  const reach = faces.map(f => Math.max(...f.pts.map(p => dot(sub(p, p1), inward))));
+  const isAhead = (i) => reach[i] > 0.03;
+  // The top sheet under the finger, or the topmost one of the whole flap
+  const byHeight = faces.map((_, i) => i).filter(isAhead).sort((a, b) => (faces[b].layer - faces[a].layer) * lift);
+  const under = seed ? byHeight.filter(i => pointDistToPolySeed(seed, faces[i].pts) < 0.03) : [];
+  const topFace = under.length ? under[0] : byHeight[0];
+  if (topFace === undefined) return null;
+  const inT = (i) => sheet[i] === sheet[topFace];
+
+  // Ridges of T that run across L (or start on it) into the tapped side
+  const ridges = new Map();
+  faces.forEach((f, i) => {
+    if (!inT(i)) return;
+    faces.forEach((g, j) => {
+      if (sheet[j] === sheet[i]) return;
+      forEachUVSeam(f, g, (e, t0, t1) => {
+        const P = f.pts[e], Q = f.pts[(e + 1) % f.pts.length];
+        const a = lerp3(P, Q, t0), b = lerp3(P, Q, t1);
+        const da = dot(sub(a, p1), inward), db = dot(sub(b, p1), inward);
+        if (Math.max(da, db) < 0.03 || Math.min(da, db) > 0.03 || Math.abs(da - db) < 0.02) return;
+        const [far, near, dn, df] = da > db ? [a, b, db, da] : [b, a, da, db];
+        const O = dn > -0.03 ? near : lerp3(near, far, -dn / (df - dn));
+        const key = `${sheet[j]}|${Math.round(O.x * 100)}|${Math.round(O.y * 100)}`;
+        if (!ridges.has(key)) ridges.set(key, { O, R: norm(sub(far, O)), under: sheet[j], c: polyCentroid(f.pts) });
+      });
+    });
+  });
+
+  const N = v3(0, 0, lift);
+  const maxL = Math.max(...faces.map(f => f.layer * lift));
+  let fallback = null;
+  for (const { O, R, under: underId, c: insideT } of ridges.values()) {
+    // Measure angles from the ridge towards T
+    const sweep = dot(cross(R, sub(insideT, O)), Z_UP) >= 0 ? 1 : -1;
+    const at = (ang) => rotateAroundAxis(R, ORIGIN, Z_UP, sweep * ang);
+    const angleOf = (d) => {
+      const a = Math.atan2(dot(cross(R, d), Z_UP) * sweep, dot(R, d));
+      return a < -1e-3 ? a + Math.PI * 2 : a;
+    };
+    const l = angleOf(axis) < Math.PI ? axis : scale(axis, -1);
+    const b = angleOf(l);
+    let room = 0;
+    faces.forEach((f, i) => {
+      if (!inT(i)) return;
+      f.pts.forEach((p, k) => {
+        const q = f.pts[(k + 1) % f.pts.length];
+        const pq = sub(q, p), len = Math.hypot(pq.x, pq.y);
+        if (len < 1e-4) return;
+        const s = dot(sub(O, p), pq) / (len * len);
+        if (s < -5e-3 / len || s > 1 + 5e-3 / len || dist(O, add(p, scale(pq, s))) > 5e-3) return;
+        if (len * (1 - s) > 0.02) room = Math.max(room, angleOf(pq));
+        if (len * s > 0.02) room = Math.max(room, angleOf(scale(pq, -1)));
+      });
+    });
+    room = Math.min(Math.PI, room);
+    if (b < 0.09 || room - b < 0.09) continue;
+    const opens = [2 * b, room < Math.PI - 0.02 ? room : 0, b + (room - b) * 0.75, b + (room - b) * 0.5]
+      .filter(A => A > b + 0.05 && A < Math.PI - 0.2 && A < room + 1e-3)
+      .map(A => (Math.abs(A - room) < 0.02 ? room : A));
+    for (const A of opens) {
+      const h = at(A), c0 = at(A - b);
+      const pieces = [], creases = [], above = [];
+      const outOf = (n, toward) => (dot(n, toward) >= 0 ? n : scale(n, -1));
+      const nh = outOf(cross(Z_UP, h), R), nc = outOf(cross(Z_UP, c0), R), nl = outOf(cross(Z_UP, l), R);
+      const put = (part, f, role) => {
+        if (!part) return -1;
+        pieces.push({ ...part, layer: f.layer, up: upOf(f), role });
+        return pieces.length - 1;
+      };
+      const over = (hi, lo) => { if (hi >= 0 && lo >= 0) above.push(lift > 0 ? [hi, lo] : [lo, hi]); };
+      const mark = (seg, type) => { if (seg) creases.push({ ...seg, type }); };
+      const valley = lift > 0 ? 'valley' : 'mountain', mountain = lift > 0 ? 'mountain' : 'valley';
+      faces.forEach((f, i) => {
+        if (inT(i)) {
+          const atH = cutAlong(f, O, nh);
+          const still = put(atH.behind, f, 'still');
+          if (!atH.ahead) return;
+          mark(atH.crease, valley);
+          const atC = cutAlong(atH.ahead, O, nc);
+          mark(atC.crease, mountain);
+          const mid = put(atC.behind, f, 'mid');
+          const tip = put(atC.ahead, f, 'tip');
+          over(mid, still);
+          over(tip, mid);
+        } else if (sheet[i] === underId) {
+          const atL = cutAlong(f, O, nl);
+          mark(atL.crease, valley);
+          over(put(atL.ahead, f, 'carry'), put(atL.behind, f, 'still'));
+        } else put(f, f, 'still');
+      });
+      if (!pieces.some(q => q.role === 'mid') || !pieces.some(q => q.role === 'carry')) continue;
+
+      const spin = dot(cross(l, R), N) >= 0 ? 1 : -1;
+      const bulge = dot(cross(h, R), N) >= 0 ? 1 : -1;
+      const cb = Math.cos(b), ct = Math.cos(A - b);
+      const move = (t, opts) => {
+        const e = progressOf(t, opts);
+        const phi = (angleDeg * Math.PI / 180) * e;
+        const landed = e > 0.51 && angleDeg >= 179;
+        const Rt = rotateAroundAxis(R, ORIGIN, l, spin * phi);
+        // c keeps its angles to h and to the ridge: the meeting point of two circles on a sphere
+        const g = dot(h, Rt), den = Math.max(1e-9, 1 - g * g);
+        const kh = (cb - ct * g) / den, kr = (ct - cb * g) / den;
+        const flatPart = add(scale(h, kh), scale(Rt, kr));
+        const rise = Math.sqrt(Math.max(0, 1 - dot(flatPart, flatPart)));
+        const ct1 = 1 - g * g > 1e-8 ? norm(add(flatPart, scale(norm(cross(h, Rt)), bulge * rise))) : c0;
+        const mid = turnFrame(O, h, c0, h, ct1);
+        const tip = turnFrame(O, c0, R, ct1, Rt);
+        const outFaces = pieces.map(pc => {
+          if (pc.role === 'still') return { pts: pc.pts, uvs: pc.uvs, layer: pc.layer, up: pc.up };
+          const place = pc.role === 'mid' ? mid.point : (pc.role === 'tip' ? tip.point
+            : (p) => rotateAroundAxis(p, O, l, spin * phi));
+          const turned = pc.role === 'mid' ? mid.turn(pc.up) : (pc.role === 'tip' ? tip.turn(pc.up)
+            : rotateAroundAxis(pc.up, ORIGIN, l, spin * phi));
+          return {
+            pts: pc.pts.map(place),
+            uvs: pc.uvs,
+            layer: landed ? lift * (maxL + (pc.role === 'mid' ? 1 : 2)) : pc.layer,
+            up: landed ? pc.up : turned,
+            moving: true,
+          };
+        });
+        return { faces: outFaces, guides, landed };
+      };
+      const done = finishTechnique(baseState, move, creases, { plans: [{ above }], settle: angleDeg >= 179 });
+      if (!done.blocked) return done;
+      fallback = fallback || done;
+    }
+  }
+  return fallback;
+}
+
+/**
+ * PETAL FOLD of the top sheet T of a pocket flap (e.g. one side of a preliminary base): the tip
+ * swings up about the hinge while both sides fold in. At each end K of the hinge the crease c
+ * halves the angle between the hinge and the flap's side edge. That edge stays equally far from
+ * c on T and from c on the sheet below, which fixes its place at every moment.
+ */
+function petalPocket(baseState, { p1, axis, inward, lift, angleDeg, eligible, progressOf }) {
+  const faces = baseState.faces;
+  const lead = [...eligible].sort((a, b) => (faces[b].layer - faces[a].layer) * lift)[0];
+  if (lead === undefined) return null;
+  const sheet = flatSheets(faces);
+  const top = [...eligible].filter(i => sheet[i] === sheet[lead]);
+  const N = scale(upOf(faces[top[0]]), lift);
+  const inPlane = (i) => Math.abs(dot(polyNormal(faces[i].pts), N)) > 0.9995;
+  if (!top.every(inPlane)) return null;
+  const tipReach = Math.max(...top.flatMap(i => faces[i].pts.map(p => dot(sub(p, p1), inward))));
+  if (tipReach < 0.12) return null;
+
+  // Hinge at `shift` from the drawn line, with the crease direction at both of its ends
+  const layOut = (shift) => {
+    const o = add(p1, scale(inward, shift));
+    const ahead = [];
+    for (const i of top) {
+      const { ahead: part } = cutAlong(faces[i], o, inward);
+      if (part) ahead.push(part);
+    }
+    const rim = ahead.flatMap(f => f.pts.filter(p => Math.abs(dot(sub(p, o), inward)) < 2e-3));
+    if (rim.length < 2) return null;
+    const along = (p) => dot(sub(p, o), axis);
+    const KL = rim.reduce((m, p) => (along(p) < along(m) ? p : m)), KR = rim.reduce((m, p) => (along(p) > along(m) ? p : m));
+    if (dist(KL, KR) < 0.06) return null;
+    const end = (K, h) => {
+      let edge = null, widest = 0;
+      for (const f of ahead) {
+        f.pts.forEach((p, k) => {
+          if (dist(p, K) > 2e-3) return;
+          for (const q of [f.pts[(k + 1) % f.pts.length], f.pts[(k + f.pts.length - 1) % f.pts.length]]) {
+            if (dist(p, q) < 0.02) continue;
+            const d = norm(sub(q, p)), a = Math.acos(Math.max(-1, Math.min(1, dot(d, h))));
+            if (a > widest) { widest = a; edge = d; }
+          }
+        });
+      }
+      if (!edge || widest < 0.18 || widest > Math.PI - 0.02) return null;
+      const spin = dot(cross(h, edge), N) >= 0 ? 1 : -1;
+      return { K, h, edge, c: rotateAroundAxis(h, ORIGIN, N, spin * widest / 2) };
+    };
+    const left = end(KL, axis), right = end(KR, scale(axis, -1));
+    if (!left || !right) return null;
+    // The two creases must not meet before they leave the flap
+    const w = sub(KR, KL), cr = dot(cross(left.c, right.c), N);
+    let clear = true;
+    if (Math.abs(cr) > 1e-6) {
+      const s = dot(cross(w, right.c), N) / cr;
+      const X = add(add(KL, scale(left.c, s)), scale(inward, 2e-4));
+      clear = s <= 0 || !ahead.some(f => pointDistToPolySeed([X.x, X.y, X.z], f.pts) < 5e-5);
+    }
+    return { o, KL, KR, left, right, clear };
+  };
+  let plan = layOut(0);
+  if (!plan) return null;
+  if (!plan.clear) {
+    // Drawn too far from the tip: slide the hinge to the nearest place where the sides fit
+    let lo = 0, hi = null;
+    for (let k = 1; k <= 12 && hi === null; k++) {
+      const s = tipReach * 0.07 * k, q = layOut(s);
+      if (!q) break;
+      if (q.clear) hi = s; else lo = s;
+    }
+    if (hi === null) return null;
+    for (let k = 0; k < 30; k++) {
+      const s = (lo + hi) / 2, q = layOut(s);
+      if (q && q.clear) hi = s; else lo = s;
+    }
+    plan = layOut(hi);
+    if (!plan) return null;
+  }
+
+  const { o, KL, KR, left, right } = plan;
+  const outer = (end) => {
+    const n = cross(N, end.c);
+    return dot(n, end.edge) >= 0 ? n : scale(n, -1);
+  };
+  left.n = outer(left);
+  right.n = outer(right);
+  const valley = lift > 0 ? 'valley' : 'mountain';
+  const pieces = [], creases = [], above = [];
+  const put = (part, f, role, end = null) => {
+    if (!part) return -1;
+    pieces.push({ ...part, layer: f.layer, up: upOf(f), role, end });
+    return pieces.length - 1;
+  };
+  const over = (hi, lo) => { if (hi >= 0 && lo >= 0) above.push(lift > 0 ? [hi, lo] : [lo, hi]); };
+  const mark = (seg) => { if (seg) creases.push({ ...seg, type: valley }); };
+  const isTop = new Set(top);
+  faces.forEach((f, i) => {
+    if (!isTop.has(i)) return;
+    const atHinge = cutAlong(f, o, inward);
+    mark(atHinge.crease);
+    const still = put(atHinge.behind, f, 'still');
+    if (!atHinge.ahead) return;
+    const atLeft = cutAlong(atHinge.ahead, KL, left.n);
+    mark(atLeft.crease);
+    const inner = atLeft.behind && cutAlong(atLeft.behind, KR, right.n);
+    if (inner) mark(inner.crease);
+    const core = inner ? put(inner.behind, f, 'core') : -1;
+    over(core, still);
+    for (const [part, end] of [[atLeft.ahead, left], [inner && inner.ahead, right]]) {
+      const w = put(part, f, 'wing', end);
+      over(w, core);
+    }
+  });
+  if (!pieces.some(q => q.role === 'core')) return null;
+
+  // Paper joined to a wing along the flap's folded edge has to fold in with it
+  const rest = [];
+  faces.forEach((f, i) => { if (!isTop.has(i)) rest.push({ f, end: null, cut: null }); });
+  const joined = (a, b) => {
+    let len = 0;
+    forEachUVSeam(a, b, (e, lo, hi) => { len += dist(a.pts[e], a.pts[(e + 1) % a.pts.length]) * (hi - lo); });
+    return len > 1e-2;
+  };
+  for (const end of [left, right]) {
+    let grown = pieces.filter(q => q.role === 'wing' && q.end === end);
+    while (grown.length) {
+      const next = [];
+      for (const r of rest) {
+        if (r.end || !grown.some(g => joined(g, r.f))) continue;
+        const cut = cutAlong(r.f, end.K, end.n);
+        if (!cut.ahead || !grown.some(g => joined(g, cut.ahead))) continue;
+        r.end = end;
+        r.cut = cut;
+        next.push(cut.ahead);
+      }
+      grown = next;
+    }
+  }
+  for (const r of rest) {
+    if (!r.end) { put(r.f, r.f, 'still'); continue; }
+    mark(r.cut.crease);
+    over(put(r.cut.ahead, r.f, 'mate', r.end), put(r.cut.behind, r.f, 'still'));
+  }
+
+  const layers = faces.map(f => f.layer * lift);
+  const maxL = Math.max(...layers);
+  const guides = [{ p1: KL, p2: KR, type: valley }];
+  for (const end of [left, right]) end.half = Math.acos(Math.max(-1, Math.min(1, dot(end.c, end.edge))));
+  const swing = dot(cross(axis, inward), N) >= 0 ? 1 : -1;
+  const move = (t, opts) => {
+    const e = progressOf(t, opts);
+    const phi = (angleDeg * Math.PI / 180) * e;
+    const landed = e > 0.51 && angleDeg >= 179;
+    const raise = (d) => rotateAroundAxis(d, ORIGIN, axis, swing * phi);
+    const frames = new Map();
+    for (const end of [left, right]) {
+      const c1 = raise(end.c);
+      const mid = add(end.c, c1), len = Math.hypot(mid.x, mid.y, mid.z);
+      let n = cross(c1, end.c);
+      let e1 = end.edge;
+      if (len > 1e-6 && Math.hypot(n.x, n.y, n.z) > 1e-6) {
+        const k = Math.min(1, 2 * Math.cos(end.half) / len);
+        n = norm(n);
+        if (dot(n, end.edge) < 0) n = scale(n, -1);
+        e1 = add(scale(mid, k / len), scale(n, Math.sqrt(Math.max(0, 1 - k * k))));
+      }
+      frames.set(end, {
+        wing: turnFrame(end.K, end.c, end.edge, c1, e1),
+        mate: turnFrame(end.K, end.c, end.edge, end.c, e1),
+      });
+    }
+    const outFaces = pieces.map(pc => {
+      if (pc.role === 'still') return { pts: pc.pts, uvs: pc.uvs, layer: pc.layer, up: pc.up };
+      const fr = pc.end && frames.get(pc.end)[pc.role];
+      const place = fr ? fr.point : (p) => rotateAroundAxis(p, KL, axis, swing * phi);
+      return {
+        pts: pc.pts.map(place),
+        uvs: pc.uvs,
+        layer: !landed ? pc.layer : (pc.role === 'mate' ? pc.layer + lift * 0.1 : lift * (maxL + (pc.role === 'core' ? 1 : 2))),
+        up: landed ? pc.up : (fr ? fr.turn(pc.up) : raise(pc.up)),
+        moving: true,
+      };
+    });
+    return { faces: outFaces, guides, landed };
+  };
+  return finishTechnique(baseState, move, creases, { plans: [{ above }], settle: angleDeg >= 179 });
 }
 
 /**
@@ -2003,7 +2601,7 @@ function compilePlanarStepRaw(baseState, step) {
         if (straddlesPlane(f, cut2, planeNormal2)) plBlocked = 'cross';
         const c = polyCentroid(f.pts);
         const g = dot(sub(c, p1), planeNormal) * side <= 0 ? 0 : (dot(sub(c, cut2), planeNormal2) * side <= 0 ? 1 : 2);
-        pieces.push({ pts: f.pts, uvs: f.uvs, layer: f.layer, up: f.up, group: g });
+        pieces.push({ pts: f.pts, uvs: f.uvs, layer: f.layer, up: f.up, group: g, home: i });
         continue;
       }
       const s1 = splitPolygonByPlane(f.pts, f.uvs, p1, planeNormal);
@@ -2012,7 +2610,7 @@ function compilePlanarStepRaw(baseState, step) {
 
       const stay1 = side > 0 ? s1.neg : s1.pos;
       const move1 = side > 0 ? s1.pos : s1.neg;
-      if (stay1) pieces.push({ ...stay1, layer: f.layer, up: f.up, group: 0 });
+      if (stay1) pieces.push({ ...stay1, layer: f.layer, up: f.up, group: 0, home: i });
       if (move1) {
         const s2 = splitPolygonByPlane(move1.pts, move1.uvs, cut2, planeNormal2);
         const seg2 = extractCreaseSegmentUV(s2.pos, s2.neg, cut2, planeNormal2);
@@ -2020,8 +2618,8 @@ function compilePlanarStepRaw(baseState, step) {
 
         const midStrip = side > 0 ? s2.neg : s2.pos;
         const farRegion = side > 0 ? s2.pos : s2.neg;
-        if (midStrip) pieces.push({ ...midStrip, layer: f.layer, up: f.up, group: 1 });
-        if (farRegion) pieces.push({ ...farRegion, layer: f.layer, up: f.up, group: 2 });
+        if (midStrip) pieces.push({ ...midStrip, layer: f.layer, up: f.up, group: 1, home: i });
+        if (farRegion) pieces.push({ ...farRegion, layer: f.layer, up: f.up, group: 2, home: i });
       }
     }
 
@@ -2032,33 +2630,34 @@ function compilePlanarStepRaw(baseState, step) {
       { p1: q1, p2: q2, type: secondType },
     ];
 
-    const evaluate = (t, opts) => {
+    const span = maxAll - minAll;
+    // The strip lies upside down on the stack (or under it), the far part right side up beyond it
+    const flatLanding = (pc) => (pc.group === 1
+      ? (isBackPleat ? minAll - 1 - (pc.layer - minAll) : maxAll + 1 + (maxAll - pc.layer))
+      : (isBackPleat ? minAll - 2 - span - (maxAll - pc.layer) : maxAll + 2 + span + (pc.layer - minAll)));
+    const move = (t, opts) => {
       const e = progressOf(t, opts);
       const a1 = targetAng1 * e;
       const a2 = targetAng2 * e;
       const q1Moved = rotateAroundAxis(h2o, h1o, hAx, a1);
       const q2Moved = rotateAroundAxis(add(h2o, hAx2), h1o, hAx, a1);
       const hAx2Moved = norm(sub(q2Moved, q1Moved));
+      const landed = e > 0.51 && angleDeg >= 165;
 
       const faces = pieces.map(pc => {
         if (pc.group === 0) {
           return { pts: pc.pts, uvs: pc.uvs, layer: pc.layer, up: pc.up };
         }
+        const layer = landed ? flatLanding(pc) : pc.layer;
         if (pc.group === 1) {
-          const layer = (e > 0.51 && angleDeg >= 165)
-            ? (isBackPleat ? minAll - 1 - (pc.layer - minAll) : maxAll + 1 + (maxAll - pc.layer))
-            : pc.layer;
           return {
             pts: pc.pts.map(p => rotateAroundAxis(p, h1o, hAx, a1)),
             uvs: pc.uvs,
             layer,
-            up: (e > 0.51 && angleDeg >= 165) ? upOf(pc) : rotUp(pc, hAx, a1),
+            up: landed ? upOf(pc) : rotUp(pc, hAx, a1),
             moving: true,
           };
         }
-        const layer = (e > 0.51 && angleDeg >= 165)
-          ? (isBackPleat ? minAll - 3 - (pc.layer - minAll) : maxAll + 3 + pc.layer)
-          : pc.layer;
         const u1 = rotUp(pc, hAx, a1);
         const u2 = rotateAroundAxis(u1, ORIGIN, hAx2Moved, a2);
         const u2Len = Math.hypot(u2.x, u2.y, u2.z) || 1;
@@ -2069,34 +2668,21 @@ function compilePlanarStepRaw(baseState, step) {
           }),
           uvs: pc.uvs,
           layer,
-          up: (e > 0.51 && angleDeg >= 165 && !hasCustomQ) ? upOf(pc) : { x: u2.x / u2Len, y: u2.y / u2Len, z: u2.z / u2Len },
+          up: (landed && !hasCustomQ) ? upOf(pc) : { x: u2.x / u2Len, y: u2.y / u2Len, z: u2.z / u2Len },
           moving: true,
         };
       });
-      return {
-        faces,
-        creases: [...baseState.creases, ...addedCreases],
-        guides,
-      };
+      return { faces, guides, landed };
     };
-
-    const endEval = evaluate(1.0, { progress: 1 });
-    const endState = {
-      faces: endEval.faces.map(f => ({
-        pts: f.pts.map(p => ({ x: p.x, y: p.y, z: Math.abs(p.z) < 1e-4 ? 0 : p.z })),
-        uvs: f.uvs.map(u => ({ ...u })),
-        layer: f.layer,
-        ...(f.up ? { up: f.up } : {}),
-      })),
-      creases: [...baseState.creases, ...addedCreases],
-      width: baseState.width,
-      height: baseState.height,
-      rotationDeg: baseState.rotationDeg,
-    };
-    compactLayers(endState.faces);
-    if (!plBlocked && foldTears(evaluate)) plBlocked = 'cross';
-    if (!plBlocked && !isFlatPaper(baseState.faces) && foldCollides(evaluate)) plBlocked = 'collide';
-    return { evaluate, endState, physicsNote: eligible.physicsNote || '', blocked: plBlocked };
+    const zigzag = [];
+    for (const [i, a] of pieces.entries()) {
+      for (const [j, b] of pieces.entries()) {
+        if (a.home !== b.home || a.group !== b.group + 1) continue;
+        zigzag.push(isBackPleat ? [j, i] : [i, j]);
+      }
+    }
+    const done = finishTechnique(baseState, move, addedCreases, { plans: [{ above: zigzag }], settle: angleDeg >= 179 });
+    return { ...done, physicsNote: eligible.physicsNote || '', blocked: plBlocked || done.blocked };
   }
 
   // 4b. RABBIT-EAR FOLD (Exact closed-form Kawasaki 4-crease incenter fold on a corner / triangular flap)
@@ -2203,7 +2789,7 @@ function compilePlanarStepRaw(baseState, step) {
       { p1: u.D, p2: u.I, type: isBack ? 'valley' : 'mountain' },
     ]);
 
-    const evaluate = (t, opts) => {
+    const move = (t, opts) => {
       const e = progressOf(t, opts);
       const phiA = maxPhi * e;
       const restacked = e > 0.5 && maxPhi > 2.8;
@@ -2253,24 +2839,10 @@ function compilePlanarStepRaw(baseState, step) {
         );
       });
 
-      return { faces: outFaces, creases: [...baseState.creases, ...addedCreases], guides };
+      return { faces: outFaces, guides, landed: restacked };
     };
 
-    const endEval = evaluate(1.0, { progress: 1, bend: false });
-    const endState = {
-      faces: endEval.faces.map(f => ({
-        pts: f.pts.map(p => ({ x: p.x, y: p.y, z: Math.abs(p.z) < 1e-4 ? 0 : p.z })),
-        uvs: f.uvs.map(u => ({ ...u })),
-        layer: f.layer,
-        ...(f.up ? { up: f.up } : {}),
-      })),
-      creases: [...baseState.creases, ...addedCreases],
-      width: baseState.width,
-      height: baseState.height,
-      rotationDeg: baseState.rotationDeg,
-    };
-    compactLayers(endState.faces);
-    return { evaluate, endState, physicsNote: '', blocked: '' };
+    return finishTechnique(baseState, move, addedCreases, { settle: maxPhi > 3.12 });
   }
 
   // 4c. INSIDE REVERSE FOLD, OUTSIDE REVERSE FOLD & SINK FOLD (Branch-isolated multi-layer pocket tuck & wrap-over)
@@ -2296,21 +2868,16 @@ function compilePlanarStepRaw(baseState, step) {
         if (hasMov) movingIdx.push(i);
       }
       if (movingIdx.length === 0) return new Set();
-      let bestD = Infinity;
-      const dists = movingIdx.map(i => {
+      // Start from the sheet under the finger only: a neighbouring leg that merely touches this
+      // one (the legs of a bird base) is a branch of its own
+      let first = movingIdx[0], bestD = Infinity;
+      for (const i of movingIdx) {
         const d = pointDistToPolySeed(seedPt, faces[i].pts);
-        if (d < bestD) bestD = d;
-        return { i, d };
-      });
-      const branch = new Set();
-      const queue = [];
-      for (const item of dists) {
-        if (item.d <= bestD + 0.06) {
-          branch.add(item.i);
-          queue.push(item.i);
-        }
+        if (d < bestD - 1e-3 || (d < bestD + 1e-3 && faces[i].layer > faces[first].layer)) first = i;
+        bestD = Math.min(bestD, d);
       }
-      if (queue.length === 0) return new Set(faces.map((_, i) => i));
+      const branch = new Set([first]);
+      const queue = [first];
       const movPartOf = (idx) => {
         const f = faces[idx];
         const nrm = scale(pNorm, movingSide);
@@ -2366,7 +2933,7 @@ function compilePlanarStepRaw(baseState, step) {
         const c = polyCentroid(f.pts);
         if (dot(sub(c, p1), planeNormal) * side > 0) {
           const h = hingeInfo.hingeFor(f);
-          moveFaces.push({ pts: f.pts, uvs: f.uvs, layer: f.layer, up: f.up, hingeOrigin: h.origin, hingeAxis: h.axis });
+          moveFaces.push({ pts: f.pts, uvs: f.uvs, layer: f.layer, up: f.up, hingeOrigin: h.origin, hingeAxis: h.axis, homeIdx: -1 });
         } else {
           const sf = { pts: f.pts, uvs: f.uvs, layer: f.layer, up: f.up };
           stayFaces.push(sf);
@@ -2386,7 +2953,7 @@ function compilePlanarStepRaw(baseState, step) {
       }
       if (movingPoly) {
         const hinge = hingeInfo ? hingeInfo.hingeFor(f) : computeFaceHinge(pos, neg, movingPoly, p1, planeNormal, axis);
-        moveFaces.push({ ...movingPoly, layer: f.layer, up: f.up, hingeOrigin: hinge.origin, hingeAxis: hinge.axis });
+        moveFaces.push({ ...movingPoly, layer: f.layer, up: f.up, hingeOrigin: hinge.origin, hingeAxis: hinge.axis, homeIdx: stayPoly ? stayFaces.length - 1 : -1 });
       }
     }
 
@@ -2398,92 +2965,86 @@ function compilePlanarStepRaw(baseState, step) {
     }
 
     if (distinctCount >= 2) {
-      const moveMin = sortedMoveL[0];
-      const moveMax = sortedMoveL[sortedMoveL.length - 1];
-      const midLayer = (moveMin + moveMax) * 0.5;
       const isOutside = type === 'outsideReverse';
-      const addedCreases = rawSegs.map(({ seg, layer }) => ({
-        ...seg,
-        type: (layer > midLayer)
-          ? (isOutside ? 'valley' : 'mountain')
-          : (isOutside ? 'mountain' : 'valley'),
-      }));
-
-      const nestPool = branchStayFaces.length > 0 ? branchStayFaces : stayFaces;
-      let stayLowerMax = -Infinity;
-      let stayUpperMin = Infinity;
-      let allMin = moveMin, allMax = moveMax;
-      for (const sf of stayFaces) {
-        if (sf.layer < allMin) allMin = sf.layer;
-        if (sf.layer > allMax) allMax = sf.layer;
-      }
-      for (const sf of nestPool) {
-        if (sf.layer <= midLayer + 1e-4 && sf.layer > stayLowerMax) stayLowerMax = sf.layer;
-        if (sf.layer > midLayer + 1e-4 && sf.layer < stayUpperMin) stayUpperMin = sf.layer;
-      }
-      if (!Number.isFinite(stayLowerMax)) stayLowerMax = moveMin - 0.6;
-      if (!Number.isFinite(stayUpperMin)) stayUpperMin = moveMax + 0.6;
-      if (stayUpperMin <= stayLowerMax + 1e-3) stayUpperMin = stayLowerMax + 1.0;
-
+      const isFlatFold = angleDeg >= 179;
+      const levels = [];
+      for (const l of sortedMoveL) if (!levels.length || l - levels[levels.length - 1] > 0.55) levels.push(l);
+      const levelOf = (f) => {
+        let k = levels.length - 1;
+        while (k > 0 && f.layer < levels[k] - 1e-6) k--;
+        return k;
+      };
       const baseSign = ((step.foldDir === 'mountain') ? -1 : 1) * (hingeInfo ? hingeInfo.sign : side);
       const targetAngle = baseSign * (angleDeg * Math.PI) / 180;
       const guides = [{ p1, p2, type: isOutside ? 'valley' : 'mountain' }];
+      const allLayers = baseState.faces.map(f => f.layer);
+      const allMin = Math.min(...allLayers), allMax = Math.max(...allLayers);
+      const nestPool = branchStayFaces.length > 0 ? branchStayFaces : stayFaces;
 
-      const evaluate = (t, opts) => {
+      // The tip parts into a lower and an upper half. Every sheet folds onto its own other half,
+      // so each half ends up in reversed order: outermost sheets meet in the middle of the nest
+      // (inside reverse, sink) or wrap farthest around the body (outside reverse).
+      const splitAt = (cut) => {
+        const mid = (levels[cut - 1] + levels[cut]) / 2;
+        const isUpper = (f) => levelOf(f) >= cut;
+        let lo = -Infinity, hi = Infinity;
+        for (const sf of nestPool) {
+          if (sf.layer <= mid && sf.layer > lo) lo = sf.layer;
+          if (sf.layer > mid && sf.layer < hi) hi = sf.layer;
+        }
+        if (!Number.isFinite(lo)) lo = levels[cut - 1] - 0.6;
+        if (!Number.isFinite(hi)) hi = levels[cut] + 0.6;
+        const n = levels.length;
+        const layers = stayFaces.map(sf => sf.layer).concat(moveFaces.map(f => {
+          const k = levelOf(f), up = isUpper(f);
+          if (isOutside) return up ? allMax + 1 + (n - 1 - k) : allMin - 1 - k;
+          return lo + (hi - lo) * ((up ? cut + (n - 1 - k) : cut - 1 - k) + 1) / (n + 1);
+        }));
+        const above = [];
+        moveFaces.forEach((f, m) => {
+          if (f.homeIdx < 0) return;
+          const tip = stayFaces.length + m;
+          above.push(isUpper(f) === isOutside ? [tip, f.homeIdx] : [f.homeIdx, tip]);
+        });
+        return { cut, mid, isUpper, layers, above };
+      };
+      const plans = levels.slice(1).map((_, k) => splitAt(k + 1))
+        .sort((a, b) => Math.abs(a.cut - levels.length / 2) - Math.abs(b.cut - levels.length / 2));
+      const parts = plans[0];
+      // Cheeks that share a ridge cannot be spread apart on the way
+      const isJoined = moveFaces.some(a => !parts.isUpper(a) && moveFaces.some(b => parts.isUpper(b) && facesShareUVSeam(a, b)));
+
+      const move = (t, opts) => {
         const e = progressOf(t, opts);
-        const restacked = e > 0.5;
-        const allowFlare = !opts || opts.bend !== false;
+        const landed = isFlatFold && e > 0.5;
+        const allowFlare = !isJoined && (!opts || opts.bend !== false);
         const outFaces = stayFaces.map(sf => ({ pts: sf.pts, uvs: sf.uvs, layer: sf.layer, up: sf.up }));
 
         for (const f of moveFaces) {
-          const isUpper = f.layer > midLayer;
           const hOrigin = f.hingeOrigin || p1;
           const hAxis = f.hingeAxis || axis;
           const flare = (isOutside && allowFlare)
-            ? (isUpper ? 1 : -1) * 0.25 * Math.sin(Math.PI * e) * baseSign
+            ? (parts.isUpper(f) ? 1 : -1) * 0.25 * Math.sin(Math.PI * e) * baseSign
             : 0;
           const ang = targetAngle * e + flare;
-          let layer = f.layer;
-          if (restacked) {
-            if (isOutside) {
-              layer = isUpper
-                ? allMax + 1 + (f.layer - midLayer)
-                : allMin - 1 - (midLayer - f.layer);
-            } else {
-              const uFrac = moveMax > moveMin ? (f.layer - moveMin) / (moveMax - moveMin) : 0.5;
-              layer = stayLowerMax + (stayUpperMin - stayLowerMax) * (0.18 + 0.64 * uFrac);
-            }
-          }
-          const up = (restacked && angleDeg >= 168) ? upOf(f) : rotUp(f, hAxis, ang);
           outFaces.push({
             pts: f.pts.map(p => rotateAroundAxis(p, hOrigin, hAxis, ang)),
             uvs: f.uvs,
-            layer,
-            up,
+            layer: f.layer,
+            up: landed ? upOf(f) : rotUp(f, hAxis, ang),
             moving: true,
           });
         }
-        return { faces: outFaces, creases: [...baseState.creases, ...addedCreases], guides };
+        return { faces: outFaces, guides, landed };
       };
 
-      const endEval = evaluate(1.0, { progress: 1, bend: false });
-      const endState = {
-        faces: endEval.faces.map(f => ({
-          pts: f.pts.map(p => ({ x: p.x, y: p.y, z: Math.abs(p.z) < 1e-4 ? 0 : p.z })),
-          uvs: f.uvs.map(u => ({ ...u })),
-          layer: f.layer,
-          ...(f.up ? { up: f.up } : {}),
-        })),
-        creases: [...baseState.creases, ...addedCreases],
-        width: baseState.width,
-        height: baseState.height,
-        rotationDeg: baseState.rotationDeg,
-      };
-      compactLayers(endState.faces);
-      let revBlocked = '';
-      if (hingeInfo && hingeInfo.crossTilted.length) revBlocked = 'cross';
-      else if (moveFaces.length && foldTears(evaluate)) revBlocked = 'cross';
-      return { evaluate, endState, physicsNote: '', blocked: revBlocked };
+      const creasesFor = (plan) => rawSegs.map(({ seg, layer }) => ({
+        ...seg,
+        type: ((layer > plan.mid) === isOutside) ? 'valley' : 'mountain',
+      }));
+      const done = finishTechnique(baseState, move, creasesFor, { plans, settle: isFlatFold, reason: 'pocketSmall' });
+      if (hingeInfo && hingeInfo.crossTilted.length) done.blocked = 'cross';
+      return done;
     }
     // If only 1 layer exists on `side`, fall through gracefully to standard Valley/Mountain fold
   }
@@ -2544,51 +3105,36 @@ function compilePlanarStepRaw(baseState, step) {
       const targetAngle = baseSign * (angleDeg * Math.PI) / 180;
       const guides = [{ p1, p2, type: 'valley' }];
 
-      const evaluate = (t, opts) => {
+      const move = (t, opts) => {
         const e = progressOf(t, opts);
-        const allowBillow = !opts || opts.bend !== false;
-        const restacked = e > 0.51 && angleDeg >= 165;
-        const outFaces = stayFaces.map(sf => ({ pts: sf.pts, uvs: sf.uvs, layer: sf.layer, up: sf.up }));
-        for (const lf of lowMove) {
-          outFaces.push({ pts: lf.pts, uvs: lf.uvs, layer: lf.layer, up: lf.up });
-        }
+        const landed = e > 0.51 && angleDeg >= 165;
+        const outFaces = stayFaces.concat(lowMove).map(sf => ({ pts: sf.pts, uvs: sf.uvs, layer: sf.layer, up: sf.up }));
         for (const f of topMove) {
           const hOrigin = f.hingeOrigin || p1;
           const hAxis = f.hingeAxis || axis;
           const ang = targetAngle * e;
-          const lift = allowBillow ? 0.035 * Math.sin(Math.PI * e) : 0;
-          const up0 = upOf(f);
-          const layer = restacked ? maxAll + 1 + (f.layer - moveMin) : f.layer;
-          const up = restacked ? up0 : rotUp(f, hAxis, ang);
           outFaces.push({
-            pts: f.pts.map(p => {
-              const rp = rotateAroundAxis(p, hOrigin, hAxis, ang);
-              return lift > 0 ? add(rp, scale(up0, lift)) : rp;
-            }),
+            pts: f.pts.map(p => rotateAroundAxis(p, hOrigin, hAxis, ang)),
             uvs: f.uvs,
-            layer,
-            up,
+            layer: landed ? maxAll + 1 + (f.layer - moveMin) : f.layer,
+            up: landed ? upOf(f) : rotUp(f, hAxis, ang),
             moving: true,
           });
         }
-        return { faces: outFaces, creases: [...baseState.creases, ...addedCreases], guides };
+        return { faces: outFaces, guides, landed };
       };
-
-      const endEval = evaluate(1.0, { progress: 1, bend: false });
-      const endState = {
-        faces: endEval.faces.map(f => ({
-          pts: f.pts.map(p => ({ x: p.x, y: p.y, z: Math.abs(p.z) < 1e-4 ? 0 : p.z })),
-          uvs: f.uvs.map(u => ({ ...u })),
-          layer: f.layer,
-          ...(f.up ? { up: f.up } : {}),
-        })),
-        creases: [...baseState.creases, ...addedCreases],
-        width: baseState.width,
-        height: baseState.height,
-        rotationDeg: baseState.rotationDeg,
-      };
-      compactLayers(endState.faces);
-      return { evaluate, endState, physicsNote: '', blocked: (hingeInfo && hingeInfo.crossTilted.length) ? 'cross' : '' };
+      // A top sheet whose tip is free simply folds over; a tip that is joined to the sheet below
+      // has to open like a pocket
+      const plain = finishTechnique(baseState, move, addedCreases, { settle: angleDeg >= 179 });
+      if (hingeInfo && hingeInfo.crossTilted.length) plain.blocked = 'cross';
+      if (!plain.blocked) return plain;
+      const opened = openSquash(baseState, {
+        p1, axis, inward: scale(planeNormal, side), lift: step.foldDir === 'mountain' ? -1 : 1,
+        angleDeg, seed: step.seedPoint ?? null, progressOf, guides,
+      });
+      if (opened && !opened.blocked) return opened;
+      if (plain.blocked === 'tear') plain.blocked = 'notSquash';
+      return plain;
     }
     // If only 1 layer exists on `side`, fall through gracefully to standard Valley/Mountain fold
   }
@@ -2627,248 +3173,20 @@ function compilePlanarStepRaw(baseState, step) {
       }
     }
 
-    // Check if this is a multi-triangle Bird-Base / Preliminary-Base diamond flap petal fold
-    const isDiamondPetal = splitMoving.length >= 2 || (splitMoving.length === 1 && splitMoving[0].pts.length >= 4 && step.birdBasePetal);
-    if (isDiamondPetal) {
-      // Find hinge endpoints KL, KR (on plane) and farthest tip B (on moving side)
-      const onPlane = [];
-      let B = null, bestBD = -1;
-      const perpAxis = norm(axis);
-      for (const mp of splitMoving) {
-        for (const p of mp.pts) {
-          const d = dot(sub(p, p1), planeNormal) * side;
-          if (Math.abs(d) < 0.02) onPlane.push(p);
-          if (d > bestBD) { bestBD = d; B = p; }
-        }
-      }
-      if (!B || bestBD < 0.12 || onPlane.length < 2) {
-        return {
-          evaluate: () => ({ faces: baseState.faces, creases: baseState.creases, guides: [] }),
-          endState: clonePaperState(baseState),
-          physicsNote: '',
-          blocked: 'notTriangle',
-        };
-      }
-      let KL = onPlane[0], KR = onPlane[0], minT = Infinity, maxT = -Infinity;
-      for (const p of onPlane) {
-        const tt = dot(sub(p, p1), perpAxis);
-        if (tt < minT) { minT = tt; KL = p; }
-        if (tt > maxT) { maxT = tt; KR = p; }
-      }
-      if (dist(KL, KR) < 0.08) {
-        return {
-          evaluate: () => ({ faces: baseState.faces, creases: baseState.creases, guides: [] }),
-          endState: clonePaperState(baseState),
-          physicsNote: '',
-          blocked: 'notTriangle',
-        };
-      }
-      // Match left/right orientation relative to tip direction so axis KL->KR aligns cleanly
-      const baseUp = splitMoving[0].up || Z_UP;
-      const hingeAxis = norm(sub(KR, KL));
-      const inDir = scale(planeNormal, side); // from hinge toward B
-      // Orient plane normals for left wing (B -> KL) and right wing (B -> KR)
-      const leftEdgeN = (() => {
-        const n = norm(cross(baseUp, sub(KL, B)));
-        return dot(sub(KR, B), n) >= 0 ? n : scale(n, -1); // positive toward center
-      })();
-      const rightEdgeN = (() => {
-        const n = norm(cross(baseUp, sub(KR, B)));
-        return dot(sub(KL, B), n) >= 0 ? n : scale(n, -1); // positive toward center
-      })();
+    const petal = petalPocket(baseState, {
+      p1, axis, inward: scale(planeNormal, side), lift: isBack ? -1 : 1, angleDeg, eligible, progressOf,
+    });
+    if (petal) return petal;
 
-      const centerPieces = [];
-      const leftWingPieces = [];
-      const rightWingPieces = [];
-      const bCreases = [];
-      for (const mp of splitMoving) {
-        const segH = { p1: KL, p2: KR };
-        // Split mp by left bisector (B -> KL)
-        const sL = splitPolygonByPlane(mp.pts, mp.uvs, B, leftEdgeN);
-        if (sL.neg && polyArea3D(sL.neg.pts) >= 1e-4) {
-          leftWingPieces.push({ ...sL.neg, layer: mp.layer, up: mp.up });
-        }
-        const rem = sL.pos;
-        if (rem && polyArea3D(rem.pts) >= 1e-4) {
-          const sR = splitPolygonByPlane(rem.pts, rem.uvs, B, rightEdgeN);
-          if (sR.neg && polyArea3D(sR.neg.pts) >= 1e-4) {
-            rightWingPieces.push({ ...sR.neg, layer: mp.layer, up: mp.up });
-          }
-          if (sR.pos && polyArea3D(sR.pos.pts) >= 1e-4) {
-            centerPieces.push({ ...sR.pos, layer: mp.layer, up: mp.up });
-          }
-          const cR = extractCreaseSegmentUV(sR.pos, sR.neg, B, rightEdgeN);
-          if (cR) bCreases.push({ ...cR, type: isBack ? 'mountain' : 'valley' });
-        }
-        const cL = extractCreaseSegmentUV(sL.pos, sL.neg, B, leftEdgeN);
-        if (cL) bCreases.push({ ...cL, type: isBack ? 'mountain' : 'valley' });
-      }
-      // Record hinge crease UV segments
-      for (const f of baseState.faces) {
-        if (!eligible.has(baseState.faces.indexOf(f))) continue;
-        const sp = splitPolygonByPlane(f.pts, f.uvs, p1, planeNormal);
-        const cH = extractCreaseSegmentUV(sp.pos, sp.neg, p1, planeNormal);
-        if (cH) bCreases.push({ ...cH, type: isBack ? 'mountain' : 'valley' });
-      }
-
-      if (centerPieces.length === 0) {
-        return {
-          evaluate: () => ({ faces: baseState.faces, creases: baseState.creases, guides: [] }),
-          endState: clonePaperState(baseState),
-          physicsNote: '',
-          blocked: 'notTriangle',
-        };
-      }
-
-      // Compute exact rotation signs using a small probe
-      const liftDir = isBack ? scale(baseUp, -1) : baseUp;
-      const testB = rotateAroundAxis(B, KL, hingeAxis, 0.1);
-      const sBase = dot(sub(testB, B), liftDir) >= 0 ? 1 : -1;
-      const leftAxis0 = norm(sub(B, KL));
-      const rightAxis0 = norm(sub(B, KR));
-      let sLeft = 1, sRight = -1;
-      if (leftWingPieces.length > 0) {
-        const lc = polyCentroid(leftWingPieces[0].pts);
-        const tl = rotateAroundAxis(lc, KL, leftAxis0, 0.1);
-        sLeft = dot(sub(tl, lc), liftDir) >= 0 ? 1 : -1;
-      }
-      if (rightWingPieces.length > 0) {
-        const rc = polyCentroid(rightWingPieces[0].pts);
-        const tr = rotateAroundAxis(rc, KR, rightAxis0, 0.1);
-        sRight = dot(sub(tr, rc), liftDir) >= 0 ? 1 : -1;
-      }
-
-      // Weld adjacent inner-layer wings (e.g. T0/T5 joined along O-M0/O-M3 on a Preliminary Base)
-      // so M0/M3 fold flat along the matching 22.5° bisector with 0.000 seam tear!
-      const mateLeftWings = [];
-      const mateRightWings = [];
-      const keptStayFaces = [];
-      const hasSharedWingSeam = (fa, wings) => {
-        for (const w of wings) {
-          let shared = 0;
-          forEachUVSeam(fa, w, (ei, lo, hi) => {
-            const P = fa.pts[ei], Q = fa.pts[(ei + 1) % fa.pts.length];
-            shared += dist(P, Q) * Math.max(0, hi - lo);
-          });
-          if (shared > 1e-2) return true;
-        }
-        return false;
-      };
-      for (const sf of stayFaces) {
-        const hitR = rightWingPieces.length > 0 && Math.abs(sf.layer - splitMoving[0].layer) < 1.5 && hasSharedWingSeam(sf, rightWingPieces);
-        const hitL = !hitR && leftWingPieces.length > 0 && Math.abs(sf.layer - splitMoving[0].layer) < 1.5 && hasSharedWingSeam(sf, leftWingPieces);
-        if (hitR) {
-          const sp = splitPolygonByPlane(sf.pts, sf.uvs, B, rightEdgeN);
-          if (sp.pos && polyArea3D(sp.pos.pts) >= 1e-4) keptStayFaces.push({ ...sp.pos, layer: sf.layer, up: sf.up });
-          if (sp.neg && polyArea3D(sp.neg.pts) >= 1e-4) {
-            const c = polyCentroid(sp.neg.pts);
-            const tM = rotateAroundAxis(c, KR, rightAxis0, 0.1);
-            const sM = dot(sub(tM, c), liftDir) >= 0 ? 1 : -1;
-            mateRightWings.push({ ...sp.neg, layer: sf.layer, up: upOf(sf), sM });
-          }
-        } else if (hitL) {
-          const sp = splitPolygonByPlane(sf.pts, sf.uvs, B, leftEdgeN);
-          if (sp.pos && polyArea3D(sp.pos.pts) >= 1e-4) keptStayFaces.push({ ...sp.pos, layer: sf.layer, up: sf.up });
-          if (sp.neg && polyArea3D(sp.neg.pts) >= 1e-4) {
-            const c = polyCentroid(sp.neg.pts);
-            const tM = rotateAroundAxis(c, KL, leftAxis0, 0.1);
-            const sM = dot(sub(tM, c), liftDir) >= 0 ? 1 : -1;
-            mateLeftWings.push({ ...sp.neg, layer: sf.layer, up: upOf(sf), sM });
-          }
-        } else {
-          keptStayFaces.push(sf);
-        }
-      }
-
-      const maxAll = Math.max(...baseState.faces.map(f => f.layer), 0);
-      const minAll = Math.min(...baseState.faces.map(f => f.layer), 0);
-      const guides = [{ p1: KL, p2: KR, type: isBack ? 'mountain' : 'valley' }];
-      const targetRad = (angleDeg * Math.PI) / 180;
-      const evaluate = (t, opts) => {
-        const e = progressOf(t, opts);
-        const phi = targetRad * e;
-        const restacked = e > 0.51;
-        const outFaces = keptStayFaces.map(sf => ({ pts: sf.pts, uvs: sf.uvs, layer: sf.layer, up: sf.up }));
-        const rotBase = (pt) => rotateAroundAxis(pt, KL, hingeAxis, sBase * phi);
-        const B_cur = rotBase(B);
-        const axisL_cur = norm(sub(B_cur, KL));
-        const axisR_cur = norm(sub(B_cur, KR));
-        const lCore = restacked ? (isBack ? minAll - 1 : maxAll + 1) : baseState.faces[0].layer;
-        const lWingL = restacked ? (isBack ? minAll - 2 : maxAll + 2) : baseState.faces[0].layer + 0.1;
-        const lWingR = restacked ? (isBack ? minAll - 2 : maxAll + 2) : baseState.faces[0].layer + 0.15;
-        for (const cp of centerPieces) {
-          outFaces.push({
-            pts: cp.pts.map(rotBase),
-            uvs: cp.uvs,
-            layer: restacked ? lCore : cp.layer,
-            up: restacked ? cp.up : rotUp(cp, hingeAxis, sBase * phi),
-            moving: true,
-          });
-        }
-        for (const lp of leftWingPieces) {
-          outFaces.push({
-            pts: lp.pts.map(pt => rotateAroundAxis(rotBase(pt), KL, axisL_cur, sLeft * phi)),
-            uvs: lp.uvs,
-            layer: restacked ? lWingL : lp.layer,
-            up: restacked ? lp.up : rotateAroundAxis(rotUp(lp, hingeAxis, sBase * phi), ORIGIN, axisL_cur, sLeft * phi),
-            moving: true,
-          });
-        }
-        for (const rp of rightWingPieces) {
-          outFaces.push({
-            pts: rp.pts.map(pt => rotateAroundAxis(rotBase(pt), KR, axisR_cur, sRight * phi)),
-            uvs: rp.uvs,
-            layer: restacked ? lWingR : rp.layer,
-            up: restacked ? rp.up : rotateAroundAxis(rotUp(rp, hingeAxis, sBase * phi), ORIGIN, axisR_cur, sRight * phi),
-            moving: true,
-          });
-        }
-        // Mating inner-layer wings fold inward flat along B-KL / B-KR so M0/M3 stay welded!
-        for (const ml of mateLeftWings) {
-          outFaces.push({
-            pts: ml.pts.map(pt => rotateAroundAxis(pt, KL, leftAxis0, ml.sM * phi)),
-            uvs: ml.uvs,
-            layer: restacked ? (isBack ? ml.layer - 0.1 : ml.layer + 0.1) : ml.layer,
-            up: restacked ? ml.up : rotateAroundAxis(ml.up, ORIGIN, leftAxis0, ml.sM * phi),
-            moving: true,
-          });
-        }
-        for (const mr of mateRightWings) {
-          outFaces.push({
-            pts: mr.pts.map(pt => rotateAroundAxis(pt, KR, rightAxis0, mr.sM * phi)),
-            uvs: mr.uvs,
-            layer: restacked ? (isBack ? mr.layer - 0.1 : mr.layer + 0.1) : mr.layer,
-            up: restacked ? mr.up : rotateAroundAxis(mr.up, ORIGIN, rightAxis0, mr.sM * phi),
-            moving: true,
-          });
-        }
-        return { faces: outFaces, creases: [...baseState.creases, ...bCreases], guides };
-      };
-      const endEval = evaluate(1.0, { progress: 1, bend: false });
-      const endState = {
-        faces: endEval.faces.map(f => ({
-          pts: f.pts.map(p => ({ x: p.x, y: p.y, z: Math.abs(p.z) < 1e-4 ? 0 : p.z })),
-          uvs: f.uvs.map(u => ({ ...u })),
-          layer: f.layer,
-          ...(f.up ? { up: f.up } : {}),
-        })),
-        creases: [...baseState.creases, ...bCreases],
-        width: baseState.width,
-        height: baseState.height,
-        rotationDeg: baseState.rotationDeg,
-      };
-      compactLayers(endState.faces);
-      return { evaluate, endState, physicsNote: '', blocked: '' };
-    }
-
-    // Single-triangle rigid petal fold path
+    // A single loose corner has no folded sides to bring in. Works saved with the old approximation
+    // of it still show it, but it can no longer be added.
     for (const movingPoly of splitMoving) {
       if (movingPoly.pts.length !== 3 || polyArea3D(movingPoly.pts) < 1e-3) {
         return {
           evaluate: () => ({ faces: baseState.faces, creases: baseState.creases, guides: [] }),
           endState: clonePaperState(baseState),
           physicsNote: '',
-          blocked: 'notTriangle',
+          blocked: 'notPetal',
         };
       }
       const P = movingPoly.pts;
@@ -2954,8 +3272,14 @@ function compilePlanarStepRaw(baseState, step) {
         rotationDeg: baseState.rotationDeg,
       };
       compactLayers(endState.faces);
-      return { evaluate, endState, physicsNote: '', blocked: '' };
+      return { evaluate, endState, physicsNote: '', blocked: 'notPetal' };
     }
+    return {
+      evaluate: () => ({ faces: baseState.faces, creases: baseState.creases, guides: [] }),
+      endState: clonePaperState(baseState),
+      physicsNote: '',
+      blocked: 'notPetal',
+    };
   }
 
   // 4f. POCKET TUCK / LOCK FOLD (Slide a moving flap strictly inside an overlapping 2+ layer pocket)
@@ -3008,11 +3332,11 @@ function compilePlanarStepRaw(baseState, step) {
       const targetAngle = sign * (angleDeg * Math.PI) / 180;
       const guides = [{ p1, p2, type: hasPocket ? 'valley' : 'mountain' }];
 
-      const evaluate = (t, opts) => {
+      const move = (t, opts) => {
         const e = progressOf(t, opts);
         const allowLift = !opts || opts.bend !== false;
         const lipLift = (hasPocket && allowLift) ? 0.03 * Math.sin(Math.PI * e) : 0;
-        const tucked = e > 0.52;
+        const landed = e > 0.52 && angleDeg >= 165;
         const outFaces = stayFaces.map(sf => {
           const isTopCover = hasPocket && sf.layer >= topStayLayer - 0.55 && lipLift > 0;
           const up0 = upOf(sf);
@@ -3027,40 +3351,33 @@ function compilePlanarStepRaw(baseState, step) {
           const hOrigin = f.hingeOrigin || p1;
           const hAxis = f.hingeAxis || axis;
           const ang = targetAngle * e;
-          const layer = tucked ? pocketLayer : f.layer;
-          const up = (tucked && angleDeg >= 165) ? upOf(f) : rotUp(f, hAxis, ang);
           outFaces.push({
             pts: f.pts.map(p => rotateAroundAxis(p, hOrigin, hAxis, ang)),
             uvs: f.uvs,
-            layer,
-            up,
+            layer: landed ? pocketLayer : f.layer,
+            up: landed ? upOf(f) : rotUp(f, hAxis, ang),
             moving: true,
           });
         }
-        return { faces: outFaces, creases: [...baseState.creases, ...addedCreases], guides };
+        return { faces: outFaces, guides, landed };
       };
-
-      const endEval = evaluate(1.0, { progress: 1, bend: false });
-      const endState = {
-        faces: endEval.faces.map(f => ({
-          pts: f.pts.map(p => ({ x: p.x, y: p.y, z: Math.abs(p.z) < 1e-4 ? 0 : p.z })),
-          uvs: f.uvs.map(u => ({ ...u })),
-          layer: f.layer,
-          ...(f.up ? { up: f.up } : {}),
-        })),
-        creases: [...baseState.creases, ...addedCreases],
-        width: baseState.width,
-        height: baseState.height,
-        rotationDeg: baseState.rotationDeg,
-      };
-      compactLayers(endState.faces);
-      return { evaluate, endState, physicsNote: '', blocked: (hingeInfo && hingeInfo.crossTilted.length) ? 'cross' : '' };
+      // Tucked in means hidden: some sheet the flap can really reach under has to cover it
+      const laid = move(1, { progress: 1, bend: false }).faces;
+      const covers = moveFaces.map((_, m) => stayFaces.map((_, k) => k)
+        .filter(k => sheetsOverlap(laid[k].pts, laid[stayFaces.length + m].pts)));
+      const accept = (rank) => moveFaces.every((_, m) => !covers[m].length
+        || covers[m].some(k => rank[k] > rank[stayFaces.length + m]));
+      const done = finishTechnique(baseState, move, addedCreases, {
+        plans: [{ accept }], settle: angleDeg >= 179, reason: 'noPocket',
+      });
+      if (hingeInfo && hingeInfo.crossTilted.length) done.blocked = 'cross';
+      return done;
     }
   }
 
   // 4g. SWIVEL FOLD (Exact rigid-isometric 2-crease pivot wedge + counter-rotating outer flap)
   if (type === 'swivel') {
-    const p1 = v3(step.p1[0], step.p1[1], step.p1[2] || 0);
+    let p1 = v3(step.p1[0], step.p1[1], step.p1[2] || 0);
     const p2 = v3(step.p2[0], step.p2[1], step.p2[2] || 0);
     const axis1 = norm(sub(p2, p1));
     const planeNormal = step.planeNormal
@@ -3073,6 +3390,19 @@ function compilePlanarStepRaw(baseState, step) {
     const cos22 = Math.cos(rad), sin22 = Math.sin(rad);
     const axis2 = norm(add(scale(axis1, cos22), scale(sideNormal, sin22)));
     const planeNormal2 = norm(add(scale(axis1, -sin22), scale(sideNormal, cos22)));
+
+    // Paper can only turn about a point on its rim: from inside the sheet the crease would have to
+    // stop in the middle of the paper. Start the line where it enters the sheet.
+    let rim = 0;
+    for (const f of baseState.faces) {
+      f.pts.forEach((p, k) => {
+        const q = f.pts[(k + 1) % f.pts.length];
+        const da = dot(sub(p, p1), planeNormal), db = dot(sub(q, p1), planeNormal);
+        if (da * db > 0 || Math.abs(da - db) < 1e-9) return;
+        rim = Math.min(rim, dot(sub(lerp3(p, q, da / (da - db)), p1), axis1));
+      });
+    }
+    p1 = add(p1, scale(axis1, rim));
 
     const stayFaces = [];
     const wedgeFaces = [];
@@ -3104,58 +3434,39 @@ function compilePlanarStepRaw(baseState, step) {
         { p1, p2: add(p1, scale(axis2, dist(p1, p2))), type: step.foldDir === 'mountain' ? 'valley' : 'mountain' },
       ];
 
-      const evaluate = (t, opts) => {
+      const isBack = step.foldDir === 'mountain', span = maxAll - minAll;
+      const move = (t, opts) => {
         const e = progressOf(t, opts);
         const ang1 = sign1 * (angleDeg * Math.PI / 180) * e;
         const ang2 = -ang1;
         const rotAxis2 = rotateAroundAxis(axis2, ORIGIN, axis1, ang1);
-        const restacked = e > 0.51 && angleDeg >= 165;
+        const landed = e > 0.51 && angleDeg >= 165;
         const outFaces = stayFaces.map(sf => ({ pts: sf.pts, uvs: sf.uvs, layer: sf.layer, up: sf.up }));
 
         for (const f of wedgeFaces) {
-          const layer = restacked ? (step.foldDir === 'mountain' ? minAll - 1 : maxAll + 1) : f.layer;
-          const up = restacked ? upOf(f) : rotUp(f, axis1, ang1);
           outFaces.push({
             pts: f.pts.map(p => rotateAroundAxis(p, p1, axis1, ang1)),
             uvs: f.uvs,
-            layer,
-            up,
+            layer: !landed ? f.layer : (isBack ? minAll - 1 - (f.layer - minAll) : maxAll + 1 + (maxAll - f.layer)),
+            up: landed ? upOf(f) : rotUp(f, axis1, ang1),
             moving: true,
           });
         }
         for (const f of outerFaces) {
-          const layer = restacked ? (step.foldDir === 'mountain' ? minAll - 2 : maxAll + 2) : f.layer;
-          const upMid = rotUp(f, axis1, ang1);
-          const up = restacked ? upOf(f) : rotateAroundAxis(upMid, ORIGIN, rotAxis2, ang2);
           outFaces.push({
             pts: f.pts.map(p => {
               const pA = rotateAroundAxis(p, p1, axis1, ang1);
               return rotateAroundAxis(pA, p1, rotAxis2, ang2);
             }),
             uvs: f.uvs,
-            layer,
-            up,
+            layer: !landed ? f.layer : (isBack ? minAll - 2 - span - (maxAll - f.layer) : maxAll + 2 + span + (f.layer - minAll)),
+            up: landed ? upOf(f) : rotateAroundAxis(rotUp(f, axis1, ang1), ORIGIN, rotAxis2, ang2),
             moving: true,
           });
         }
-        return { faces: outFaces, creases: [...baseState.creases, ...addedCreases], guides };
+        return { faces: outFaces, guides, landed };
       };
-
-      const endEval = evaluate(1.0, { progress: 1, bend: false });
-      const endState = {
-        faces: endEval.faces.map(f => ({
-          pts: f.pts.map(p => ({ x: p.x, y: p.y, z: Math.abs(p.z) < 1e-4 ? 0 : p.z })),
-          uvs: f.uvs.map(u => ({ ...u })),
-          layer: f.layer,
-          ...(f.up ? { up: f.up } : {}),
-        })),
-        creases: [...baseState.creases, ...addedCreases],
-        width: baseState.width,
-        height: baseState.height,
-        rotationDeg: baseState.rotationDeg,
-      };
-      compactLayers(endState.faces);
-      return { evaluate, endState, physicsNote: '', blocked: '' };
+      return finishTechnique(baseState, move, addedCreases, { settle: angleDeg >= 179 });
     }
     // Fall through cleanly if the line misses creating an outer swivel sector
   }
@@ -3505,7 +3816,7 @@ function compilePlanarStepRaw(baseState, step) {
         { p1: v3(cx - sX * 0.72, yApex + ySign * sY * 0.65, 0), p2: v3(cx + sX * 0.72, yApex + ySign * sY * 0.65, 0), type: 'valley' },
       ];
 
-      const evaluate = (t, opts) => {
+      const move = (t, opts) => {
         const e = progressOf(t, opts);
         const openT = Math.min(1, e / 0.72);
         const u = 1 + (Math.SQRT2 - 1) * easeInOutCubic(openT);
@@ -3549,28 +3860,15 @@ function compilePlanarStepRaw(baseState, step) {
             moving: true,
           };
         });
-        return { faces: outFaces, creases: [...baseState.creases, ...addedCreases], guides };
+        return { faces: outFaces, guides, landed: rotT > 0.5 };
       };
 
-      const endEval = evaluate(1.0, { progress: 1, bend: false });
-      const endState = {
-        faces: endEval.faces.map(f => ({
-          pts: f.pts.map(p => ({ x: p.x, y: p.y, z: Math.abs(p.z) < 1e-4 ? 0 : p.z })),
-          uvs: f.uvs.map(u => ({ ...u })),
-          layer: f.layer,
-          up: Z_UP,
-        })),
-        creases: [...baseState.creases, ...addedCreases],
-        width: baseState.width,
-        height: baseState.height,
-        rotationDeg: baseState.rotationDeg,
-      };
-      compactLayers(endState.faces);
-      return { evaluate, endState, physicsNote: '', blocked: '' };
+      // The brim corners of a real hat give way while it opens; only the flat result is exact
+      return finishTechnique(baseState, move, addedCreases, { reason: 'notPocket', checkSwing: false });
     }
 
     // Fallback for non-triangular multi-layer stacks (e.g., Half+Half square): squash open top flap diagonally
-    return compilePlanarStepRaw(baseState, {
+    const opened = compilePlanarStepRaw(baseState, {
       type: 'squash',
       foldDir: 'valley',
       p1: [cx, (minY + maxY) * 0.5],
@@ -3578,6 +3876,7 @@ function compilePlanarStepRaw(baseState, step) {
       side: 1,
       angleDeg: 180,
     });
+    return opened.blocked === 'notSquash' ? { ...opened, blocked: 'notPocket' } : opened;
   }
 
   // 4i. 3D VOLUMETRIC SHAPING (Boat Hull Pull-Out & 3D Balloon Inflate)
@@ -3837,7 +4136,11 @@ function compilePlanarStepRaw(baseState, step) {
       rotationDeg: baseState.rotationDeg,
     };
     if (!isRealBoatDiamond) compactLayers(endState.faces);
-    return { evaluate, endState, physicsNote: '', blocked: '' };
+    // The hull only exists for the diamond of a paper boat; blown-up sheets may touch, not cross
+    let blocked = '';
+    if (mode === 'boatHull' && !isRealBoatDiamond) blocked = 'notBoat';
+    else if (mode === 'inflate' && paperCrossesDeeply(endState.faces) && !paperCrossesDeeply(baseState.faces)) blocked = 'collide';
+    return { evaluate, endState, physicsNote: '', blocked };
   }
 
   // 4c. PHYSICS DEFORM (Phase 2 XPBD: 'pullApart' | 'foldAll')

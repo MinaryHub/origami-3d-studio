@@ -816,14 +816,26 @@ export function initOrigamiStudio() {
 
   function prepareDemoForTool(tool) {
     finishSettleNow();
-    if (state.freeSteps.length > 0) {
+    // A petal fold needs a Square Base, and that only folds from square paper
+    const newPaper = tool === 'petal' && compilePlanarStep(createInitialPaper(
+      state.freePaper?.width || 2, state.freePaper?.height || 2, state.freePaper?.rotationDeg || 0
+    ), { type: 'preliminaryBase' }).blocked ? makePaperSpec(15, 15, 0, 'square') : null;
+    if (state.freeSteps.length > 0 || newPaper) {
       state.freeResetBackup = {
         steps: JSON.parse(JSON.stringify(state.freeSteps)),
         redo: JSON.parse(JSON.stringify(state.freeRedo)),
         title: state.freeTitle,
         paper: JSON.parse(JSON.stringify(state.freePaper)),
+        frontColor: state.frontColor,
+        backColor: state.backColor,
+        paperPattern: state.paperPattern,
+        paperMaterial: state.paperMaterial,
+        customFrontTexUrl: state.customFrontTexUrl,
+        customBackTexUrl: state.customBackTexUrl,
+        activeWorkId: state.activeWorkId,
       };
     }
+    if (newPaper) state.freePaper = newPaper;
     const hw = (state.freePaper?.width || 2) * 0.5;
     const hh = (state.freePaper?.height || 2) * 0.5;
     if (tool === 'tuck') {
@@ -1379,6 +1391,7 @@ export function initOrigamiStudio() {
   }
 
   let ghostFoldCache = { key: '', faces: null };
+  let lineHoverAt = null; // where the pointer hovers beside a drawn line: { x, y, w, h, pill }
   let smartCornerPending = null;
   let pendingActionPill = null;
   let creaseRefoldPending = null;
@@ -1503,6 +1516,25 @@ export function initOrigamiStudio() {
   }
 
   // ---- Free Fold Actions ----
+  /** Which message explains why real paper refuses this fold. */
+  function blockedToastKey(reason, stepType) {
+    return {
+      notTriangle: 'toastNotTriangle',
+      notSquare: 'toastBlockedNotSquare',
+      alreadyFolded: 'toastBlockedAlreadyFolded',
+      needsMulti: stepType === 'physicsDeform' ? 'toastNeedsMultiForPull' : 'toastBlockedNeedsMulti',
+      needsCreases: 'toastNeedsCreases',
+      cross: 'toastBlockedCross',
+      tear: stepType === 'pocketOpen' ? 'toastBlockedNotPocket' : 'toastBlockedTear',
+      pocketSmall: stepType === 'outsideReverse' ? 'toastBlockedWrap' : 'toastBlockedPocketSmall',
+      notSquash: 'toastBlockedNotSquash',
+      notPetal: 'toastBlockedNotPetal',
+      noPocket: 'toastBlockedNoPocket',
+      notPocket: 'toastBlockedNotPocket',
+      notBoat: 'toastBlockedNotBoat',
+    }[reason] || 'toastBlockedCollide';
+  }
+
   function addFreeStep(step, startOffsetT = 0, alreadyFolded = false, keepRedo = false) {
     dismissCoachMark();
     clearUnpressedSpringback();
@@ -1520,16 +1552,7 @@ export function initOrigamiStudio() {
       state.freeSteps.pop();
       state.freeRedo = prevRedo;
       rebuildCompiledTimeline();
-      const toastMap = {
-        notTriangle: 'toastNotTriangle',
-        notSquare: 'toastBlockedNotSquare',
-        alreadyFolded: 'toastBlockedAlreadyFolded',
-        needsMulti: step.type === 'physicsDeform' ? 'toastNeedsMultiForPull' : 'toastBlockedNeedsMulti',
-        needsCreases: 'toastNeedsCreases',
-        cross: 'toastBlockedCross',
-      };
-      const toastKey = toastMap[lastCompiled.blocked] || 'toastBlockedCollide';
-      showToast(t(toastKey), 3600);
+      showToast(t(blockedToastKey(lastCompiled.blocked, step.type)), 3600);
       triggerHaptic([12, 40, 12]);
       syncUI();
       return false;
@@ -3933,7 +3956,7 @@ export function initOrigamiStudio() {
     if (!isUnfold && compiled.blocked) {
       // The paper refuses: it springs back and we say why
       startSettle({ compiled, from: p0, to: 0, kind: 'spring', dur: 0.28 + 0.16 * p0 });
-      showToast(t(compiled.blocked === 'cross' ? 'toastBlockedCross' : 'toastBlockedCollide'), 3600);
+      showToast(t(blockedToastKey(compiled.blocked)), 3600);
       triggerHaptic([12, 40, 12]);
       return;
     }
@@ -4527,17 +4550,34 @@ export function initOrigamiStudio() {
     if (effSide === 0) return null;
     const effTool = state.previewSkillOverride || state.freeTool;
     const p1 = state.pickP1, p2 = state.pickP2;
+    // Fold in the preview exactly what a tap (or the pill) at this very spot would fold
+    const at = lineHoverAt, tap = !at || at.pill ? null : state.hoverWorld;
+    const forceAllLayers = at?.pill ? !!at.pill.forceAllLayers : false;
+    let sx = at?.x || 0, sy = at?.y || 0, w = at?.w || 1, h = at?.h || 1, spot = tap;
+    if (state.hoverSide === 0) {
+      // Only the tool button is hovered: assume a tap in the middle of the smaller side
+      const sides = getCurrentLineSides();
+      spot = (effSide > 0 ? sides?.pos : sides?.neg)?.center || null;
+      if (spot && lastCam) {
+        const rect = canvas.getBoundingClientRect();
+        w = rect.width; h = rect.height;
+        const sp = projectPoint(worldToCamera(spot, lastCam), w, h);
+        sx = sp.x; sy = sp.y;
+      }
+    }
     const key = [
       p1.x.toFixed(3), p1.y.toFixed(3), (p1.z || 0).toFixed(3),
       p2.x.toFixed(3), p2.y.toFixed(3), (p2.z || 0).toFixed(3),
-      effSide, state.freeFoldDir, effTool, state.freeAngle,
+      effSide, state.freeFoldDir, effTool, state.freeAngle, state.freePleatOffset,
       state.freeSteps.length, isViewingBackSide() ? 'b' : 'f',
       state.freeMirror ? 'm' : '',
+      forceAllLayers ? 'all' : state.freeLayerScope,
+      spot ? `${spot.x.toFixed(1)},${spot.y.toFixed(1)},${pickFrontMostLayerAt(sx, sy, null, w, h)}` : '',
     ].join('|');
     if (ghostFoldCache.key === key) return ghostFoldCache.faces;
     try {
-      const built = buildLineFoldStep(p1, p2, effSide, 0, 0, 1, 1, null, {
-        forceAllLayers: true,
+      const built = buildLineFoldStep(p1, p2, effSide, sx, sy, w, h, spot, {
+        forceAllLayers,
         toolOverride: effTool,
         surfNormal: state.pickSurfaceNormal,
       });
@@ -5670,6 +5710,7 @@ export function initOrigamiStudio() {
             }
           }
         }
+        lineHoverAt = { x, y, w, h, pill: overPill };
         if (overPill) {
           state.hoverSide = overPill.side;
           canvas.style.cursor = 'pointer';
@@ -6456,6 +6497,7 @@ export function initOrigamiStudio() {
     rebuildCompiledTimeline();
     const lastCompiled = state.compiledPlanar?.compiledSteps?.[index];
     if (lastCompiled?.blocked) {
+      if (commit) showToast(t(blockedToastKey(lastCompiled.blocked, step.type)), 2800);
       step.angleDeg = prevAngle;
       if (prevFoldAngles) step.folds.forEach((sf, i) => { sf.angleDeg = prevFoldAngles[i]; });
       step.label = prevLabels.label;
@@ -6531,10 +6573,11 @@ export function initOrigamiStudio() {
       if (step.techniqueKo) step.techniqueKo = swapDirectionText(step.techniqueKo, toMtn);
     }
     rebuildCompiledTimeline();
-    if (state.compiledPlanar?.compiledSteps?.[index]?.blocked) {
+    const refused = state.compiledPlanar?.compiledSteps?.[index]?.blocked;
+    if (refused) {
       state.freeSteps[index] = snap;
       rebuildCompiledTimeline();
-      showToast(t('toastBlockedCollide'), 2200);
+      showToast(t(blockedToastKey(refused, step.type)), 2800);
       return;
     }
     state.playing = false;
@@ -6559,10 +6602,11 @@ export function initOrigamiStudio() {
       if (nextScope === 'all') delete step.targetLayer;
     }
     rebuildCompiledTimeline();
-    if (state.compiledPlanar?.compiledSteps?.[index]?.blocked) {
+    const refused = state.compiledPlanar?.compiledSteps?.[index]?.blocked;
+    if (refused) {
       state.freeSteps[index] = snap;
       rebuildCompiledTimeline();
-      showToast(t('toastBlockedCollide'), 2200);
+      showToast(t(blockedToastKey(refused, step.type)), 2800);
       return;
     }
     state.playing = false;

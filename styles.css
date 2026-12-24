@@ -1893,6 +1893,13 @@ html, body {
     bottom: 80px;
     font-size: 11.5px;
     transform: translate(-50%, 8px);
+    /* The reason a fold is refused and what to do instead must both be readable */
+    white-space: normal;
+    width: max-content;
+    border-radius: 16px;
+    line-height: 1.4;
+    text-align: center;
+    word-break: keep-all;
   }
 }
 
