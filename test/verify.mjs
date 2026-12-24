@@ -1,6 +1,7 @@
 import fs from 'fs';
 import { ORIGAMI_CATALOG } from '../src/kinematicModels.js';
-import { compilePlanarTimeline, compactLayers, computeSnapPoints, computeAngleBisectorTargets, getScaleTicks, analyzeLineFoldSides, compilePlanarStep, createInitialPaper, estimateBendRadius, bendTipOffset, paperAreaBySide, suggestGrabLayer, analyzeGrabPoint, findUnfoldTargetForUV } from '../src/planarEngine.js';
+import { compilePlanarTimeline, compactLayers, computeSnapPoints, computeAngleBisectorTargets, getScaleTicks, analyzeLineFoldSides, compilePlanarStep, createInitialPaper, estimateBendRadius, bendTipOffset, paperAreaBySide, suggestGrabLayer, analyzeGrabPoint, findUnfoldTargetForUV,
+  findHeldFace, reachPinchedPaper, limitFoldReach, sheetsLiftedWith, paperPassesThroughItself, stackOrderBroken } from '../src/planarEngine.js';
 import { GifEncoder, buildGifWorkerSource } from '../src/gifEncoder.js';
 import { analyzeCreasePatternKawasaki, buildFoldFileObject, parseFoldFileText, hitTestCrease2D } from '../src/origamiAnalysis.js';
 import { dist, polyNormal, dot, sub, cross, buildCamera, worldToCamera, projectPoint } from '../src/math3d.js';
@@ -2590,6 +2591,109 @@ console.log('\n=== 33. Fold by Hand: Pinch, Align, Swing, Rub, Turn & Carry-Alon
   }
   assert(owner.size > 100, '33j: bundle modules scanned');
   console.log(`  [OK] Pinch, align, swing, rub and turn verified; ${carried} catalogue steps can be carried through by hand`);
+}
+
+console.log('\n=== 34. Only Shapes Real Paper Can Take ===');
+{
+  const fold = (type, p1, p2, side, angleDeg, layerScope = 'all', targetLayer) =>
+    ({ type, p1, p2, side, angleDeg, layerScope, ...(targetLayer === undefined ? {} : { targetLayer }) });
+  const V = (x, y, z = 0) => ({ x, y, z });
+  const book = fold('valley', [0, -1.5], [0, 1.5], -1, 180);
+  const endOf = (steps) => compilePlanarTimeline({}, steps).finalState;
+
+  // 34a. Folds whose paper would run through other paper are refused, wherever on the way it happens
+  const impossible = [
+    ['end up piercing a standing flap', [fold('valley', [-0.4, 0.9], [1, 0.9], 1, 135)], fold('valley', [1.1, 0.8], [-0.3, 0.8], -1, 135, 'bottom', 0)],
+    ['swing through a standing flap', [fold('valley', [-0.7, -0.7], [-0.1, 0.1], -1, 90, 'bottom', 0)], fold('valley', [-0.4, -0.2], [0.5, 1.1], 1, 180, 'bottom', 0)],
+    ['come out from under a flap that covers it',
+      [fold('valley', [1.1, 0.6], [-0.3, 1.1], -1, 180), fold('valley', [-0.7, -1], [0.9, -0.5], -1, 180, 'top', 0.5)],
+      { ...fold('valley', [-0.6, -0.7], [0.4, -0.2], 1, 180, 'top', 0.5), heldUV: [0.83, 0.94] }],
+    ['lie through a ridge of the stack', [fold('valley', [1.1, -0.4], [-0.3, -0.5], 1, 180)], fold('valley', [-1.2, -0.4], [0.8, 0.3], 1, 180, 'bottom', -0.5)],
+  ];
+  for (const [what, before, step] of impossible) {
+    const base = endOf(before);
+    assert(base.faces.length === before.length + 1 && !paperPassesThroughItself(base.faces) && !stackOrderBroken(base.faces), `34a: paper is fine before it would ${what}`);
+    assert(compilePlanarStep(base, step).blocked === 'collide', `34a: a fold that would ${what} is refused`);
+  }
+  const upright = (x, z0, z1) => ({ pts: [V(x, -1, z0), V(x, 1, z0), V(x, 1, z1), V(x, -1, z1)], layer: 0 });
+  const table = { pts: [V(-1, -1), V(1, -1), V(1, 1), V(-1, 1)], layer: 0 };
+  assert(paperPassesThroughItself([table, upright(0.3, -0.5, 0.5)]), '34a: a sheet stuck through another one is noticed');
+  assert(!paperPassesThroughItself([table, upright(0.3, 0, 1)]), '34a: a sheet standing on another one is fine');
+
+  // 34b. ...while everything the library folds stays possible
+  let steps34 = 0;
+  for (const m of ORIGAMI_CATALOG.filter(q => !q.evaluate)) {
+    compilePlanarTimeline(m.paper || {}, m.steps).compiledSteps.forEach((c, i) => {
+      assert(!c.blocked, `34b: ${m.id} step ${i + 1} can still be folded (${c.blocked})`);
+      steps34++;
+    });
+  }
+
+  // 34c. Pulling a stack apart never leaves paper that runs through itself
+  for (const id of ['model-heart', 'model-cup', 'model-boat']) {
+    const m = ORIGAMI_CATALOG.find(q => q.id === id);
+    for (const c of compilePlanarTimeline(m.paper || {}, m.steps).compiledSteps) {
+      if (c.endState.faces.length < 4 || paperPassesThroughItself(c.endState.faces)) continue;
+      const pulled = compilePlanarStep(c.endState, { type: 'physicsDeform', mode: 'pullApart' });
+      assert(pulled.blocked || !paperPassesThroughItself(pulled.endState.faces), `34c: ${id} pulled apart is refused or clean`);
+    }
+  }
+
+  // 34d. A pinched corner keeps its sheets: at the limit it slides around the point that holds it
+  const heldAt = (state, S) => {
+    const f = state.faces.filter(q => q.pts.some(p => dist(p, S) < 0.01)).reduce((a, b) => (a.layer > b.layer ? a : b));
+    const c = f.pts.reduce((a, p) => V(a.x + p.x / f.pts.length, a.y + p.y / f.pts.length, a.z + (p.z || 0) / f.pts.length), V(0, 0));
+    const uv = materialUVOnFace(f, V(S.x + (c.x - S.x) * 0.03, S.y + (c.y - S.y) * 0.03, S.z + (c.z - S.z) * 0.03));
+    return [uv.u, uv.v];
+  };
+  // The crease halfway between S and X on a sheet with normal n, as the app builds it
+  const pull = (step, S, X, n) => {
+    const d = sub(X, S), L = Math.hypot(d.x, d.y, d.z), u = V(-d.x / L, -d.y / L, -d.z / L), dir = cross(u, n);
+    const at = (k) => [(S.x + X.x) / 2 + dir.x * k, (S.y + X.y) / 2 + dir.y * k, (S.z + X.z) / 2 + dir.z * k];
+    const flat = Math.abs(n.z) > 0.999, normal = cross(n, dir), side = dot(u, normal) >= 0 ? 1 : -1;
+    return { ...step, p1: flat ? at(-1.5).slice(0, 2) : at(-1.5), p2: flat ? at(1.5).slice(0, 2) : at(1.5), side, angleDeg: 180,
+      ...(flat ? {} : { planeNormal: [normal.x, normal.y, normal.z] }) };
+  };
+  const slide = (label, state, S, pin, n, aim) => {
+    const step = { type: 'valley', foldDir: 'valley', layerScope: 'top', heldUV: heldAt(state, S) };
+    const held = findHeldFace(state.faces, step.heldUV);
+    assert(held >= 0 && state.faces[held].pts.some(p => dist(p, S) < 0.01), `34d: ${label}: the pinched sheet is found again`);
+    const R = dist(S, pin);
+    let from = null, taut = 0, prev = null;
+    for (let k = 0; k <= 12; k++) {
+      const X = aim(k / 12);
+      const r = reachPinchedPaper(state, step, S, X, n, from);
+      if (r.limited) {
+        taut++;
+        assert(Math.abs(dist(r.landing, pin) - R) < 0.006, `34d: ${label} ${k}: at the limit the corner stays as far from the held point as before (${dist(r.landing, pin).toFixed(3)})`);
+        if (prev) assert(dist(prev, r.landing) < 0.35, `34d: ${label} ${k}: the corner slides, it does not jump`);
+      } else assert(dist(r.landing, X) < 1e-9, `34d: ${label} ${k}: otherwise it is right under the finger`);
+      const c = compilePlanarStep(state, pull(step, S, r.landing, n));
+      assert(!c.blocked, `34d: ${label} ${k}: the fold shown there is possible (${c.blocked})`);
+      assert([...c.movingBase].every(i => i === held), `34d: ${label} ${k}: only the pinched sheet comes up`);
+      prev = r.limited ? r.landing : null;
+      from = r.landing;
+    }
+    assert(taut >= 4, `34d: ${label}: the pull goes past the limit (${taut})`);
+  };
+  slide('book', endOf([book]), V(-1, 1), V(0, 1), V(0, 0, 1), k => V(-0.2 + 0.5 * k, 0.5 - 0.7 * k));
+  const stood = endOf([{ ...book, side: 1, angleDeg: 90 }]);
+  const tip = stood.faces.flatMap(f => f.pts).find(p => p.z > 0.5 && p.y < 0);
+  slide('standing flap', stood, V(tip.x, tip.y, tip.z), V(0, -1, 0), V(1, 0, 0), k => V(0, -0.6 + 1.1 * k, 0.6 + 0.4 * k));
+
+  // 34e. Layers joined right at the corner come up together, others stay on the table
+  const quarter = endOf([book, fold('valley', [-1.5, 0], [1.5, 0], -1, 180)]);
+  const corner = quarter.faces.flatMap(f => f.pts).reduce((a, p) => (Math.abs(p.x) + Math.abs(p.y) > Math.abs(a.x) + Math.abs(a.y) ? p : a));
+  const S4 = V(corner.x, corner.y), out = V(Math.SQRT1_2 * Math.sign(S4.x), Math.SQRT1_2 * Math.sign(S4.y));
+  const single = { type: 'valley', layerScope: 'top', heldUV: heldAt({ faces: quarter.faces }, V(S4.x, S4.y, corner.z || 0)) };
+  assert(sheetsLiftedWith(quarter, single, S4, out, 0.25).length === 0, '34e: the open corner of a folded napkin is a single sheet');
+  assert(limitFoldReach(quarter, single, S4, out, 0.3) > 0.29, '34e: and it folds freely');
+
+  // 34f. The limit is explained in both languages
+  for (const k of ['foldTautLabel', 'foldStopLabel', 'foldTurnLabel']) {
+    assert(UI_STRINGS.en[k] && UI_STRINGS.ko[k] && UI_STRINGS.en[k] !== UI_STRINGS.ko[k], `34f: "${k}" exists in both languages`);
+  }
+  console.log(`  [OK] Impossible folds refused, ${steps34} library steps still possible, pinched paper slides at its limit`);
 }
 
 console.log(`\nSUMMARY: ${passed} passed, ${failed} failed`);

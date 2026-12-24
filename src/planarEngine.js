@@ -382,13 +382,64 @@ function facesShareMovingUVEdge(fA, fB, planeOrigin, planeNormal, movingSide) {
   return false;
 }
 
+/** Index of the face that contains the pinched spot of the sheet, or -1. */
+export function findHeldFace(faces, heldUV) {
+  if (!Array.isArray(heldUV) || !heldUV.every(Number.isFinite)) return -1;
+  const spot = { u: heldUV[0], v: heldUV[1] };
+  return faces.findIndex(f => f.uvs && pointInUVPoly(spot, f.uvs));
+}
+
+/** The sheets a step was pinched by: the held one, and those that were lifted along with it. */
+function pinchOf(step) {
+  return step.heldUV ? { uv: step.heldUV, also: step.heldWith || [] } : null;
+}
+
+/**
+ * The pinched sheet itself, across old creases that lie flat. Scope 'all' takes every sheet
+ * stacked in the same plane. What else has to come along is decided by closePhysicalFoldSet.
+ */
+function selectHeldPaper(faces, heldIdx, movingSide, planeOrigin, planeNormal, layerScope) {
+  const held = faces[heldIdx];
+  const reaches = (f) => f.pts.some(p => dot(sub(p, planeOrigin), planeNormal) * movingSide > 5e-3);
+  if (!reaches(held)) return new Set();
+  const n = polyNormal(held.pts), c = polyCentroid(held.pts);
+  const inPlane = (f) => Math.abs(dot(polyNormal(f.pts), n)) > 0.9995 && Math.abs(dot(n, sub(polyCentroid(f.pts), c))) < 0.015;
+  const near = [];
+  faces.forEach((f, i) => { if (reaches(f) && inPlane(f)) near.push(i); });
+  if (layerScope === 'all') return new Set(near);
+  const out = new Set([heldIdx]);
+  const queue = [heldIdx];
+  while (queue.length) {
+    const cur = queue.shift();
+    for (const i of near) {
+      if (out.has(i) || Math.abs(faces[i].layer - held.layer) > 0.05) continue;
+      if (movingHingeLength(faces[cur], faces[i], planeOrigin, planeNormal, movingSide) > 4e-3) {
+        out.add(i);
+        queue.push(i);
+      }
+    }
+  }
+  return out;
+}
+
 /**
  * Determine which faces are eligible to move given layerScope ('all'|'top'|'bottom'),
  * optional explicit targetLayerOverride (picked flap layer), and optional seedPoint
  * (isolates ONLY the UV-connected continuous flap — including any physically joined
  * layers of a multi-layer folded tab — without dragging the untouched base sheet).
  */
-function selectLayerEligible(faces, movingSide, planeOrigin, planeNormal, layerScope, targetLayerOverride = null, seedPoint = null) {
+function selectLayerEligible(faces, movingSide, planeOrigin, planeNormal, layerScope, targetLayerOverride = null, seedPoint = null, pinch = null) {
+  // The sheet between the fingers is known exactly: never guess it again from screen positions
+  const heldIdx = findHeldFace(faces, pinch?.uv);
+  if (heldIdx >= 0) {
+    const out = selectHeldPaper(faces, heldIdx, movingSide, planeOrigin, planeNormal, layerScope);
+    if (!out.size) return out;
+    for (const uv of pinch.also) {
+      const idx = findHeldFace(faces, uv);
+      if (idx >= 0) for (const i of selectHeldPaper(faces, idx, movingSide, planeOrigin, planeNormal, layerScope)) out.add(i);
+    }
+    return out;
+  }
   if (!layerScope || layerScope === 'all') {
     return new Set(faces.map((_, i) => i));
   }
@@ -604,6 +655,21 @@ function convexOverlapXY(A, B, eps = 0.01) {
 }
 
 /**
+ * Do two sheets lie on one another? Compared inside their common plane, so it also holds for
+ * a stack standing upright, whose footprint on the table is only a line.
+ */
+function sheetsOverlap(A, B) {
+  if (!A || !B || A.length < 3 || B.length < 3) return false;
+  const n = polyNormal(A);
+  if (Math.abs(n.z) > 0.9999 && Math.abs(polyNormal(B).z) > 0.9999 && Math.abs((A[0].z || 0) - (B[0].z || 0)) < 0.015) return convexOverlapXY(A, B);
+  if (Math.abs(dot(n, polyNormal(B))) < 0.9995 || Math.abs(dot(n, sub(polyCentroid(B), polyCentroid(A)))) > 0.015) return false;
+  const ax = norm(cross(n, Math.abs(n.x) < 0.9 ? v3(1, 0, 0) : v3(0, 1, 0)));
+  const ay = cross(n, ax);
+  const flat = (pts) => pts.map(p => ({ x: dot(p, ax), y: dot(p, ay) }));
+  return convexOverlapXY(flat(A), flat(B));
+}
+
+/**
  * Grow `selected` (indices of faces asked to move) until the fold is physically
  * realisable without tearing or interpenetration. motion.upward: the flap swings
  * toward +z (valley-type); motion.inward: tuck into the adjacent pocket.
@@ -639,7 +705,7 @@ function closePhysicalFoldSet(faces, selected, movingSide, planeOrigin, planeNor
         // 2. Stationary paper covering the moving flap on the side it swings toward -> would be pierced
         if (!motion.inward) {
           const blocks = motion.upward ? faces[j].layer > faces[i].layer + 0.05 : faces[j].layer < faces[i].layer - 0.05;
-          if (blocks && convexOverlapXY(parts.get(i), parts.get(j))) { pull = 'collide'; break; }
+          if (blocks && sheetsOverlap(parts.get(i), parts.get(j))) { pull = 'collide'; break; }
         }
       }
       if (pull) {
@@ -652,16 +718,192 @@ function closePhysicalFoldSet(faces, selected, movingSide, planeOrigin, planeNor
   return { set, note };
 }
 
-function filterLayerEligible(faces, movingSide, planeOrigin, planeNormal, layerScope, targetLayerOverride = null, seedPoint = null, motion = null, preFilter = null) {
-  let base = selectLayerEligible(faces, movingSide, planeOrigin, planeNormal, layerScope, targetLayerOverride, seedPoint);
+function filterLayerEligible(faces, movingSide, planeOrigin, planeNormal, layerScope, targetLayerOverride = null, seedPoint = null, motion = null, preFilter = null, pinch = null) {
+  let base = selectLayerEligible(faces, movingSide, planeOrigin, planeNormal, layerScope, targetLayerOverride, seedPoint, pinch);
   if (preFilter) base = new Set([...base].filter(preFilter));
-  if (!layerScope || layerScope === 'all' || !motion) {
+  const pinched = findHeldFace(faces, pinch?.uv) >= 0;
+  if (((!layerScope || layerScope === 'all') && !pinched) || !motion) {
     base.physicsNote = '';
     return base;
   }
   const { set, note } = closePhysicalFoldSet(faces, base, movingSide, planeOrigin, planeNormal, motion);
   set.physicsNote = note;
+  if (!note && pinched && pinch.also.length) {
+    const alone = selectLayerEligible(faces, movingSide, planeOrigin, planeNormal, layerScope, null, null, { uv: pinch.uv, also: [] });
+    set.physicsNote = closePhysicalFoldSet(faces, alone, movingSide, planeOrigin, planeNormal, motion).note;
+  }
   return set;
+}
+
+/** How the flap of a plain fold turns: toward higher layers, and into its own pocket or not. */
+function foldMotion(layerScope, foldType) {
+  return {
+    upward: foldType !== 'mountain',
+    inward: (layerScope === 'top' && foldType === 'mountain') || (layerScope === 'bottom' && foldType !== 'mountain'),
+  };
+}
+
+/**
+ * The parallel creases a corner at `tip` runs through while it is pulled against `n` (unit
+ * vector from the crease back to the corner): which sheets lift with the crease at distance q?
+ */
+function pulledCrease(baseState, step, tip, n) {
+  const foldType = (step.type === 'mountain' || step.foldDir === 'mountain') ? 'mountain' : 'valley';
+  const scope = step.layerScope || 'all';
+  const pinch = pinchOf(step);
+  const originAt = (q) => sub(tip, scale(n, q));
+  const pick = (q, motion) => filterLayerEligible(baseState.faces, 1, originAt(q), n, scope, step.targetLayer ?? null,
+    step.seedPoint ?? null, motion, null, pinch);
+  return {
+    originAt,
+    movers: (q) => pick(q, foldMotion(scope, foldType)),
+    held: (q) => pick(q, null), // only the pinched sheets, without what they drag along
+  };
+}
+
+/**
+ * Sheets (as spots of the paper) joined right at the pinched corner: within the first stretch
+ * of the pull they come up with it. One that would have to jump up as a whole does not count.
+ */
+export function sheetsLiftedWith(baseState, step, tip, n, q) {
+  const faces = baseState.faces;
+  const heldIdx = findHeldFace(faces, step.heldUV);
+  if (heldIdx < 0) return [];
+  const { movers, originAt } = pulledCrease(baseState, step, tip, n);
+  const small = faces.reduce((a, f) => a + polyArea3D(f.pts), 0) * 0.03;
+  let set = new Set([heldIdx]);
+  for (let k = 1; k <= 8; k++) {
+    const at = (q * k) / 8;
+    const next = movers(at);
+    const leaps = [...next].some((i) => {
+      const part = set.has(i) ? null : movingSidePart(faces[i], originAt(at), n, 1);
+      return part && polyArea3D(part) > small;
+    });
+    if (leaps) break;
+    set = next.size ? next : set;
+  }
+  return [...set].filter(i => i !== heldIdx).map((i) => {
+    const uvs = faces[i].uvs;
+    return [uvs.reduce((a, c) => a + c.u, 0) / uvs.length, uvs.reduce((a, c) => a + c.v, 0) / uvs.length];
+  });
+}
+
+/**
+ * How far can the pinched corner be pulled in one direction? At some point the crease may
+ * reach the end of an older fold: from there on other sheets, already lying beyond the crease,
+ * would all of a sudden have to jump up as well. Real paper goes taut there. Returns the
+ * largest crease distance <= `reach` at which the same paper is still being folded.
+ */
+export function limitFoldReach(baseState, step, tip, n, reach) {
+  const faces = baseState.faces;
+  const { originAt, movers, held } = pulledCrease(baseState, step, tip, n);
+  const areaAt = (i, q) => {
+    const part = movingSidePart(faces[i], originAt(q), n, 1);
+    return part ? polyArea3D(part) : 0;
+  };
+  const total = faces.reduce((a, f) => a + polyArea3D(f.pts), 0);
+  const sliver = total * 0.004;
+  let far = 0;
+  for (const f of faces) for (const p of f.pts) far = Math.max(far, dot(sub(tip, p), n));
+  const end = Math.min(reach, far);
+  const q0 = Math.min(end, 0.04);
+  let lo = q0;
+  let set = movers(lo);
+  // Sheets nobody took hold of, yet dragged along from the very start in this direction
+  const own = step.heldUV ? held(lo) : null;
+  const strangers = own ? [...set].filter(i => !own.has(i)) : [];
+  const changed = (A, B, q) => {
+    for (const i of B) if (!A.has(i) && areaAt(i, q) > sliver) return true;
+    for (const i of A) if (!B.has(i) && areaAt(i, q) > sliver) return true;
+    return false;
+  };
+  // A crease is one straight line. A joined sheet leaning another way cannot bend along it, so
+  // as soon as the crease would run into such a sheet, that sheet holds the paper back.
+  const heldFace = step.heldUV ? faces[findHeldFace(faces, step.heldUV)] : null;
+  const axis = norm(cross(heldFace ? polyNormal(heldFace.pts) : Z_UP, n));
+  const leaning = faces.map(f => Math.abs(dot(polyNormal(f.pts), axis)) > 0.02);
+  const ridges = [];
+  leaning.forEach((lean, j) => {
+    if (lean) faces.forEach((f, i) => i !== j && forEachUVSeam(f, faces[j], (e, t0, t1) => {
+      const a = f.pts[e], d = sub(f.pts[(e + 1) % f.pts.length], a);
+      ridges.push({ i, a: add(a, scale(d, t0)), b: add(a, scale(d, t1)) });
+    }));
+  });
+  const overdone = (B, q) => {
+    for (const i of strangers) if (B.has(i) && areaAt(i, q) > sliver) return true;
+    let moving = 0;
+    for (const i of B) {
+      const area = areaAt(i, q);
+      if (leaning[i] && area > 1e-5 && polyArea3D(faces[i].pts) - area > 1e-5) return true;
+      moving += area;
+    }
+    const height = (p) => dot(sub(p, originAt(q)), n);
+    for (const r of ridges) {
+      if (!B.has(r.i)) continue;
+      const a = height(r.a), b = height(r.b);
+      if (Math.min(a, b) < -2e-3 && Math.max(a, b) > 2e-3) return true;
+    }
+    return total - moving < sliver; // nothing left lying to fold against
+  };
+  if (overdone(set, lo)) return 0;
+  const N = Math.max(2, Math.min(24, Math.ceil((end - q0) / 0.06)));
+  for (let k = 1; k <= N && end > q0; k++) {
+    let hi = q0 + ((end - q0) * k) / N;
+    let next = movers(hi);
+    // Paper the crease has only just reached joins with nothing in the air yet: that is fine.
+    // So find the very moment a sheet joins, and see how much of it would have to jump up.
+    while (changed(set, next, hi) || overdone(next, hi)) {
+      const over = overdone(next, hi);
+      let a = lo, b = hi, atB = next;
+      for (let it = 0; it < 7; it++) {
+        const mid = (a + b) / 2, m = movers(mid);
+        if (over ? overdone(m, mid) || changed(set, m, mid) : changed(set, m, mid)) { b = mid; atB = m; }
+        else a = mid;
+      }
+      if (over || changed(set, atB, a)) return a;
+      lo = b;
+      set = atB;
+    }
+    lo = hi;
+    set = next;
+  }
+  return lo;
+}
+
+/**
+ * Where does the pinched corner end up when the finger goes to `target`? Usually right there.
+ * When the paper goes taut first, the corner slides to the nearest spot it can still reach,
+ * swinging around the point where the paper is held. `from` is the landing shown before.
+ */
+export function reachPinchedPaper(baseState, step, tip, target, sheetNormal = Z_UP, from = null) {
+  const d0 = sub(target, tip);
+  const D = Math.hypot(d0.x, d0.y, d0.z);
+  if (D < 1e-6) return { landing: target, limited: false };
+  const ex = scale(d0, 1 / D), ey = cross(sheetNormal, ex);
+  const at = (phi) => {
+    const dir = add(scale(ex, Math.cos(phi)), scale(ey, Math.sin(phi)));
+    const want = (D * Math.cos(phi)) / 2; // nearest point to the finger along this direction
+    const got = limitFoldReach(baseState, step, tip, scale(dir, -1), want);
+    const landing = add(tip, scale(dir, 2 * got));
+    return { phi, landing, off: dist(landing, target), free: got >= want - 0.004 };
+  };
+  let best = at(0);
+  if (best.free) return { landing: target, limited: false };
+  const tryAt = (phi) => {
+    if (Math.abs(phi) > 1.45) return;
+    const c = at(phi);
+    if (c.off < best.off - 1e-4) best = c;
+  };
+  const f = from ? sub(from, tip) : null;
+  const hint = f && Math.hypot(f.x, f.y, f.z) > 0.05 ? Math.atan2(dot(f, ey), dot(f, ex)) : null;
+  if (hint !== null) tryAt(hint);
+  else for (const a of [0.35, 0.75, 1.15]) { tryAt(a); tryAt(-a); }
+  for (let step_ = 0.18; step_ > 0.01; step_ /= 2) {
+    const c = best.phi;
+    tryAt(c + step_);
+    if (best.phi === c) tryAt(c - step_);
+  }
+  return { landing: best.landing, limited: true };
 }
 
 // ---------------------------------------------------------------------------
@@ -1056,7 +1298,7 @@ function straddlesPlane(f, point, normal) {
   return hi > 2e-3 && -lo > 2e-3;
 }
 
-function resolveFoldHinge(faces, eligible, p1, planeNormal, axis, side, seedPoint) {
+function resolveFoldHinge(faces, eligible, p1, planeNormal, axis, side, seedPoint, heldIdx = -1) {
   const EPS = 1e-4;
   const split = [];
   for (const i of eligible) {
@@ -1071,8 +1313,8 @@ function resolveFoldHinge(faces, eligible, p1, planeNormal, axis, side, seedPoin
   if (split.length === 0) return null; // nothing creased: classic behaviour
 
   const normals = new Map(split.map(i => [i, polyNormal(faces[i].pts)]));
-  let refIdx = -1;
-  if (seedPoint) {
+  let refIdx = split.includes(heldIdx) ? heldIdx : -1;
+  if (refIdx < 0 && seedPoint) {
     let best = Infinity;
     for (const i of split) {
       const d = pointDistToPolySeed(seedPoint, faces[i].pts);
@@ -1138,21 +1380,26 @@ function resolveFoldHinge(faces, eligible, p1, planeNormal, axis, side, seedPoin
 // Collision check for folds of non-flat paper: does any moving face pass through
 // paper that stays put, during the swing or at the end?
 // ---------------------------------------------------------------------------
-function segmentPiercesPoly(p, q, P, n) {
-  const d0 = dot(sub(p, P[0]), n), d1 = dot(sub(q, P[0]), n);
-  if (d0 * d1 >= 0) return false;
-  if (Math.abs(d0) < 2e-4 || Math.abs(d1) < 2e-4) return false; // touching along a hinge
-  const t = d0 / (d0 - d1);
-  const X = { x: p.x + (q.x - p.x) * t, y: p.y + (q.y - p.y) * t, z: (p.z || 0) + ((q.z || 0) - (p.z || 0)) * t };
-  let sg = 0;
-  for (let k = 0; k < P.length; k++) {
-    const a = P[k], b = P[(k + 1) % P.length];
-    const c = dot(cross(sub(b, a), sub(X, a)), n);
-    if (Math.abs(c) < 1e-5) return false; // on the boundary: shared edge, not a penetration
-    const sc = c > 0 ? 1 : -1;
-    if (sg === 0) sg = sc; else if (sc !== sg) return false;
+/** Stretch [lo, hi] of the line o + t·d that runs inside a convex face, `inset` away from its rim. */
+function lineInsideFace(o, d, pts, n, inset) {
+  let lo = -Infinity, hi = Infinity;
+  const c = polyCentroid(pts);
+  for (let i = 0; i < pts.length; i++) {
+    const a = pts[i], e = sub(pts[(i + 1) % pts.length], a);
+    let m = cross(n, e);
+    const L = Math.hypot(m.x, m.y, m.z);
+    if (L < 1e-7) continue;
+    m = scale(m, (dot(sub(c, a), m) < 0 ? -1 : 1) / L);
+    const f = dot(sub(o, a), m) - inset, g = dot(d, m);
+    if (Math.abs(g) < 1e-9) {
+      if (f < 0) return null;
+      continue;
+    }
+    if (g > 0) lo = Math.max(lo, -f / g);
+    else hi = Math.min(hi, -f / g);
+    if (lo >= hi) return null;
   }
-  return true;
+  return [lo, hi];
 }
 
 function boxOf(pts) {
@@ -1166,18 +1413,85 @@ function boxOf(pts) {
   return b;
 }
 
+/**
+ * Two sheets really run through each other when their planes cross along a stretch lying
+ * well inside BOTH of them. Sheets touching along a hinge or an edge only meet at a rim.
+ */
 function facesInterpenetrate(A, B) {
   const ba = boxOf(A), bb = boxOf(B);
   const e = 1e-4;
   if (ba.x1 < bb.x0 - e || bb.x1 < ba.x0 - e || ba.y1 < bb.y0 - e || bb.y1 < ba.y0 - e || ba.z1 < bb.z0 - e || bb.z1 < ba.z0 - e) return false;
   const nA = polyNormal(A), nB = polyNormal(B);
-  if (Math.abs(dot(nA, nB)) > 0.9999) return false; // parallel sheets only stack
-  for (let k = 0; k < A.length; k++) if (segmentPiercesPoly(A[k], A[(k + 1) % A.length], B, nB)) return true;
-  for (let k = 0; k < B.length; k++) if (segmentPiercesPoly(B[k], B[(k + 1) % B.length], A, nA)) return true;
+  if (Math.abs(dot(nA, nB)) > 0.9995) return false; // parallel sheets only stack
+  const o = planesLinePoint(nA, dot(nA, A[0]), nB, dot(nB, B[0]));
+  if (!o) return false;
+  const d = norm(cross(nA, nB));
+  const ia = lineInsideFace(o, d, A, nA, 0.01);
+  const ib = ia && lineInsideFace(o, d, B, nB, 0.01);
+  return !!ib && Math.min(ia[1], ib[1]) - Math.max(ia[0], ib[0]) > 0.015;
+}
+
+/** Does any sheet of this state run through another one? */
+export function paperPassesThroughItself(faces) {
+  for (let i = 0; i < faces.length; i++) {
+    for (let j = i + 1; j < faces.length; j++) {
+      if (facesInterpenetrate(faces[i].pts, faces[j].pts)) return true;
+    }
+  }
   return false;
 }
 
-function isFlatPaper(faces) {
+/**
+ * Is the stacking order impossible? Two rules of flat-folded paper, checked along every ridge:
+ * no sheet may lie between the two halves of a ridge while continuing past it (it would have
+ * to run through the fold), and two ridges on one line must nest instead of interleaving.
+ */
+export function stackOrderBroken(faces) {
+  const meta = faces.map(f => ({ n: polyNormal(f.pts), c: polyCentroid(f.pts) }));
+  const coplanar = (i, j) => Math.abs(dot(meta[i].n, meta[j].n)) > 0.9995
+    && Math.abs(dot(meta[i].n, sub(meta[j].c, meta[i].c))) < 4e-3;
+  const ridges = [];
+  for (let i = 0; i < faces.length; i++) {
+    for (let j = i + 1; j < faces.length; j++) {
+      if (!coplanar(i, j)) continue;
+      forEachUVSeam(faces[i], faces[j], (e, t0, t1) => {
+        const P = faces[i].pts[e], Q = faces[i].pts[(e + 1) % faces[i].pts.length];
+        const a = lerp3(P, Q, t0), b = lerp3(P, Q, t1);
+        const len = dist(a, b);
+        if (len < 0.03) return;
+        const d = scale(sub(b, a), 1 / len);
+        const m = cross(meta[i].n, d);
+        const si = Math.sign(dot(sub(meta[i].c, a), m));
+        if (si !== Math.sign(dot(sub(meta[j].c, a), m))) return; // still flat across this seam
+        ridges.push({ i, j, a, d, m, si, len, lo: Math.min(faces[i].layer, faces[j].layer), hi: Math.max(faces[i].layer, faces[j].layer) });
+      });
+    }
+  }
+  const E = 1e-3;
+  for (const r of ridges) {
+    for (let k = 0; k < faces.length; k++) {
+      if (k === r.i || k === r.j || faces[k].layer <= r.lo + E || faces[k].layer >= r.hi - E || !coplanar(r.i, k)) continue;
+      const run = lineInsideFace(r.a, r.d, faces[k].pts, meta[k].n, 0.012);
+      if (run && Math.min(r.len, run[1]) - Math.max(0, run[0]) > 0.02) return true;
+    }
+  }
+  for (let u = 0; u < ridges.length; u++) {
+    for (let v = u + 1; v < ridges.length; v++) {
+      const r = ridges[u], q = ridges[v];
+      if (r.i === q.i || r.i === q.j || r.j === q.i || r.j === q.j || !coplanar(r.i, q.i)) continue;
+      const nested = !((r.lo + E < q.lo && q.lo + E < r.hi && r.hi + E < q.hi) || (q.lo + E < r.lo && r.lo + E < q.hi && q.hi + E < r.hi));
+      if (nested) continue;
+      const w = sub(q.a, r.a), t0 = dot(w, r.d), t1 = t0 + q.len * dot(q.d, r.d);
+      const away = (t, p) => dist(p, add(r.a, scale(r.d, t))) > 3e-3;
+      if (away(t0, q.a) || away(t1, add(q.a, scale(q.d, q.len)))) continue;
+      if (Math.min(r.len, Math.max(t0, t1)) - Math.max(0, Math.min(t0, t1)) < 0.03) continue;
+      if (Math.sign(dot(sub(meta[q.i].c, r.a), r.m)) === r.si) return true;
+    }
+  }
+  return false;
+}
+
+export function isFlatPaper(faces) {
   return faces.every(f => Math.abs(polyNormal(f.pts).z) > 0.999 && f.pts.every(p => Math.abs(p.z || 0) < 1e-3));
 }
 
@@ -1222,13 +1536,12 @@ function seamGap(fA, fB) {
 function foldTears(evaluate) {
   for (const prog of [0.5, 1]) {
     const faces = evaluate(prog, { progress: prog, bend: false }).faces;
-    const moving = [], still = [];
-    for (const f of faces) {
-      if (!f.uvs) continue;
-      (f.moving ? moving : still).push({ f, b: uvBox(f) });
-    }
-    for (const m of moving) {
-      for (const st of still) {
+    const sheets = faces.filter(f => f.uvs).map(f => ({ f, b: uvBox(f) }));
+    for (let i = 0; i < sheets.length; i++) {
+      const m = sheets[i];
+      for (let j = i + 1; j < sheets.length; j++) {
+        const st = sheets[j];
+        if (!m.f.moving && !st.f.moving) continue;
         if (m.b.u0 > st.b.u1 + 1e-4 || st.b.u0 > m.b.u1 + 1e-4 || m.b.v0 > st.b.v1 + 1e-4 || st.b.v0 > m.b.v1 + 1e-4) continue;
         if (seamGap(m.f, st.f) > 5e-3) return true;
       }
@@ -1237,14 +1550,23 @@ function foldTears(evaluate) {
   return false;
 }
 
+// Coarse angles first: most collisions show up at once, the in-between ones need the fine steps
+const SWING_SAMPLES = [1];
+for (let n = 2; n <= 64; n *= 2) for (let k = 1; k < n; k += 2) SWING_SAMPLES.push(k / n);
+
 function foldCollides(evaluate) {
-  for (const prog of [0.25, 0.5, 0.75, 1]) {
+  let start = null;
+  for (const prog of SWING_SAMPLES) {
     const faces = evaluate(prog, { progress: prog, bend: false }).faces;
-    const moving = faces.filter(f => f.moving);
-    const still = faces.filter(f => !f.moving);
+    const moving = [], still = [];
+    for (let i = 0; i < faces.length; i++) (faces[i].moving ? moving : still).push(i);
     for (const m of moving) {
       for (const st of still) {
-        if (facesInterpenetrate(m.pts, st.pts)) return true;
+        if (!facesInterpenetrate(faces[m].pts, faces[st].pts)) continue;
+        // Sheets that already ran through each other before this fold are not its fault
+        start = start || evaluate(0, { progress: 0, bend: false }).faces;
+        const a = start[m], b = start[st];
+        if (!(a && b && facesInterpenetrate(a.pts, b.pts))) return true;
       }
     }
   }
@@ -3599,7 +3921,10 @@ function compilePlanarStepRaw(baseState, step) {
       rotationDeg: baseState.rotationDeg,
     };
     compactLayers(endState.faces);
-    return { evaluate, endState, physicsNote: '', blocked: '' };
+    // The solver only keeps the sheet from stretching; it does not know that paper is solid
+    const spoiled = !paperPassesThroughItself(baseState.faces)
+      && ([0.5, 1].some(p => paperPassesThroughItself(evaluate(p, { progress: p, bend: false }).faces)) || foldTears(evaluate));
+    return { evaluate, endState, physicsNote: '', blocked: spoiled ? 'collide' : '' };
   }
 
   // 5. VALLEY, MOUNTAIN, or PRECREASE (supports both front/valley and back/mountain directions)
@@ -3614,18 +3939,16 @@ function compilePlanarStepRaw(baseState, step) {
   const side = step.side >= 0 ? 1 : -1;
   const angleDeg = Math.abs(step.angleDeg ?? (isPrecrease ? 155 : 180));
   const layerScope = step.layerScope || 'all';
-  const eligible = filterLayerEligible(baseState.faces, side, p1, planeNormal, layerScope, step.targetLayer ?? null, step.seedPoint ?? null, {
-    upward: foldType !== 'mountain',
-    inward: (layerScope === 'top' && foldType === 'mountain') || (layerScope === 'bottom' && foldType !== 'mountain'),
-  });
+  const eligible = filterLayerEligible(baseState.faces, side, p1, planeNormal, layerScope, step.targetLayer ?? null, step.seedPoint ?? null, foldMotion(layerScope, foldType), null, pinchOf(step));
 
   // One physical hinge for the whole fold (see resolveFoldHinge)
-  const hingeInfo = resolveFoldHinge(baseState.faces, eligible, p1, planeNormal, axis, side, step.seedPoint ?? null);
+  const hingeInfo = resolveFoldHinge(baseState.faces, eligible, p1, planeNormal, axis, side, step.seedPoint ?? null, findHeldFace(baseState.faces, step.heldUV));
   const sign = (foldType === 'mountain' ? -1 : 1) * (hingeInfo ? hingeInfo.sign : side);
   const targetAngle = sign * (angleDeg * Math.PI) / 180;
 
   const stayFaces = [];
   const moveFaces = [];
+  const movingBase = []; // which faces of the base state this fold lifts (whole or in part)
   const addedCreases = [];
 
   for (let i = 0; i < baseState.faces.length; i++) {
@@ -3638,6 +3961,7 @@ function compilePlanarStepRaw(baseState, step) {
       // Not in the creased plane: real paper cannot crease here, the face goes along whole
       const c = polyCentroid(f.pts);
       if (dot(sub(c, p1), planeNormal) * side > 0) {
+        movingBase.push(i);
         const h = hingeInfo.hingeFor(f);
         moveFaces.push({ pts: f.pts, uvs: f.uvs, layer: f.layer, up: f.up, ...(f.creepShift ? { creepShift: f.creepShift } : {}), hingeOrigin: h.origin, hingeAxis: h.axis });
       } else {
@@ -3653,6 +3977,7 @@ function compilePlanarStepRaw(baseState, step) {
     const stayPoly = side > 0 ? neg : pos;
     if (stayPoly) stayFaces.push({ ...stayPoly, layer: f.layer, up: f.up, ...(f.creepShift ? { creepShift: f.creepShift } : {}) });
     if (movingPoly) {
+      movingBase.push(i);
       const hinge = hingeInfo ? hingeInfo.hingeFor(f) : computeFaceHinge(pos, neg, movingPoly, p1, planeNormal, axis);
       moveFaces.push({ ...movingPoly, layer: f.layer, up: f.up, ...(f.creepShift ? { creepShift: f.creepShift } : {}), hingeOrigin: hinge.origin, hingeAxis: hinge.axis });
     }
@@ -3818,10 +4143,14 @@ function compilePlanarStepRaw(baseState, step) {
   let blocked = '';
   if (hingeInfo && hingeInfo.crossTilted.length) blocked = 'cross';
   else if (!isPrecrease && moveFaces.length && foldTears(evaluate)) blocked = 'cross';
-  else if (!isPrecrease && moveFaces.length && !(layerScope !== 'all' && ((layerScope === 'top' && foldType === 'mountain') || (layerScope === 'bottom' && foldType !== 'mountain')))
-    && !isFlatPaper(baseState.faces) && foldCollides(evaluate)) blocked = 'collide';
+  else if (!isPrecrease && moveFaces.length) {
+    const flatBase = isFlatPaper(baseState.faces);
+    if (!flatBase && foldCollides(evaluate)) blocked = 'collide';
+    // A sheet from inside the stack cannot come out through the ridges that cover it
+    else if (stackOrderBroken(endState.faces) && !stackOrderBroken(baseState.faces)) blocked = 'collide';
+  }
 
-  return { evaluate, endState, physicsNote: eligible.physicsNote || '', blocked };
+  return { evaluate, endState, physicsNote: eligible.physicsNote || '', blocked, movingBase, staying: stayFaces.length };
 }
 
 // ---------------------------------------------------------------------------
