@@ -5,7 +5,7 @@
 
 import {
   v3, add, sub, scale, dot, cross, norm, dist, polyNormal, polyCentroid,
-  buildCamera, worldToCamera, projectPoint,
+  buildCamera, worldToCamera, projectPoint, turnFlat,
 } from './math3d.js';
 import { getPaperMaterial } from './paperPhysics.js';
 import { deskVisibility } from './handFold.js';
@@ -538,6 +538,7 @@ function buildStudioLights(cam) {
     keyLight: camVec(-0.42, 0.68, 0.65),
     fillLight: camVec(0.55, -0.28, 0.52),
     rimLight: camVec(0.15, 0.35, -0.92),
+    sky: turnFlat(v3(0, 1, 0), -(cam.spin || 0)),
   };
 }
 
@@ -561,7 +562,7 @@ function shadePaperColor(baseRgb, normal, viewDir, layer, isBack, isDark, lights
   const spec = matte ? 0 : Math.pow(Math.max(0, dot(n, halfVec)), specPow) * specStrength;
 
   // Hemisphere ambient + directional diffuse
-  const hemi = 0.5 + 0.5 * n.y;
+  const hemi = 0.5 + 0.5 * (lights?.sky ? n.x * lights.sky.x + n.y * lights.sky.y : n.y);
   const ambient = (isDark ? 0.35 : 0.41) + hemi * 0.12;
   const diffuse = nDotKey * 0.52 + nDotFill * 0.22 + nDotRim * 0.10;
   // Whisper-subtle layer cue (real depth comes from inter-flap contact shadows, not grey tinting)
@@ -1185,7 +1186,7 @@ function repaintPatches(items, sheets, unmet, view) {
  * Render a 3D origami frame onto a CanvasRenderingContext2D.
  */
 /** Desk mat under the sheet plus the contact shadow of every face, seen from either side. */
-function drawDeskSurface(ctx, width, height, cam, faces, half, alpha, isDark) {
+function drawDeskSurface(ctx, width, height, cam, faces, { half = 1.6, at = null }, alpha, isDark) {
   const side = cam.eye.z >= cam.target.z ? 1 : -1;
   let floor = Infinity;
   for (const f of faces) for (const p of f.pts) floor = Math.min(floor, (p.z || 0) * side);
@@ -1199,7 +1200,9 @@ function drawDeskSurface(ctx, width, height, cam, faces, half, alpha, isDark) {
     for (const [cx, cy, a0] of [[hx - r, hy - r, 0], [r - hx, hy - r, 1], [r - hx, r - hy, 2], [hx - r, r - hy, 3]]) {
       for (let i = 0; i <= 6; i++) {
         const a = (a0 + i / 6) * Math.PI * 0.5;
-        const q = toScr(cx + Math.cos(a) * r, cy + Math.sin(a) * r);
+        // The mat stays put in front of the viewer while the sheet is turned on it
+        const m = turnFlat({ x: cx + Math.cos(a) * r, y: cy + Math.sin(a) * r }, -cam.spin);
+        const q = toScr(m.x + (at?.x || 0), m.y + (at?.y || 0));
         if (!q) return null;
         pts.push(q);
       }
@@ -1239,6 +1242,7 @@ function drawDeskSurface(ctx, width, height, cam, faces, half, alpha, isDark) {
 
   // Contact shadow: tight where the paper touches the desk, wider and softer as it is lifted
   for (const [reach, blur, tone] of [[0.16, 3, isDark ? 0.42 : 0.2], [0.42, 13, isDark ? 0.34 : 0.15]]) {
+    const cast = turnFlat({ x: reach * 0.7 * side, y: -reach }, -cam.spin);
     ctx.save();
     if ('filter' in ctx) ctx.filter = `blur(${blur}px)`;
     ctx.fillStyle = isDark ? `rgba(0, 0, 0, ${tone})` : `rgba(66, 44, 22, ${tone})`;
@@ -1247,7 +1251,7 @@ function drawDeskSurface(ctx, width, height, cam, faces, half, alpha, isDark) {
       const pts = [];
       for (const p of f.pts) {
         const d = 0.05 + Math.max(0, (p.z || 0) * side - floor);
-        const q = toScr(p.x + d * reach * 0.7 * side, p.y - d * reach);
+        const q = toScr(p.x + d * cast.x, p.y + d * cast.y);
         if (!q) { pts.length = 0; break; }
         pts.push(q);
       }
@@ -1402,6 +1406,37 @@ function drawHandCoachOverlay(ctx, width, height, cam, coach, isDark) {
   drawHandGlyph(ctx, tip.x, tip.y, { pinch: true, press: landed });
   if (labels[act]) drawHintPill(ctx, width, labels[act], tip.x, tip.y - 54, isDark);
   ctx.restore();
+}
+
+/** Beside the sheet: a bent arrow around it says that it can be turned from here, or how far it is turned. */
+function drawTurnHint(ctx, width, { x, y, mid, text = '', active = false }, isDark) {
+  if (mid) {
+    const r = Math.hypot(x - mid.x, y - mid.y), a = Math.atan2(y - mid.y, x - mid.x);
+    const half = Math.min(0.5, 44 / r), tip = 9;
+    ctx.save();
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.beginPath();
+    ctx.arc(mid.x, mid.y, r, a - half, a + half);
+    for (const way of [-1, 1]) {
+      const e = a + way * half, ex = mid.x + Math.cos(e) * r, ey = mid.y + Math.sin(e) * r;
+      const back = e + Math.PI / 2 + (way > 0 ? Math.PI : 0) - way * (tip / r) * 0.5;
+      for (const [k, turn] of [[0, -0.6], [1, 0.6]]) {
+        const p = [ex + Math.cos(back + turn) * tip, ey + Math.sin(back + turn) * tip];
+        if (k) { ctx.moveTo(ex, ey); ctx.lineTo(...p); } else { ctx.moveTo(...p); ctx.lineTo(ex, ey); }
+      }
+    }
+    for (const [w, c] of [[6, isDark ? 'rgba(0, 0, 0, 0.4)' : 'rgba(255, 255, 255, 0.8)'], [2.4, isDark ? '#d6d3d1' : '#78716c']]) {
+      ctx.globalAlpha = active ? 1 : 0.8;
+      ctx.lineWidth = w;
+      ctx.strokeStyle = c;
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+  if (!text) return;
+  const r = mid ? Math.hypot(x - mid.x, y - mid.y) || 1 : 1;
+  drawDragBadge(ctx, width, text, mid ? x + ((x - mid.x) / r) * 36 : x, mid ? y + ((y - mid.y) / r) * 30 : y);
 }
 
 /** Handles spread out beside stacked corners or edges, one for every sheet that can be held there. */
@@ -1594,7 +1629,7 @@ export function renderOrigami3D(ctx, width, height, frameData, options = {}) {
   } = options;
 
   const activeMaterial = getPaperMaterial(paperMaterialId);
-  const cam = buildCamera(camera.yaw, camera.pitch, camera.distance, camera.target || v3(0, 0, 0), camera.shift || 0);
+  const cam = buildCamera(camera.yaw, camera.pitch, camera.distance, camera.target || v3(0, 0, 0), camera.shift || 0, camera.spin || 0, camera.zoom || 1);
 
   // 1. Studio radial backdrop (or transparent clear for PNG snapshot exports)
   if (transparentBg) {
@@ -1624,7 +1659,7 @@ export function renderOrigami3D(ctx, width, height, frameData, options = {}) {
 
   // 2a. Fold-by-hand view: the sheet lies on a desk mat, lifted parts cast shadows onto it
   const deskK = desk && faces.length > 0 ? deskVisibility(cam) * (desk.alpha ?? 1) : 0;
-  if (deskK > 0.01) drawDeskSurface(ctx, width, height, cam, faces, desk.half || 1.6, deskK, isDark);
+  if (deskK > 0.01) drawDeskSurface(ctx, width, height, cam, faces, desk, deskK, isDark);
 
   // 2b. Soft unified studio desk shadow projected neatly below the paper's actual vertical span
   if (showShadow && faces.length > 0 && deskK < 0.99) {
@@ -1632,8 +1667,9 @@ export function renderOrigami3D(ctx, width, height, frameData, options = {}) {
     for (let i = 0; i < faces.length; i++) {
       const pts = faces[i].pts;
       for (let k = 0; k < pts.length; k++) {
-        if (pts[k].y < minY) minY = pts[k].y;
-        if (pts[k].y > maxY) maxY = pts[k].y;
+        const { y } = turnFlat(pts[k], cam.spin);
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
       }
     }
     const spanY = Math.max(0.4, maxY - minY);
@@ -1651,10 +1687,10 @@ export function renderOrigami3D(ctx, width, height, frameData, options = {}) {
       let valid = true;
       for (let k = 0; k < pts.length; k++) {
         // Project softly along light vector onto floorY
-        const p = pts[k];
+        const p = turnFlat(pts[k], cam.spin);
         const drop = Math.max(0, p.y - floorY);
-        const sp = v3(p.x + drop * 0.14, floorY, p.z - drop * 0.16);
-        const cp = worldToCamera(sp, cam);
+        const sp = v3(p.x + drop * 0.14, floorY, (p.z || 0) - drop * 0.16);
+        const cp = worldToCamera(turnFlat(sp, -cam.spin), cam);
         if (cp.z <= 0.1) { valid = false; break; }
         shPts.push(projectPoint(cp, width, height));
       }
@@ -2267,7 +2303,7 @@ export function renderOrigami3D(ctx, width, height, frameData, options = {}) {
   const paperMaterial = !showWireframe && !showXRay && paperTexture && !heavyModel;
 
   // Screen-space direction toward the key light (for emboss lips & rim highlights)
-  const keyCam = worldToCamera(add(cam.eye, studioLights.keyLight), { ...cam, shift: 0 });
+  const keyCam = worldToCamera(add(cam.eye, studioLights.keyLight), { ...cam, shift: 0, zoom: 1 });
   const keyLen = Math.hypot(keyCam.x, keyCam.y) || 1;
   const lightDirX = keyCam.x / keyLen;
   const lightDirY = -keyCam.y / keyLen;
@@ -3434,7 +3470,7 @@ function drawFreeStudioOverlay(ctx, width, height, cam, overlay, isDark, layerTh
     cmPerUnit = 7.5, hoverCorner = null, ghostFoldFaces = null,
     backColor = '#f7f1e3', hoveredFlatCrease = null, pullHandle = null,
     hoverEdge = null, alignLine = null, dragGripEdge = false, swingArc = null, sheetFan = null,
-    creaseRub = null, rubHint = null, clock = 0,
+    creaseRub = null, rubHint = null, clock = 0, turnHint = null, ahead = null,
   } = overlay;
   cam.actionPillRects = [];
   cam.pullHandleRect = null;
@@ -3702,6 +3738,7 @@ function drawFreeStudioOverlay(ctx, width, height, cam, overlay, isDark, layerTh
   if (interactMode === 'hand') {
     drawHandModeCues(ctx, width, height, cam, { hoverEdge, rubHint, creaseRub, clock, backColor, accent }, isDark, layerThick);
     if (sheetFan) drawSheetFan(ctx, width, height, cam, sheetFan, isDark, accent);
+    if (turnHint) drawTurnHint(ctx, width, turnHint, isDark);
   }
 
   // ---- Mode A: Direct Drag-to-Fold / Unfold visual cues ----
@@ -3749,6 +3786,30 @@ function drawFreeStudioOverlay(ctx, width, height, cam, overlay, isDark, layerTh
           if (!isTarget) continue; // minimal guides: only the target the corner snaps to
           drawSnapDot(pr, sp, isTarget, true);
         }
+      }
+
+      // Where the hand may be headed for: a ring for a corner, the line for an edge
+      for (const m of ahead || []) {
+        ctx.save();
+        ctx.globalAlpha = m.k * 0.62;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        if (dragGripEdge && m.line) {
+          const a = projectPoint(worldToCamera(m.line.a, cam), width, height);
+          const b = projectPoint(worldToCamera(m.line.b, cam), width, height);
+          ctx.moveTo(a.x, a.y);
+          ctx.lineTo(b.x, b.y);
+        } else {
+          const q = projectPoint(worldToCamera(v3(m.x, m.y, 0), cam), width, height);
+          ctx.arc(q.x, q.y, 8, 0, Math.PI * 2);
+        }
+        for (const [lw, col] of [[5, isDark ? 'rgba(0, 0, 0, 0.55)' : 'rgba(255, 255, 255, 0.9)'], [2, accent]]) {
+          ctx.setLineDash(dragGripEdge && m.line ? [1, 7] : []);
+          ctx.lineWidth = lw;
+          ctx.strokeStyle = col;
+          ctx.stroke();
+        }
+        ctx.restore();
       }
 
       // The line the held edge (or old crease) is lined up with lights up on contact

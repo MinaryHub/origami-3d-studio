@@ -705,6 +705,30 @@ export function pullsOffPaper(sheet, S, { foot, u }, inside = false) {
 const HAND_SNAP_DOUBT = { vertex: 0, scar: 0.1, edge: 0.2, center: 0.35, marks: 0.7, intersect: 0.9, midpoint: 1.1, quarter: 3.2, tenth: 3.5, face: 3.7 };
 
 /**
+ * The places a hand on its way is likely to be headed for, the likeliest first. `S`: the spot held,
+ * `X`: where it is now, `places`: { kind, x, y } it could land on. Only what lies ahead counts, and
+ * no quarter marks and the like: a few places the eye would pick, too.
+ */
+export function landingsAhead(S, X, places, most = 2) {
+  const px = X.x - S.x, py = X.y - S.y, gone = Math.hypot(px, py);
+  if (gone < 1e-3) return [];
+  const ahead = [];
+  for (const p of places) {
+    const doubt = HAND_SNAP_DOUBT[p.kind] ?? 9;
+    const dx = p.x - S.x, dy = p.y - S.y, far = Math.hypot(dx, dy);
+    if (doubt > 1.2 || far < gone * 0.7) continue;
+    const off = handAngleBetween(px, py, dx, dy);
+    if (off < 20) ahead.push({ place: p, score: doubt + off / 12 });
+  }
+  ahead.sort((a, b) => a.score - b.score);
+  const out = [];
+  for (const { place } of ahead) {
+    if (out.length < most && !out.some(o => Math.hypot(o.x - place.x, o.y - place.y) < 0.09)) out.push(place);
+  }
+  return out;
+}
+
+/**
  * How little a landing spot looks like the one that is meant (0 = surely this one). The distance
  * counts in trembles of the hand, so a mark that needs a sharp eye only wins right under the finger.
  */
@@ -851,6 +875,49 @@ export function resolveTurnRelease({ yaw, pitch, startYaw, vx, vy, dx, flat = fa
     return { yaw: near * Math.PI, pitch: HAND_HOME_PITCH, flipped: near !== face };
   }
   return null;
+}
+
+/** The directions (radians) of the long straight sides the paper shows around it. */
+export function paperOutlineAngles(faces) {
+  const pts = (faces || []).flatMap(f => f.pts).sort((a, b) => a.x - b.x || a.y - b.y);
+  if (pts.length < 3) return [];
+  const half = (list) => {
+    const out = [];
+    for (const p of list) {
+      while (out.length > 1) {
+        const [a, b] = out.slice(-2);
+        if ((b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x) > 1e-9) break;
+        out.pop();
+      }
+      out.push(p);
+    }
+    return out;
+  };
+  const low = half(pts), high = half([...pts].reverse());
+  const hull = [...low.slice(0, -1), ...high.slice(0, -1)];
+  const sides = hull.map((a, i) => {
+    const b = hull[(i + 1) % hull.length];
+    return { len: Math.hypot(b.x - a.x, b.y - a.y), a: Math.atan2(b.y - a.y, b.x - a.x) };
+  });
+  const longest = Math.max(...sides.map(q => q.len));
+  return sides.filter(q => q.len > longest * 0.45).map(q => q.a);
+}
+
+/**
+ * A sheet turned by hand comes to rest: its sides or its diagonals square to the desk when it is
+ * nearly there, else just as the hand left it. Angles in radians.
+ */
+export function settleSpin(spin, sides = []) {
+  const square = Math.PI / 2;
+  let best = null;
+  const offer = (to, roomDeg) => {
+    const off = Math.abs(to - spin) * HF_DEG / roomDeg;
+    if (off <= 1 && (!best || off < best.off - 1e-9)) best = { to, off };
+  };
+  offer(Math.round(spin / (square / 2)) * (square / 2), 12);
+  offer(Math.round(spin / (square / 4)) * (square / 4), 6);
+  for (const a of sides) offer(Math.round((spin + a) / square) * square - a, 9);
+  return best ? best.to : spin;
 }
 
 /** 1 when looking straight at the sheet on the desk, fading to 0 as it is lifted edge-on. */

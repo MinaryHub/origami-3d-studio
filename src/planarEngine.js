@@ -762,16 +762,31 @@ function pulledCrease(baseState, step, tip, n) {
 }
 
 /**
- * Sheets (as spots of the paper) joined right at the pinched corner: within the first stretch
- * of the pull they come up with it. One that would have to jump up as a whole does not count.
+ * Sheets (as spots of the paper) that come up with the pinched corner. At the end of a ridge the
+ * paper on both sides of the ridge is between the fingers, with all that lies in the bend: that
+ * comes along whichever way the hand sets out. Sheets joined close by come up within the first
+ * stretch of the pull; one that would have to jump up as a whole does not count. Nor do sheets that
+ * cannot be folded over together, because others are caught between them: the held one gives way.
  */
 export function sheetsLiftedWith(baseState, step, tip, n, q) {
   const faces = baseState.faces;
   const heldIdx = findHeldFace(faces, step.heldUV);
   if (heldIdx < 0) return [];
-  const { movers, originAt } = pulledCrease(baseState, step, tip, n);
+  const spots = faces.map(f => spotOnFace(f, tip)?.spot);
+  const spot = spots[heldIdx];
+  const around = spot ? faces.flatMap((f, i) => (spots[i] && Math.hypot(spots[i].u - spot.u, spots[i].v - spot.v) < 6e-3 ? [i] : [])) : [heldIdx];
+  const from = Math.min(...around.map(i => faces[i].layer || 0)), to = Math.max(...around.map(i => faces[i].layer || 0));
+  const inBend = faces.flatMap((f, i) => (spots[i] && (f.layer || 0) > from && (f.layer || 0) < to ? [i] : []));
+  const middle = (i) => {
+    const uvs = faces[i].uvs;
+    return [uvs.reduce((a, c) => a + c.u, 0) / uvs.length, uvs.reduce((a, c) => a + c.v, 0) / uvs.length];
+  };
+  let set = new Set([heldIdx, ...around, ...inBend]);
+  const grip = set.size > 1 ? { ...step, heldWith: [...(step.heldWith || []), ...[...set].filter(i => i !== heldIdx).map(middle)] } : step;
+  const { movers, originAt } = pulledCrease(baseState, grip, tip, n);
   const small = faces.reduce((a, f) => a + polyArea3D(f.pts), 0) * 0.03;
-  let set = new Set([heldIdx]);
+  // A bend in the fingers leaves no choice: what hangs on it right away has to come as well
+  if (set.size > 1) set = new Set([...set, ...movers(q / 8)]);
   for (let k = 1; k <= 8; k++) {
     const at = (q * k) / 8;
     const next = movers(at);
@@ -780,12 +795,27 @@ export function sheetsLiftedWith(baseState, step, tip, n, q) {
       return part && polyArea3D(part) > small;
     });
     if (leaps) break;
-    set = next.size ? next : set;
+    set = new Set([...set, ...next]);
   }
-  return [...set].filter(i => i !== heldIdx).map((i) => {
-    const uvs = faces[i].uvs;
-    return [uvs.reduce((a, c) => a + c.u, 0) / uvs.length, uvs.reduce((a, c) => a + c.v, 0) / uvs.length];
+  const mates = (list) => [...list].filter(i => i !== heldIdx).map(middle);
+  const all = mates(set);
+  if (!all.length || !step.p1 || !step.p2) return all;
+  // Can these sheets be folded over a little, with the hand going this way or `turn` beside it?
+  const P1 = v3(step.p1[0], step.p1[1], step.p1[2] || 0), P2 = v3(step.p2[0], step.p2[1], step.p2[2] || 0);
+  const axis = norm(cross(n, sub(P2, P1)));
+  const goesOver = (list, turn = 0) => [q, q / 4].some((at) => {
+    const spin = (v) => { const r = rotateAroundAxis(v, ORIGIN, axis, turn); return step.p1.length > 2 ? [r.x, r.y, r.z] : [r.x, r.y]; };
+    const put = (P) => { const r = add(sub(P, tip), scale(n, dot(sub(tip, P), n) - at)); return spin(r).map((v, i) => v + [tip.x, tip.y, tip.z || 0][i]); };
+    const c = compilePlanarStep(baseState, {
+      ...step, p1: put(P1), p2: put(P2), heldWith: list,
+      ...(step.planeNormal ? { planeNormal: spin(v3(...step.planeNormal)) } : {}),
+    });
+    return !c.blocked && c.movingBase?.length > 0;
   });
+  if (goesOver(all)) return all;
+  // Both halves of a ridge stay between the fingers as long as they can go over in some direction
+  const ridge = mates([...around, ...inBend]);
+  return ridge.length && [0, 1, -1, 2, -2, 3, -3, 4].some(k => goesOver(ridge, (k * Math.PI) / 4)) ? ridge : [];
 }
 
 /**
@@ -871,6 +901,24 @@ export function limitFoldReach(baseState, step, tip, n, reach) {
 }
 
 /**
+ * Can the crease get as far as `reach` with the same paper in the air? A hair's breadth beyond the
+ * limit is forgiven (an exact fold often ends right there), but not if other sheets jump up in it.
+ */
+export function foldsAsFarAs(baseState, step, tip, n, reach, limit = limitFoldReach(baseState, step, tip, n, reach)) {
+  if (limit >= reach - 1e-9) return true;
+  if (limit < reach - 0.004) return false;
+  const faces = baseState.faces;
+  const { originAt, movers } = pulledCrease(baseState, step, tip, n);
+  const before = movers(limit), after = movers(reach);
+  const sliver = faces.reduce((a, f) => a + polyArea3D(f.pts), 0) * 0.004;
+  return faces.every((f, i) => {
+    if (before.has(i) === after.has(i)) return true;
+    const part = movingSidePart(f, originAt(reach), n, 1);
+    return !part || polyArea3D(part) <= sliver;
+  });
+}
+
+/**
  * Where does the pinched corner end up when the finger goes to `target`? Usually right there.
  * When the paper goes taut first, the corner slides to the nearest spot it can still reach,
  * swinging around the point where the paper is held. `from` is the landing shown before.
@@ -885,7 +933,7 @@ export function reachPinchedPaper(baseState, step, tip, target, sheetNormal = Z_
     const want = (D * Math.cos(phi)) / 2; // nearest point to the finger along this direction
     const got = limitFoldReach(baseState, step, tip, scale(dir, -1), want);
     const landing = add(tip, scale(dir, 2 * got));
-    return { phi, landing, off: dist(landing, target), free: got >= want - 0.004 };
+    return { phi, landing, off: dist(landing, target), free: phi === 0 && foldsAsFarAs(baseState, step, tip, scale(dir, -1), want, got) };
   };
   let best = at(0);
   if (best.free) return { landing: target, limited: false };
@@ -1015,32 +1063,38 @@ export function suggestGrabLayer(faces, pt, viewSign = 1) {
   return someBelowNotCorner ? top.layer : null;
 }
 
+/** The spot of the sheet that a face has at `pt` on its rim, with the angle of paper around it there; else null. */
+function spotOnFace(f, pt) {
+  const n = f.pts.length;
+  for (let k = 0; k < n; k++) {
+    const P = f.pts[k];
+    if (Math.hypot(P.x - pt.x, P.y - pt.y, (P.z || 0) - (pt.z || 0)) > 0.012) continue;
+    const a = norm(sub(f.pts[(k + n - 1) % n], P)), b = norm(sub(f.pts[(k + 1) % n], P));
+    return { spot: f.uvs[k], angle: Math.acos(Math.max(-1, Math.min(1, dot(a, b)))), corner: true, edge: null };
+  }
+  for (let k = 0; k < n; k++) {
+    const a = f.pts[k], b = f.pts[(k + 1) % n], d = sub(b, a), len2 = dot(d, d);
+    if (len2 < 1e-10) continue;
+    const t = dot(sub(v3(pt.x, pt.y, pt.z || 0), a), d) / len2;
+    const q = sub(add(a, scale(d, t)), pt);
+    if (t <= 0 || t >= 1 || Math.hypot(q.x, q.y, q.z || 0) > 0.012) continue;
+    const u = f.uvs[k], w = f.uvs[(k + 1) % n];
+    return { spot: { u: u.u + (w.u - u.u) * t, v: u.v + (w.v - u.v) * t }, angle: Math.PI, corner: false, edge: { a, b } };
+  }
+  return null;
+}
+
 /**
  * The sheets whose corner or edge a hand can take hold of at `pt`, nearest to the viewer first.
  * Paper joined right there (a ridge ends in the spot) comes up as one and is listed once; paper
  * that simply continues through the spot cannot be pinched and is left out. Each entry names
- * the face to hold, the spot on the sheet and, away from corners, the edge it lies on.
+ * the face to hold, the spot on the sheet and, away from corners, the edge it lies on; `layers`
+ * is how far the piece reaches through the pile.
  */
 export function listSheetsAt(faces, pt, viewSign = 1) {
   const units = [];
   faces.forEach((f, idx) => {
-    const n = f.pts.length;
-    let hit = null;
-    for (let k = 0; k < n && !hit; k++) {
-      const P = f.pts[k];
-      if (Math.hypot(P.x - pt.x, P.y - pt.y, (P.z || 0) - (pt.z || 0)) > 0.012) continue;
-      const a = norm(sub(f.pts[(k + n - 1) % n], P)), b = norm(sub(f.pts[(k + 1) % n], P));
-      hit = { spot: f.uvs[k], angle: Math.acos(Math.max(-1, Math.min(1, dot(a, b)))), corner: true, edge: null };
-    }
-    for (let k = 0; k < n && !hit; k++) {
-      const a = f.pts[k], b = f.pts[(k + 1) % n], d = sub(b, a), len2 = dot(d, d);
-      if (len2 < 1e-10) continue;
-      const t = dot(sub(v3(pt.x, pt.y, pt.z || 0), a), d) / len2;
-      const q = sub(add(a, scale(d, t)), pt);
-      if (t <= 0 || t >= 1 || Math.hypot(q.x, q.y, q.z || 0) > 0.012) continue;
-      const u = f.uvs[k], w = f.uvs[(k + 1) % n];
-      hit = { spot: { u: u.u + (w.u - u.u) * t, v: u.v + (w.v - u.v) * t }, angle: Math.PI, corner: false, edge: { a, b } };
-    }
+    const hit = spotOnFace(f, pt);
     if (!hit) return;
     let unit = units.find(q => Math.hypot(q.spot.u - hit.spot.u, q.spot.v - hit.spot.v) < 6e-3);
     if (!unit) units.push(unit = { spot: hit.spot, parts: [] });
@@ -1054,7 +1108,10 @@ export function listSheetsAt(faces, pt, viewSign = 1) {
     const held = top.reduce((m, q) => (q.area > m.area ? q : m));
     const turned = top.reduce((sum, q) => sum + q.angle, 0);
     return flat(faces[held.idx])
-      ? [{ face: held.idx, layer: held.layer, spot, corner: top.some(q => q.corner) && turned < (175 * Math.PI) / 180, edge: held.edge }]
+      ? [{
+          face: held.idx, layer: held.layer, spot, corner: top.some(q => q.corner) && turned < (175 * Math.PI) / 180, edge: held.edge,
+          layers: [Math.min(...parts.map(q => q.layer)), Math.max(...parts.map(q => q.layer))],
+        }]
       : [];
   }).sort((a, b) => (b.layer - a.layer) * viewSign);
 }
@@ -2070,23 +2127,88 @@ function foldTears(evaluate) {
   return false;
 }
 
+/**
+ * Does a sheet lie across the foot of a flap, on the side to which that flap stands up? The flap
+ * would have to come out through it, although the two only meet where the flap begins.
+ */
+export function coversStandingFlap(faces) {
+  const n = faces.map(f => polyNormal(f.pts)), c = faces.map(f => polyCentroid(f.pts));
+  let covered = false;
+  for (let i = 0; i < faces.length && !covered; i++) {
+    for (let j = 0; j < faces.length && !covered; j++) {
+      if (i === j || Math.abs(dot(n[i], n[j])) > 0.9995) continue;
+      forEachUVSeam(faces[i], faces[j], (e, t0, t1) => {
+        const P = faces[i].pts[e], Q = faces[i].pts[(e + 1) % faces[i].pts.length];
+        const a = lerp3(P, Q, t0), b = lerp3(P, Q, t1), len = dist(a, b);
+        const rise = dot(sub(c[j], a), upOf(faces[i]));
+        if (covered || len < 0.012 || Math.abs(rise) < 1e-4) return;
+        const d = scale(sub(b, a), 1 / len);
+        covered = faces.some((f, k) => {
+          if (k === i || k === j || (f.layer - faces[i].layer) * Math.sign(rise) < 1e-3) return false;
+          if (Math.abs(dot(n[i], n[k])) < 0.9995 || Math.abs(dot(n[i], sub(c[k], a))) > 4e-3 || dot(upOf(f), upOf(faces[i])) < 0.9) return false;
+          const run = lineInsideFace(a, d, f.pts, n[k], 0.01);
+          return !!run && Math.min(len, run[1]) - Math.max(0, run[0]) > 0.015;
+        });
+      });
+    }
+  }
+  return covered;
+}
+
 // Coarse angles first: most collisions show up at once, the in-between ones need the fine steps
-const SWING_SAMPLES = [1];
-for (let n = 2; n <= 64; n *= 2) for (let k = 1; k < n; k += 2) SWING_SAMPLES.push(k / n);
+const SWING_STEPS = 64;
+const SWING_SAMPLES = [SWING_STEPS];
+for (let n = 2; n <= SWING_STEPS; n *= 2) for (let k = 1; k < n; k += 2) SWING_SAMPLES.push(k * SWING_STEPS / n);
 
 function foldCollides(evaluate) {
-  let start = null;
-  for (const prog of SWING_SAMPLES) {
-    const faces = evaluate(prog, { progress: prog, bend: false }).faces;
+  const swing = [];
+  const facesAt = (k) => swing[k] || (swing[k] = evaluate(k / SWING_STEPS, { progress: k / SWING_STEPS, bend: false }).faces);
+  // Sheets that already ran through each other before this fold are not its fault
+  const crossedBefore = (m, st) => {
+    const a = facesAt(0)[m], b = facesAt(0)[st];
+    return !!(a && b && facesInterpenetrate(a.pts, b.pts));
+  };
+  for (const k of SWING_SAMPLES) {
+    const faces = facesAt(k);
     const moving = [], still = [];
     for (let i = 0; i < faces.length; i++) (faces[i].moving ? moving : still).push(i);
     for (const m of moving) {
       for (const st of still) {
-        if (!facesInterpenetrate(faces[m].pts, faces[st].pts)) continue;
-        // Sheets that already ran through each other before this fold are not its fault
-        start = start || evaluate(0, { progress: 0, bend: false }).faces;
-        const a = start[m], b = start[st];
-        if (!(a && b && facesInterpenetrate(a.pts, b.pts))) return true;
+        if (facesInterpenetrate(faces[m].pts, faces[st].pts) && !crossedBefore(m, st)) return true;
+      }
+    }
+  }
+  // A corner can clip a standing flap between two of those angles. The steps are small enough to
+  // go straight from one to the next, so only sheets that come close need another look.
+  const end = facesAt(SWING_STEPS);
+  const still = end.map((f, i) => i).filter(i => !end[i].moving).map(i => {
+    const n = polyNormal(end[i].pts);
+    return { i, pts: end[i].pts, n, at: dot(n, end[i].pts[0]), box: boxOf(end[i].pts) };
+  });
+  for (let m = 0; m < end.length; m++) {
+    if (!end[m].moving) continue;
+    const path = Array.from({ length: SWING_STEPS + 1 }, (_, k) => facesAt(k)[m]?.pts || []);
+    if (path.some(pts => pts.length !== path[0].length)) continue; // reshaped on the way: nothing to go between
+    const boxes = path.map(boxOf);
+    for (const st of still) {
+      const lo = [], hi = [];
+      for (const pts of path) {
+        let a = Infinity, b = -Infinity;
+        for (const p of pts) { const h = dot(st.n, p) - st.at; if (h < a) a = h; if (h > b) b = h; }
+        lo.push(a); hi.push(b);
+      }
+      let known = false;
+      for (let k = 0; k < SWING_STEPS && !known; k++) {
+        if (Math.min(lo[k], lo[k + 1]) > -2e-3 || Math.max(hi[k], hi[k + 1]) < 2e-3) continue;
+        const a = boxes[k], b = boxes[k + 1], s = st.box;
+        if (Math.max(a.x1, b.x1) < s.x0 || Math.min(a.x0, b.x0) > s.x1 || Math.max(a.y1, b.y1) < s.y0
+          || Math.min(a.y0, b.y0) > s.y1 || Math.max(a.z1, b.z1) < s.z0 || Math.min(a.z0, b.z0) > s.z1) continue;
+        for (const q of [0.5, 0.25, 0.75]) {
+          if (!facesInterpenetrate(path[k].map((p, i) => lerp3(p, path[k + 1][i], q)), st.pts)) continue;
+          known = crossedBefore(m, st.i);
+          if (known) break;
+          return true;
+        }
       }
     }
   }
@@ -4788,6 +4910,7 @@ function compilePlanarStepRaw(baseState, step) {
     if (!flatBase && foldCollides(evaluate)) blocked = 'collide';
     // A sheet from inside the stack cannot come out through the ridges that cover it
     else if (stackOrderBroken(endState.faces) && !stackOrderBroken(baseState.faces)) blocked = 'collide';
+    else if (!isFlatPaper(endState.faces) && coversStandingFlap(endState.faces) && !coversStandingFlap(baseState.faces)) blocked = 'collide';
   }
 
   return { evaluate, endState, physicsNote: eligible.physicsNote || '', blocked, movingBase, staying: stayFaces.length };

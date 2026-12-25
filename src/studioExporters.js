@@ -270,7 +270,7 @@ function drawWrappedSheetText(ctx, text, x, y, maxWidth, lineHeight, maxLines = 
  */
 export function renderInstructionSheetCanvas(model, evaluateAtPos, options = {}) {
   const {
-    camera = { yaw: 0.35, pitch: 0.42, distance: 4.5, target: { x: 0, y: 0, z: 0 } },
+    camera = { yaw: 0.35, pitch: 0.42, distance: 4.5, target: { x: 0, y: 0, z: 0 } }, // or (faces, pos) => camera
     frontColor = '#cf4436',
     backColor = '#f7f1e3',
     paperPattern = 'washi',
@@ -285,6 +285,7 @@ export function renderInstructionSheetCanvas(model, evaluateAtPos, options = {})
     stepLabelPrefix = 'STEP',
   } = options;
 
+  const viewOf = typeof camera === 'function' ? camera : () => camera;
   const steps = Array.isArray(model?.displaySteps) ? model.displaySteps : [];
   const totalCells = steps.length + 2; // Cell 0: CP, Cells 1..N: steps, Last: Finished
   const cols = totalCells <= 4 ? 2 : totalCells <= 9 ? 3 : 4;
@@ -382,7 +383,7 @@ export function renderInstructionSheetCanvas(model, evaluateAtPos, options = {})
     } else if (i === totalCells - 1) {
       // Last cell: Finished Model
       renderOrigami3D(thumbCtx, thumbCanvas.width, thumbCanvas.height, finalFrame, {
-        camera,
+        camera: viewOf(finalFrame.faces, steps.length),
         frontColor,
         backColor,
         paperPattern,
@@ -405,7 +406,7 @@ export function renderInstructionSheetCanvas(model, evaluateAtPos, options = {})
       const stepMeta = steps[sIdx];
       const frame = evaluateAtPos(sIdx + 0.35);
       renderOrigami3D(thumbCtx, thumbCanvas.width, thumbCanvas.height, frame, {
-        camera,
+        camera: viewOf(frame.faces, sIdx + 0.35),
         frontColor,
         backColor,
         paperPattern,

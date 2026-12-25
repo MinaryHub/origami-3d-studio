@@ -218,8 +218,10 @@ export function splitPolygonByPlane(pts, uvs, planeOrigin, planeNormal) {
  * Build camera basis vectors from orbit parameters (yaw, pitch, dist, target).
  * `shift` moves the whole picture up (in focal lengths) like the shifted lens of a camera:
  * the paper sits elsewhere on the screen and still looks the same.
+ * `spin` is how far the sheet is turned on the desk, counterclockwise seen from its front.
+ * `zoom` magnifies the picture like a lens; the eye stays where it is.
  */
-export function buildCamera(yaw, pitch, distance, target = { x: 0, y: 0, z: 0 }, shift = 0) {
+export function buildCamera(yaw, pitch, distance, target = { x: 0, y: 0, z: 0 }, shift = 0, spin = 0, zoom = 1) {
   const cp = Math.cos(pitch);
   const sp = Math.sin(pitch);
   const cy = Math.cos(yaw);
@@ -240,14 +242,28 @@ export function buildCamera(yaw, pitch, distance, target = { x: 0, y: 0, z: 0 },
     right = norm(right);
   }
   const up = norm(cross(right, forward));
+  if (!spin) return { eye, target, forward, right, up, distance, shift, spin: 0, zoom };
 
-  return { eye, target, forward, right, up, distance, shift };
+  // Turning the sheet one way is walking around it the other way
+  const walk = (v) => turnFlat(v, -spin);
+  return {
+    eye: add(target, walk(sub(eye, target))),
+    target, forward: walk(forward), right: walk(right), up: walk(up), distance, shift, spin, zoom,
+  };
+}
+
+/** A direction turned by `a` in the plane of the flat sheet. */
+export function turnFlat(v, a) {
+  if (!a) return v;
+  const c = Math.cos(a), s = Math.sin(a);
+  return { x: v.x * c - v.y * s, y: v.x * s + v.y * c, z: v.z || 0 };
 }
 
 export function worldToCamera(p, cam) {
   const d = sub(p, cam.eye);
   const z = dot(d, cam.forward); // positive = in front of camera
-  return { x: dot(d, cam.right), y: dot(d, cam.up) + z * (cam.shift || 0), z };
+  const m = cam.zoom || 1;
+  return { x: dot(d, cam.right) * m, y: dot(d, cam.up) * m + z * (cam.shift || 0), z, m };
 }
 
 /** How many pixels one focal length is on a stage of this size. */
@@ -262,7 +278,7 @@ export function projectPoint(camPt, width, height, fovDeg = 38) {
     x: width * 0.5 + (camPt.x * f) / z,
     y: height * 0.5 - (camPt.y * f) / z,
     z: camPt.z,
-    scale: f / z,
+    scale: (f * (camPt.m || 1)) / z,
   };
 }
 
@@ -271,8 +287,9 @@ export function projectPoint(camPt, width, height, fovDeg = 38) {
  */
 export function screenToPlane(sx, sy, width, height, cam, planeOrigin = { x: 0, y: 0, z: 0 }, planeNormal = { x: 0, y: 0, z: 1 }, fovDeg = 38) {
   const f = focalPixels(width, height, fovDeg);
-  const nx = (sx - width * 0.5) / f;
-  const ny = (height * 0.5 - sy) / f - (cam.shift || 0);
+  const m = cam.zoom || 1;
+  const nx = (sx - width * 0.5) / (f * m);
+  const ny = ((height * 0.5 - sy) / f - (cam.shift || 0)) / m;
   const rayDir = norm(add(add(scale(cam.right, nx), scale(cam.up, ny)), cam.forward));
   const denom = dot(rayDir, planeNormal);
   if (Math.abs(denom) < 1e-6) return null;
