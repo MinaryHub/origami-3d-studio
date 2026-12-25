@@ -297,6 +297,87 @@ export function trackHandSwing(scr, x, y, startX, startY, prevT, homeT, reach) {
   return { t: hit.t, distPx: hit.distPx, off };
 }
 
+/**
+ * How far (px) the finger is off the way a flap can swing. The hand may follow the arc in the
+ * air or the straight line on the table below it: anywhere between the two counts as 0.
+ */
+export function swingRouteGap(scr, x, y) {
+  let inside = false, best = Infinity;
+  for (let i = 0, j = scr.length - 1; i < scr.length; j = i++) {
+    const a = scr[j], b = scr[i];
+    if (((a.y > y) !== (b.y > y)) && x < ((b.x - a.x) * (y - a.y)) / (b.y - a.y) + a.x) inside = !inside;
+    const dx = b.x - a.x, dy = b.y - a.y, L2 = dx * dx + dy * dy;
+    const k = L2 > 1e-9 ? Math.max(0, Math.min(1, ((x - a.x) * dx + (y - a.y) * dy) / L2)) : 0;
+    best = Math.min(best, Math.hypot(x - (a.x + dx * k), y - (a.y + dy * k)));
+  }
+  return inside ? 0 : best;
+}
+
+export const HAND_OPEN_REST_MS = 150;
+
+/**
+ * Opening a flap and folding it somewhere else is one movement for a real hand. Watches a flap
+ * that is being swung (`scr`: its way on screen, the open end first; `deg`: 0 lies open) and
+ * tells when the hand is done with the old crease:
+ * 'open' - it lies open and the hand rested there, pulled past it or left it to the side: the
+ *          corner is held anew where it lies now;
+ * 'away' - halfway the hand clearly went somewhere the old crease cannot take the paper;
+ * ''     - still swinging. `track` is kept by the caller for the length of one swing.
+ * While the view itself moves (`drift`) the paper slides away under a hand that means nothing by
+ * it: nothing is decided then, and being off the way counts from where the view came to rest.
+ */
+export function trackFlapOpening(track, { scr, x, y, deg, now, reach, drift = false }) {
+  const route = swingRouteGap(scr, x, y);
+  if (drift) {
+    Object.assign(track, { open: false, slack: route });
+    return '';
+  }
+  track.slack = Math.min(track.slack || 0, route);
+  const gap = route - track.slack;
+  const open = scr[0], shut = scr[scr.length - 1];
+  // A small flap leaves the hand less room before it is clearly somewhere else
+  reach = Math.min(reach, Math.max(14, Math.hypot(shut.x - open.x, shut.y - open.y) * 0.15));
+  const d = Math.hypot(x - open.x, y - open.y);
+  if (deg <= 12) {
+    if (!track.open) Object.assign(track, { open: true, near: d, restX: x, restY: y, restAt: now });
+    if (Math.hypot(x - track.restX, y - track.restY) > 5) Object.assign(track, { restX: x, restY: y, restAt: now });
+    track.near = Math.min(track.near, d);
+    if (now - track.restAt >= HAND_OPEN_REST_MS) return 'open';
+  } else if (deg > 60) track.open = false; // swung well back up: it has to be opened again first
+  if (track.open) {
+    // Arriving a little beside the spot is not leaving it
+    const limit = reach * (0.8 + 0.7 * Math.min(1, deg / 60));
+    return gap > limit && d > track.near + reach * 0.8 ? 'open' : '';
+  }
+  return gap > reach * 1.5 ? 'away' : '';
+}
+
+/** Do two sets of faces show the same folded paper: every spot in the same place, stacked alike? */
+export function liesAlike(a, b, tol = 0.012) {
+  if (!a?.length || !b?.length) return false;
+  const spots = [...a, ...b].map((f) => {
+    const m = { u: 0, v: 0 };
+    f.uvs.forEach(q => { m.u += q.u / f.uvs.length; m.v += q.v / f.uvs.length; });
+    return m;
+  });
+  const on = (faces, uv) => {
+    const f = faces.find(g => hfUvDistance(uv, g.uvs) === 0);
+    return f && { p: materialPointAt([f], uv), layer: f.layer || 0, up: f.up?.z ?? 1 };
+  };
+  const seen = [];
+  for (const uv of spots) {
+    const p = on(a, uv), q = on(b, uv);
+    if (!p || !q || !p.p || !q.p) return false;
+    if (Math.hypot(p.p.x - q.p.x, p.p.y - q.p.y, p.p.z - q.p.z) > tol || p.up * q.up < -1e-6) return false;
+    seen.push([p, q]);
+  }
+  // Only sheets lying on one another have an order
+  return seen.every(([p, q], i) => seen.slice(i + 1).every(([r, t]) => {
+    const d1 = p.layer - r.layer, d2 = q.layer - t.layer;
+    return Math.abs(d1) < 0.05 || Math.abs(d2) < 0.05 || d1 * d2 > 0;
+  }));
+}
+
 /** How far a projected path bows away from the straight line between its ends (px). */
 export function handPathSag(scr) {
   if (!scr || scr.length < 3) return 0;

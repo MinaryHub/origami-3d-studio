@@ -1,7 +1,7 @@
 import fs from 'fs';
 import { ORIGAMI_CATALOG } from '../src/kinematicModels.js';
 import { compilePlanarTimeline, compactLayers, computeSnapPoints, computeAngleBisectorTargets, getScaleTicks, analyzeLineFoldSides, compilePlanarStep, createInitialPaper, estimateBendRadius, bendTipOffset, paperAreaBySide, suggestGrabLayer, analyzeGrabPoint, findUnfoldTargetForUV,
-  findHeldFace, reachPinchedPaper, limitFoldReach, sheetsLiftedWith, paperPassesThroughItself, stackOrderBroken } from '../src/planarEngine.js';
+  findHeldFace, reachPinchedPaper, limitFoldReach, sheetsLiftedWith, paperPassesThroughItself, stackOrderBroken, listSheetsAt, sheetAndCovers } from '../src/planarEngine.js';
 import { localizeModel } from '../src/i18n.js';
 import { GifEncoder, buildGifWorkerSource } from '../src/gifEncoder.js';
 import { analyzeCreasePatternKawasaki, buildFoldFileObject, parseFoldFileText, hitTestCrease2D } from '../src/origamiAnalysis.js';
@@ -19,6 +19,7 @@ import {
   carriedFraction, projectHandPath, closestOnHandPath, trackHandSwing, handPathSag, findPaperEdgeGrab, restingEdgeGrab, collectFlatPaperLines,
   middleLineAlong, computeHandAlignTargets, snapStandingAngle, resolveHingeRelease, createCreaseRub,
   advanceCreaseRub, rubbedSpans, ridgeOnPaper, isRubMotion, HAND_HOME_PITCH, resolveTurnRelease, deskVisibility,
+  swingRouteGap, trackFlapOpening, HAND_OPEN_REST_MS, liesAlike,
 } from '../src/handFold.js';
 import { UI_STRINGS } from '../src/i18n.js';
 
@@ -3166,6 +3167,101 @@ console.log('\n=== 37. No Paper Sticks Out Through a Ridge, Not Even by a Little
   }
   assert(made > tried * 0.3, `37: the tools still work at most places (${made} of ${tried})`);
   console.log(`  [OK] ${made} of ${tried} random reverse folds and sinks go in, none pokes through a ridge`);
+}
+
+console.log('\n=== 38. One Sheet out of a Stack, and Folding On after Opening ===');
+{
+  const all = (type, p1, p2, side) => ({ type, p1, p2, side, angleDeg: 180, layerScope: 'all' });
+  const half = [all('valley', [-1.5, 0], [1.5, 0], 1)];
+  const quarter = [...half, all('valley', [0, 1.5], [0, -1.5], 1)];
+  const blintz = [all('valley', [0, 1], [1, 0], 1), all('valley', [-1, 0], [0, 1], 1), all('valley', [0, -1], [-1, 0], 1), all('valley', [1, 0], [0, -1], 1)];
+  const facesOf = (steps) => compilePlanarTimeline({ width: 2, height: 2 }, steps).finalState.faces;
+  const at = (x, y) => ({ x, y, z: 0 });
+  const layersAt = (steps, x, y, view) => listSheetsAt(facesOf(steps), at(x, y), view).map(u => u.layer);
+
+  // Every corner in the pile is listed once, the nearest first, from either side
+  assert(layersAt(quarter, -1, -1).join() === '1.5,0.5,-0.5,-1.5', `38: four corners in one spot (${layersAt(quarter, -1, -1)})`);
+  assert(layersAt(quarter, -1, -1, -1).join() === '-1.5,-0.5,0.5,1.5', '38: seen from behind the order is the other way round');
+  assert(listSheetsAt(facesOf(quarter), at(-1, -0.5)).every(u => !u.corner && u.edge) && layersAt(quarter, -1, -0.5).length === 4, '38: edges lying on one another can be told apart too');
+  assert(layersAt(blintz, 0, 0).length === 4, '38: four tips meeting in the middle are four corners');
+  assert(layersAt([], -1, -1).length === 1 && layersAt([], 0, 0).length === 0, '38: a flat sheet has one corner there and nothing to pinch in the middle');
+  assert(layersAt(half, 0.3, 0).length === 1, '38: paper joined in a ridge comes up as one');
+  assert(layersAt([{ type: 'precrease', p1: [-1.5, 0], p2: [1.5, 0], side: 1, angleDeg: 180, isPrecrease: true, layerScope: 'all' }], 0.3, 0).length === 0, '38: a crease lying flat is not an edge');
+  assert(layersAt(half, 0.3, -0.4).length === 0, '38: nothing to hold inside the paper');
+
+  // Any one of them folds alone, sliding in under those in front of it; nothing else moves
+  let single = 0;
+  for (const [name, steps] of [['half', half], ['quarter', quarter]]) {
+    const { finalState: base } = compilePlanarTimeline({ width: 2, height: 2 }, steps);
+    for (const view of [1, -1]) {
+      const units = listSheetsAt(base.faces, at(-1, -1), view);
+      units.forEach((u, n) => {
+        const f = base.faces[u.face], c = { u: 0, v: 0 };
+        f.uvs.forEach(q => { c.u += q.u / f.uvs.length; c.v += q.v / f.uvs.length; });
+        const { sheet, covers } = sheetAndCovers(base.faces, u.face, view);
+        assert(sheet.length === 1 && covers.length === n, `38: ${name}: ${n} sheets lie in front of sheet ${n + 1}`);
+        const type = view > 0 ? 'valley' : 'mountain';
+        const step = {
+          type, foldDir: type, p1: [-1.4, -0.1], p2: [-0.1, -1.4], side: -1, angleDeg: 180, seedPoint: [-0.95, -0.95],
+          layerScope: type === 'mountain' ? 'top' : 'bottom', targetLayer: u.layer,
+          heldUV: [u.spot.u * 0.97 + c.u * 0.03, u.spot.v * 0.97 + c.v * 0.03],
+        };
+        const made = compilePlanarStep(base, step);
+        const end = made.endState.faces;
+        assert(!made.blocked && end.length === base.faces.length + 1, `38: ${name}, sheet ${n + 1} from ${view > 0 ? 'the front' : 'behind'}: it folds alone (${made.blocked || end.length})`);
+        const tip = end.filter(g => g.pts.length === 3)[0];
+        const inFront = end.filter(g => g !== tip && ((g.layer || 0) - tip.layer) * view > 0).length;
+        assert(tip && inFront === n, `38: ${name}, sheet ${n + 1}: its tip lies under the ${n} in front of it (${inFront})`);
+        single++;
+      });
+    }
+  }
+
+  // Opening a flap and folding it on: 200 px across, seen a little from above
+  const scr = Array.from({ length: 25 }, (_, i) => ({ x: 300 - 100 * Math.cos((Math.PI * i) / 24) * -1, y: 200 - 60 * Math.sin((Math.PI * i) / 24) }));
+  assert(swingRouteGap(scr, 300, 180) === 0 && swingRouteGap(scr, 300, 230) > 29 && swingRouteGap(scr, 440, 200) > 39, '38: anywhere between the arc and the table is on the way');
+  const drag = (moves, opts = {}) => {
+    const track = {};
+    let now = 1000;
+    for (const [x, y, deg, wait = 16] of moves) {
+      now += wait;
+      const got = trackFlapOpening(track, { scr, x, y, deg, now, reach: 26, ...opts });
+      if (got) return got;
+    }
+    return '';
+  };
+  const over = [[210, 190, 160], [260, 160, 120], [330, 150, 70], [385, 180, 25], [399, 199, 3]];
+  assert(drag(over) === '', '38: swinging a flap over is just that');
+  assert(drag([...over, [399, 199, 3, HAND_OPEN_REST_MS + 20]]) === 'open', '38: resting where it lies open takes hold of it there');
+  assert(drag([...over, [402, 240, 4]]) === 'open' && drag([...over, [440, 200, 1]]) === 'open', '38: so does leaving to the side or pulling on');
+  assert(drag([...over, [380, 175, 30], [330, 150, 70], [260, 160, 120, 400]]) === '', '38: going back closes the flap again');
+  assert(drag([[210, 190, 160], [260, 160, 120], [280, 250, 110]]) === 'away', '38: halfway off the crease it becomes a new fold');
+  assert(drag([[210, 190, 160], [260, 160, 120, 900]]) === '', '38: a flap held still halfway stays standing');
+  {
+    const track = {};
+    const step = (x, y, deg, drift) => trackFlapOpening(track, { scr, x, y, deg, now: 0, reach: 26, drift });
+    assert(step(280, 260, 100, true) === '' && step(280, 262, 100, false) === '', '38: a moving view does not pull the flap off its crease');
+    assert(step(280, 330, 100, false) === 'away', '38: the hand still does');
+  }
+  const once = facesOf(half);
+  assert(liesAlike(once, facesOf(half)) && !liesAlike(once, facesOf(quarter)), '38: the same folded paper is recognised');
+  assert(!liesAlike(once, facesOf([all('mountain', [-1.5, 0], [1.5, 0], 1)])), '38: folded the other way it is not the same');
+
+  // Handles and sheer sheets are drawn without a hitch
+  const quarterFaces = facesOf(quarter);
+  for (const sheer of [null, { uvs: [quarterFaces[0].uvs], k: 0.7 }]) {
+    renderOrigami3D(makeMockCtx(), 900, 650, { faces: quarterFaces, creases: [], guides: [] }, {
+      sheer,
+      freeOverlay: {
+        interactMode: 'hand',
+        sheetFan: { pt: at(-1, -1), k: 1, r: 14, sheet: { faces: [quarterFaces[1].pts], rim: [[at(-1, -1), at(0, -1)]] }, items: [{ dx: -40, dy: 20, on: true, text: '2', fill: '#cf4436' }, { dx: 0, dy: 50, on: false, text: 'All', fill: '#ffffff' }] },
+      },
+    });
+  }
+  for (const key of ['sheetFanAll', 'sheetOnlyLabel', 'sheetJoinedLabel', 'bannerSheetFan', 'bannerSheetPicked', 'bannerSheetAll', 'toastSheetPick', 'toastSheetPickTouch', 'handOpenedLabel', 'bannerHandOpened']) {
+    assert(UI_STRINGS.en[key] && UI_STRINGS.ko[key], `38: "${key}" is there in both languages`);
+  }
+  console.log(`  [OK] ${single} sheets picked out of a stack fold alone; an opened flap folds on in the same pull`);
 }
 
 console.log(`\nSUMMARY: ${passed} passed, ${failed} failed`);

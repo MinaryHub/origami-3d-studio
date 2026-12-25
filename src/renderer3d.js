@@ -1404,6 +1404,70 @@ function drawHandCoachOverlay(ctx, width, height, cam, coach, isDark) {
   ctx.restore();
 }
 
+/** Handles spread out beside stacked corners or edges, one for every sheet that can be held there. */
+function drawSheetFan(ctx, width, height, cam, fan, isDark, accent) {
+  const at = projectPoint(worldToCamera(fan.pt, cam), width, height);
+  const k = fan.k;
+  ctx.save();
+  // The sheet a handle stands for
+  if (fan.sheet) {
+    const scr = (p) => projectPoint(worldToCamera(p, cam), width, height);
+    ctx.beginPath();
+    for (const pts of fan.sheet.faces) {
+      pts.forEach((p, i) => { const q = scr(p); if (i) ctx.lineTo(q.x, q.y); else ctx.moveTo(q.x, q.y); });
+      ctx.closePath();
+    }
+    ctx.fillStyle = 'rgba(37, 99, 235, 0.13)';
+    ctx.fill('nonzero');
+    ctx.beginPath();
+    for (const [a, b] of fan.sheet.rim) {
+      const p = scr(a), q = scr(b);
+      ctx.moveTo(p.x, p.y);
+      ctx.lineTo(q.x, q.y);
+    }
+    ctx.lineJoin = 'round';
+    ctx.lineCap = 'round';
+    for (const [w, c] of [[5, isDark ? 'rgba(0, 0, 0, 0.45)' : 'rgba(255, 255, 255, 0.85)'], [2.4, accent]]) {
+      ctx.lineWidth = w;
+      ctx.strokeStyle = c;
+      ctx.stroke();
+    }
+  }
+  for (const it of fan.items) {
+    ctx.beginPath();
+    ctx.moveTo(at.x, at.y);
+    ctx.lineTo(at.x + it.dx * k, at.y + it.dy * k);
+    ctx.lineWidth = it.on ? 2.4 : 1.3;
+    ctx.strokeStyle = it.on ? accent : isDark ? 'rgba(255, 255, 255, 0.45)' : 'rgba(60, 42, 28, 0.38)';
+    ctx.stroke();
+  }
+  ctx.beginPath();
+  ctx.arc(at.x, at.y, 4, 0, Math.PI * 2);
+  ctx.fillStyle = accent;
+  ctx.fill();
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  for (const it of fan.items) {
+    const x = at.x + it.dx * k, y = at.y + it.dy * k, r = fan.r * (0.5 + 0.5 * k) * (it.on ? 1.14 : 1);
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.shadowColor = 'rgba(40, 26, 14, 0.36)';
+    ctx.shadowBlur = 8;
+    ctx.shadowOffsetY = 2;
+    ctx.fillStyle = it.fill;
+    ctx.fill();
+    ctx.shadowColor = 'transparent';
+    ctx.lineWidth = it.on ? 3 : 1.6;
+    ctx.strokeStyle = it.on ? accent : isDark ? 'rgba(255, 255, 255, 0.85)' : 'rgba(70, 50, 34, 0.55)';
+    ctx.stroke();
+    const { r: cr, g: cg, b: cb } = hexToRgb(it.fill);
+    ctx.fillStyle = cr * 0.299 + cg * 0.587 + cb * 0.114 > 150 ? '#2b211a' : '#ffffff';
+    ctx.font = `700 ${Math.round(fan.r * (it.text.length > 1 ? 0.7 : 0.95))}px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
+    ctx.fillText(it.text, x, y + 0.5);
+  }
+  ctx.restore();
+}
+
 /** Idle and rubbing cues of the fold-by-hand mode. */
 function drawHandModeCues(ctx, width, height, cam, cues, isDark, layerThick) {
   const { hoverEdge = null, rubHint = null, creaseRub = null, clock = 0, backColor = '#f7f1e3', accent = '#2563eb' } = cues;
@@ -1526,6 +1590,7 @@ export function renderOrigami3D(ctx, width, height, frameData, options = {}) {
     highlightedCrease = null,
     showKawasaki = false,
     kawasakiData = null,
+    sheer = null, // { uvs, k }: sheets (by their sheet coordinates) the hand looks through, k = 0..1
   } = options;
 
   const activeMaterial = getPaperMaterial(paperMaterialId);
@@ -2697,13 +2762,42 @@ export function renderOrigami3D(ctx, width, height, frameData, options = {}) {
         idx = end;
       }
     };
-    paintSheets(drawSeq);
+    // Sheets in front of the one that was picked turn sheer, so it can be seen and followed
+    const seen = new Map();
+    const isSheer = !(sheer?.k > 0.02 && sheer.uvs?.length) ? null : (it) => {
+      const f = it.origFace;
+      if (!f?.uvs) return false;
+      if (!seen.has(f)) {
+        const c = { x: 0, y: 0 };
+        f.uvs.forEach(q => { c.x += q.u / f.uvs.length; c.y += q.v / f.uvs.length; });
+        seen.set(f, sheer.uvs.some(poly => pointInScrPoly(c.x, c.y, poly.map(q => ({ x: q.u, y: q.v })))));
+      }
+      return seen.get(f);
+    };
+    const solid = (seq) => (isSheer ? seq.filter(it => it.isShadowMarker || !isSheer(it)) : seq);
+    paintSheets(solid(drawSeq));
     for (const { region, items } of sorted.patches || []) {
       ctx.save();
       ctx.beginPath();
       tracePoly(region);
       ctx.clip();
-      paintSheets(items);
+      paintSheets(solid(items));
+      ctx.restore();
+    }
+    if (isSheer) {
+      ctx.save();
+      for (const it of paperItems) {
+        if (!isSheer(it)) continue;
+        ctx.beginPath();
+        tracePoly(it.scrPts);
+        ctx.globalAlpha = 1 - 0.86 * sheer.k;
+        ctx.fillStyle = it.shaded.fill;
+        ctx.fill();
+        ctx.globalAlpha = 1 - 0.5 * sheer.k;
+        ctx.lineWidth = 1;
+        ctx.strokeStyle = isDark ? 'rgba(255, 255, 255, 0.5)' : 'rgba(41, 37, 36, 0.42)';
+        ctx.stroke();
+      }
       ctx.restore();
     }
   }
@@ -3314,14 +3408,14 @@ function drawFreeStudioOverlay(ctx, width, height, cam, overlay, isDark, layerTh
     snapPoints, hoveredSnap, p1, p2, hoverWorld, foldType, hoverSide, previewFaces,
     dragStart, dragCurrent, dragSnapLabel, dragCrease, dragMirrorCrease = null,
     mirrorAxisX = null, dragIsUnfold = false, unfoldGhost = null, unfoldGhostLabel = 'Unfold',
-    dragCancelZone = false, dragCancelLabel = 'Release to cancel', dragBlocked = false,
+    dragCancelZone = false, dragCancelLabel = 'Release to cancel', dragOpened = false, dragBlocked = false,
     dragPointer = null, dragSnapped = false, dragAngleSnap = 0,
     cutStart = null, cutCurrent = null, cutPreviewFaces = null, cutPointer = null, cutLabel = '', cutReach = 1.5,
     lineBadge = '', lineReach = null, activeLineEdge = null, lineSideHints = null,
     activeBisector = null, pleatLine1 = null, angleScrub = null, unfoldHold = null,
     cmPerUnit = 7.5, hoverCorner = null, ghostFoldFaces = null,
     backColor = '#f7f1e3', hoveredFlatCrease = null, pullHandle = null,
-    hoverEdge = null, alignLine = null, dragGripEdge = false, swingArc = null,
+    hoverEdge = null, alignLine = null, dragGripEdge = false, swingArc = null, sheetFan = null,
     creaseRub = null, rubHint = null, clock = 0,
   } = overlay;
   cam.actionPillRects = [];
@@ -3573,6 +3667,7 @@ function drawFreeStudioOverlay(ctx, width, height, cam, overlay, isDark, layerTh
   // ---- Hand mode: pinchable edge, springy ridge and fingertip rubbing cues ----
   if (interactMode === 'hand') {
     drawHandModeCues(ctx, width, height, cam, { hoverEdge, rubHint, creaseRub, clock, backColor, accent }, isDark, layerThick);
+    if (sheetFan) drawSheetFan(ctx, width, height, cam, sheetFan, isDark, accent);
   }
 
   // ---- Mode A: Direct Drag-to-Fold / Unfold visual cues ----
@@ -3758,16 +3853,16 @@ function drawFreeStudioOverlay(ctx, width, height, cam, overlay, isDark, layerTh
       if (dragCancelZone) {
         ctx.beginPath();
         ctx.arc(sA.x, sA.y, 16, 0, Math.PI * 2);
-        ctx.fillStyle = 'rgba(217, 119, 6, 0.18)';
+        ctx.fillStyle = dragOpened ? 'rgba(13, 148, 136, 0.18)' : 'rgba(217, 119, 6, 0.18)';
         ctx.fill();
         ctx.setLineDash([4, 3]);
         ctx.lineWidth = 2;
-        ctx.strokeStyle = '#d97706';
+        ctx.strokeStyle = dragOpened ? unfoldAccent : '#d97706';
         ctx.stroke();
         ctx.setLineDash([]);
         ctx.beginPath();
         ctx.arc(sA.x, sA.y, 6, 0, Math.PI * 2);
-        ctx.fillStyle = '#d97706';
+        ctx.fillStyle = dragOpened ? unfoldAccent : '#d97706';
         ctx.fill();
         ctx.strokeStyle = '#ffffff';
         ctx.lineWidth = 2;
@@ -3801,11 +3896,11 @@ function drawFreeStudioOverlay(ctx, width, height, cam, overlay, isDark, layerTh
         const anchor = dragPointer || sB;
         const bx = Math.min(width - tw - 22, Math.max(10, anchor.x - tw * 0.5 - 8));
         const by = Math.max(12, anchor.y - 44);
-        ctx.fillStyle = dragCancelZone
+        ctx.fillStyle = dragCancelZone && !dragOpened
           ? 'rgba(180, 83, 9, 0.94)'
           : dragBlocked
             ? 'rgba(185, 28, 28, 0.95)'
-          : dragIsUnfold
+          : dragIsUnfold || (dragOpened && dragCancelZone)
             ? 'rgba(13, 148, 136, 0.94)'
             : 'rgba(24, 22, 20, 0.88)';
         roundRect(ctx, bx, by, tw + 16, 22, 11);

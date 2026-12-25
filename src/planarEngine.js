@@ -1016,6 +1016,64 @@ export function suggestGrabLayer(faces, pt, viewSign = 1) {
 }
 
 /**
+ * The sheets whose corner or edge a hand can take hold of at `pt`, nearest to the viewer first.
+ * Paper joined right there (a ridge ends in the spot) comes up as one and is listed once; paper
+ * that simply continues through the spot cannot be pinched and is left out. Each entry names
+ * the face to hold, the spot on the sheet and, away from corners, the edge it lies on.
+ */
+export function listSheetsAt(faces, pt, viewSign = 1) {
+  const units = [];
+  faces.forEach((f, idx) => {
+    const n = f.pts.length;
+    let hit = null;
+    for (let k = 0; k < n && !hit; k++) {
+      const P = f.pts[k];
+      if (Math.hypot(P.x - pt.x, P.y - pt.y, (P.z || 0) - (pt.z || 0)) > 0.012) continue;
+      const a = norm(sub(f.pts[(k + n - 1) % n], P)), b = norm(sub(f.pts[(k + 1) % n], P));
+      hit = { spot: f.uvs[k], angle: Math.acos(Math.max(-1, Math.min(1, dot(a, b)))), corner: true, edge: null };
+    }
+    for (let k = 0; k < n && !hit; k++) {
+      const a = f.pts[k], b = f.pts[(k + 1) % n], d = sub(b, a), len2 = dot(d, d);
+      if (len2 < 1e-10) continue;
+      const t = dot(sub(v3(pt.x, pt.y, pt.z || 0), a), d) / len2;
+      const q = sub(add(a, scale(d, t)), pt);
+      if (t <= 0 || t >= 1 || Math.hypot(q.x, q.y, q.z || 0) > 0.012) continue;
+      const u = f.uvs[k], w = f.uvs[(k + 1) % n];
+      hit = { spot: { u: u.u + (w.u - u.u) * t, v: u.v + (w.v - u.v) * t }, angle: Math.PI, corner: false, edge: { a, b } };
+    }
+    if (!hit) return;
+    let unit = units.find(q => Math.hypot(q.spot.u - hit.spot.u, q.spot.v - hit.spot.v) < 6e-3);
+    if (!unit) units.push(unit = { spot: hit.spot, parts: [] });
+    unit.parts.push({ idx, layer: f.layer || 0, area: polyArea3D(f.pts), ...hit });
+  });
+  const flat = (f) => Math.abs(polyNormal(f.pts).z) > 0.9995;
+  return units.flatMap(({ spot, parts }) => {
+    const front = Math.max(...parts.map(q => q.layer * viewSign));
+    const top = parts.filter(q => q.layer * viewSign > front - 0.05);
+    if (top.reduce((sum, q) => sum + q.angle, 0) > (355 * Math.PI) / 180) return [];
+    const held = top.reduce((m, q) => (q.area > m.area ? q : m));
+    const turned = top.reduce((sum, q) => sum + q.angle, 0);
+    return flat(faces[held.idx])
+      ? [{ face: held.idx, layer: held.layer, spot, corner: top.some(q => q.corner) && turned < (175 * Math.PI) / 180, edge: held.edge }]
+      : [];
+  }).sort((a, b) => (b.layer - a.layer) * viewSign);
+}
+
+/** The whole sheet a face belongs to, across creases lying flat, and what lies in front of it. */
+export function sheetAndCovers(faces, idx, viewSign = 1) {
+  const sheet = [idx];
+  for (let k = 0; k < sheet.length; k++) {
+    faces.forEach((f, j) => {
+      if (sheet.includes(j) || Math.abs((f.layer || 0) - (faces[idx].layer || 0)) > 0.05) return;
+      if (Math.abs(dot(polyNormal(f.pts), polyNormal(faces[idx].pts))) > 0.9995 && facesShareUVSeam(faces[sheet[k]], f)) sheet.push(j);
+    });
+  }
+  const covers = faces.flatMap((f, j) => (((f.layer || 0) - (faces[idx].layer || 0)) * viewSign > 0.05
+    && sheet.some(i => sheetsOverlap(f.pts, faces[i].pts)) ? [j] : []));
+  return { sheet, covers };
+}
+
+/**
  * A folded water bomb blows up into a cube. The flat balloon is a hexagon: its middle band becomes
  * the four walls (the two hidden gussets push out to be the side walls) and its two points become
  * lid and base. Every sheet turns as a stiff panel; only the lid and base gussets buckle a little on
