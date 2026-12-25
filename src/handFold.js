@@ -10,7 +10,7 @@
 // plus turning the whole sheet over        -> resolveTurnRelease
 // ============================================================================
 
-import { v3, sub, dot, cross, worldToCamera, projectPoint } from './math3d.js';
+import { v3, sub, dot, cross, worldToCamera, projectPoint, splitPolygonByPlane, polyArea3D } from './math3d.js';
 
 const HF_DEG = 180 / Math.PI;
 
@@ -313,6 +313,31 @@ export function swingRouteGap(scr, x, y) {
   return inside ? 0 : best;
 }
 
+/** Pulling a flap within this many degrees of the way it opens means opening it. */
+const HAND_OPEN_CONE = 32;
+
+/**
+ * A pull that starts on a flap may open it again or carry the paper off to a new fold. The
+ * direction tells: `opens` is the better reading right now, `sure` says the hand has gone far
+ * enough to believe it. A short pull says little about its direction, so close to the limit
+ * the question stays open for longer. `home` is where the flap lies on screen, `ends` where its
+ * crease can lay it.
+ */
+export function readFlapPull({ home, ends, startX, startY, x, y, was = false }) {
+  const dx = x - startX, dy = y - startY;
+  const pulled = Math.hypot(dx, dy);
+  let off = 180;
+  for (const e of ends) {
+    if (Math.hypot(e.x - home.x, e.y - home.y) > 18) off = Math.min(off, handAngleBetween(dx, dy, e.x - home.x, e.y - home.y));
+  }
+  const doubt = Math.max(4, Math.min(16, 560 / Math.max(1, pulled)));
+  return {
+    off,
+    opens: off < HAND_OPEN_CONE + (was ? 5 : 0),
+    sure: pulled >= 110 || (pulled >= 40 && Math.abs(off - HAND_OPEN_CONE) > doubt),
+  };
+}
+
 export const HAND_OPEN_REST_MS = 150;
 
 /**
@@ -322,11 +347,13 @@ export const HAND_OPEN_REST_MS = 150;
  * 'open' - it lies open and the hand rested there, pulled past it or left it to the side: the
  *          corner is held anew where it lies now;
  * 'away' - halfway the hand clearly went somewhere the old crease cannot take the paper;
+ * 'aside' - it did so before the flap was really opened (only asked with `from`, where the pull
+ *          began): nothing was meant to open, the paper is folded as it lies;
  * ''     - still swinging. `track` is kept by the caller for the length of one swing.
  * While the view itself moves (`drift`) the paper slides away under a hand that means nothing by
  * it: nothing is decided then, and being off the way counts from where the view came to rest.
  */
-export function trackFlapOpening(track, { scr, x, y, deg, now, reach, drift = false }) {
+export function trackFlapOpening(track, { scr, x, y, deg, now, reach, drift = false, from = null }) {
   const route = swingRouteGap(scr, x, y);
   if (drift) {
     Object.assign(track, { open: false, slack: route });
@@ -338,6 +365,11 @@ export function trackFlapOpening(track, { scr, x, y, deg, now, reach, drift = fa
   // A small flap leaves the hand less room before it is clearly somewhere else
   reach = Math.min(reach, Math.max(14, Math.hypot(shut.x - open.x, shut.y - open.y) * 0.15));
   const d = Math.hypot(x - open.x, y - open.y);
+  if (from) {
+    const cx = open.x - shut.x, cy = open.y - shut.y;
+    track.way = Math.max(track.way || 0, ((x - from.x) * cx + (y - from.y) * cy) / (cx * cx + cy * cy || 1));
+    if (track.way < 0.4 && gap > Math.max(reach * 0.6, Math.hypot(x - from.x, y - from.y) * 0.45)) return 'aside';
+  }
   if (deg <= 12) {
     if (!track.open) Object.assign(track, { open: true, near: d, restX: x, restY: y, restAt: now });
     if (Math.hypot(x - track.restX, y - track.restY) > 5) Object.assign(track, { restX: x, restY: y, restAt: now });
@@ -499,9 +531,25 @@ function hfPointInPoly(x, y, pts) {
   return inside;
 }
 
-/** Unique straight lines (edges and old creases) lying flat on the table, collinear pieces merged. */
-export function collectFlatPaperLines(faces, limit = 64) {
+/** For flat paper seen from one side (+1 front, -1 back): is a spot in some layer hidden under another sheet? */
+export function coverTest(faces, viewSign) {
+  const sheets = (faces || []).map(({ pts, layer }) => ({
+    pts, layer: layer || 0,
+    x0: Math.min(...pts.map(p => p.x)), x1: Math.max(...pts.map(p => p.x)),
+    y0: Math.min(...pts.map(p => p.y)), y1: Math.max(...pts.map(p => p.y)),
+  }));
+  return (x, y, layer) => sheets.some(q => (q.layer - layer) * viewSign > 0.05
+    && x > q.x0 && x < q.x1 && y > q.y0 && y < q.y1 && hfPointInPoly(x, y, q.pts));
+}
+
+/**
+ * Unique straight lines (edges and old creases) lying flat on the table, collinear pieces merged.
+ * With a `viewSign` (+1 from the front, -1 from the back) only those that show on that side:
+ * nobody lines paper up with an edge hidden under other sheets.
+ */
+export function collectFlatPaperLines(faces, { limit = 64, viewSign = 0 } = {}) {
   const lines = [];
+  const isCovered = viewSign ? coverTest(faces, viewSign) : null;
   for (const f of faces || []) {
     const n = f.pts.length;
     for (let i = 0; i < n; i++) {
@@ -509,6 +557,11 @@ export function collectFlatPaperLines(faces, limit = 64) {
       if (Math.abs(a.z || 0) > 0.02 || Math.abs(b.z || 0) > 0.02) continue;
       const L = Math.hypot(b.x - a.x, b.y - a.y);
       if (L < 0.06) continue;
+      if (isCovered && [0.12, 0.38, 0.62, 0.88].every((k) => {
+        // Looked at a hair to either side, as sheets often end exactly on one another
+        const x = a.x + (b.x - a.x) * k, y = a.y + (b.y - a.y) * k, ox = (-(b.y - a.y) / L) * 0.004, oy = ((b.x - a.x) / L) * 0.004;
+        return isCovered(x + ox, y + oy, f.layer || 0) && isCovered(x - ox, y - oy, f.layer || 0);
+      })) continue;
       const dx = (b.x - a.x) / L, dy = (b.y - a.y) / L;
       let host = null;
       for (const ln of lines) {
@@ -543,14 +596,39 @@ export function middleLineAlong(edge, center, reach) {
   return { a: v3(center.x - dx, center.y - dy, 0), b: v3(center.x + dx, center.y + dy, 0), interior: false, center: true };
 }
 
+/** The edges of a sheet that meet in its corner S; creases lying flat inside the sheet are none. */
+export function edgesMeetingAt(sheet, S) {
+  const near = (p, q) => Math.hypot(p.x - q.x, p.y - q.y) < 0.01;
+  const all = (sheet || []).flatMap(f => f.pts.map((a, i) => ({ a, b: f.pts[(i + 1) % f.pts.length] })))
+    .filter(e => near(e.a, S) || near(e.b, S));
+  return all.filter(e => !all.some(o => o !== e && near(o.a, e.b) && near(o.b, e.a)));
+}
+
+/**
+ * Two marks (corners, ends of creases) equally far from the corner S: folding along the line
+ * through them is how the tip of a kite, a boat or a petal goes down.
+ */
+export function marksAcross(sheet, S) {
+  const marks = [];
+  for (const f of sheet || []) {
+    for (const p of f.pts) {
+      const r = Math.hypot(p.x - S.x, p.y - S.y);
+      if (r > 0.08 && !marks.some(m => Math.hypot(m.p.x - p.x, m.p.y - p.y) < 0.01)) marks.push({ p, r });
+    }
+  }
+  return marks.flatMap((m, i) => marks.slice(i + 1).flatMap(o => (Math.abs(m.r - o.r) < 0.006
+    && Math.hypot(m.p.x - o.p.x, m.p.y - o.p.y) > 0.15 ? [{ a: m.p, b: o.p }] : [])));
+}
+
 /**
  * Where should the pinched spot S land so the paper lines up exactly?
  *  - 'edge': the pinched edge lands on another edge / crease (crease = their bisector)
  *  - 'scar': the paper folds along a crease that is already there
  *  - 'center': the pinched edge lands on the invisible middle line of the sheet
+ *  - 'marks': the paper folds along the line through two marks (see marksAcross)
  * `grabEdges` are the edge(s) held by the hand: one for an edge pinch, two for a corner.
  */
-export function computeHandAlignTargets(S, grabEdges, lines) {
+export function computeHandAlignTargets(S, grabEdges, lines, marks = []) {
   const out = [];
   const push = (kind, x, y, line) => {
     if (Math.hypot(x - S.x, y - S.y) < 0.08) return;
@@ -596,7 +674,51 @@ export function computeHandAlignTargets(S, grabEdges, lines) {
       }
     }
   }
+  for (const M of marks) {
+    const x = M.a.x + M.b.x - S.x, y = M.a.y + M.b.y - S.y;
+    push('marks', x, y, M);
+  }
   return out;
+}
+
+/**
+ * Does the hand pull the paper away from itself? A corner folds inwards, over the sheet it belongs
+ * to; pulled outwards the whole sheet would only come along, so nothing is folded then.
+ * `sheet`: the faces in the hand, `S`: the spot held, `foot` / `u`: the crease halfway to the finger
+ * with its normal towards the hand, `inside`: the sheet is held by its face, not by a corner or edge.
+ */
+export function pullsOffPaper(sheet, S, { foot, u }, inside = false) {
+  let out = 0, beyond = 0, all = 0;
+  for (const { pts, uvs } of sheet) {
+    for (const p of pts) {
+      const d = sub(p, S), L = Math.hypot(d.x, d.y, d.z);
+      if (L > 0.02) out = Math.max(out, dot(d, u) / L);
+    }
+    const part = splitPolygonByPlane(pts, uvs, foot, u).pos;
+    all += polyArea3D(pts);
+    if (part) beyond += polyArea3D(part.pts);
+  }
+  return beyond > all * (inside || out > Math.sin(45 / HF_DEG) ? 0.52 : 0.6) && (inside || out > 0.5);
+}
+
+/** What a hand is likely to aim at: a corner or an edge at once, a quarter mark nobody sees hardly ever. */
+const HAND_SNAP_DOUBT = { vertex: 0, scar: 0.1, edge: 0.2, center: 0.35, marks: 0.7, intersect: 0.9, midpoint: 1.1, quarter: 3.2, tenth: 3.5, face: 3.7 };
+
+/**
+ * How little a landing spot looks like the one that is meant (0 = surely this one). The distance
+ * counts in trembles of the hand, so a mark that needs a sharp eye only wins right under the finger.
+ */
+export function snapDoubt(kind, px, tremor) {
+  return (px * px) / (2 * tremor * tremor) + (HAND_SNAP_DOUBT[kind] ?? 2);
+}
+
+/**
+ * How far off a clean direction (45° steps) a pull may be and still mean it, in degrees. A hand is
+ * out by the same few pixels on any way, which turns a short pull much more than a long one.
+ */
+export function cleanPullTolerance(px, { edge = false, kept = false } = {}) {
+  const deg = Math.max(7, Math.min(14, Math.atan2(24, Math.max(1, px)) * HF_DEG));
+  return deg * (edge ? 1.45 : 1) + (kept ? 3 : 0);
 }
 
 // ---------------------------------------------------------------------------

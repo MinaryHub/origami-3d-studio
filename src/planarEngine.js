@@ -658,7 +658,7 @@ function convexOverlapXY(A, B, eps = 0.01) {
  * Do two sheets lie on one another? Compared inside their common plane, so it also holds for
  * a stack standing upright, whose footprint on the table is only a line.
  */
-function sheetsOverlap(A, B) {
+export function sheetsOverlap(A, B) {
   if (!A || !B || A.length < 3 || B.length < 3) return false;
   const n = polyNormal(A);
   if (Math.abs(n.z) > 0.9999 && Math.abs(polyNormal(B).z) > 0.9999 && Math.abs((A[0].z || 0) - (B[0].z || 0)) < 0.015) return convexOverlapXY(A, B);

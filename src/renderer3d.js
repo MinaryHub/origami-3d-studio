@@ -1594,7 +1594,7 @@ export function renderOrigami3D(ctx, width, height, frameData, options = {}) {
   } = options;
 
   const activeMaterial = getPaperMaterial(paperMaterialId);
-  const cam = buildCamera(camera.yaw, camera.pitch, camera.distance, camera.target || v3(0, 0, 0));
+  const cam = buildCamera(camera.yaw, camera.pitch, camera.distance, camera.target || v3(0, 0, 0), camera.shift || 0);
 
   // 1. Studio radial backdrop (or transparent clear for PNG snapshot exports)
   if (transparentBg) {
@@ -2267,7 +2267,7 @@ export function renderOrigami3D(ctx, width, height, frameData, options = {}) {
   const paperMaterial = !showWireframe && !showXRay && paperTexture && !heavyModel;
 
   // Screen-space direction toward the key light (for emboss lips & rim highlights)
-  const keyCam = worldToCamera(add(cam.eye, studioLights.keyLight), cam);
+  const keyCam = worldToCamera(add(cam.eye, studioLights.keyLight), { ...cam, shift: 0 });
   const keyLen = Math.hypot(keyCam.x, keyCam.y) || 1;
   const lightDirX = keyCam.x / keyLen;
   const lightDirY = -keyCam.y / keyLen;
@@ -3377,6 +3377,24 @@ function drawCoachMarkOverlay(ctx, width, height, cam, coach, isDark) {
   ctx.restore();
 }
 
+const DRAG_BADGE_TONES = { cancel: 'rgba(180, 83, 9, 0.94)', blocked: 'rgba(185, 28, 28, 0.95)', open: 'rgba(13, 148, 136, 0.94)' };
+
+/** The small pill that says what letting go does, centred on (x, y). */
+export function drawDragBadge(ctx, width, text, x, y, tone = '') {
+  ctx.save();
+  ctx.font = '600 11.5px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+  const tw = ctx.measureText(text).width;
+  const bx = Math.min(width - tw - 22, Math.max(10, x - tw * 0.5 - 8));
+  const by = Math.max(12, y - 11);
+  ctx.fillStyle = DRAG_BADGE_TONES[tone] || 'rgba(24, 22, 20, 0.88)';
+  roundRect(ctx, bx, by, tw + 16, 22, 11);
+  ctx.fill();
+  ctx.fillStyle = '#ffffff';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(text, bx + 8, by + 11.5);
+  ctx.restore();
+}
+
 function snapWorldPos(sp, layerThick, viewSideZ) {
   const layer = viewSideZ >= 0 ? (sp.maxLayer ?? 0) : (sp.minLayer ?? 0);
   return v3(sp.x, sp.y, (sp.z || 0) + layer * layerThick);
@@ -3409,7 +3427,7 @@ function drawFreeStudioOverlay(ctx, width, height, cam, overlay, isDark, layerTh
     dragStart, dragCurrent, dragSnapLabel, dragCrease, dragMirrorCrease = null,
     mirrorAxisX = null, dragIsUnfold = false, unfoldGhost = null, unfoldGhostLabel = 'Unfold',
     dragCancelZone = false, dragCancelLabel = 'Release to cancel', dragOpened = false, dragBlocked = false,
-    dragPointer = null, dragSnapped = false, dragAngleSnap = 0,
+    dragPointer = null, dragTouch = false, dragSnapped = false, dragAngleSnap = 0,
     cutStart = null, cutCurrent = null, cutPreviewFaces = null, cutPointer = null, cutLabel = '', cutReach = 1.5,
     lineBadge = '', lineReach = null, activeLineEdge = null, lineSideHints = null,
     activeBisector = null, pleatLine1 = null, angleScrub = null, unfoldHold = null,
@@ -3420,6 +3438,7 @@ function drawFreeStudioOverlay(ctx, width, height, cam, overlay, isDark, layerTh
   } = overlay;
   cam.actionPillRects = [];
   cam.pullHandleRect = null;
+  cam.dragBadge = null;
   ctx.save();
 
   const isMountain = foldType === 'mountain';
@@ -3438,8 +3457,23 @@ function drawFreeStudioOverlay(ctx, width, height, cam, overlay, isDark, layerTh
     ctx.font = '700 11.5px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
     const tw = ctx.measureText(lbl).width;
     const bw = tw + 22, bh = 28;
-    const bx = Math.min(width - bw - 10, Math.max(10, sp.x - bw * 0.5));
-    const by = Math.min(height - bh - 56, Math.max(54, sp.y - bh * 0.5));
+    const { top = 54, bottom = height - 56 } = pullHandle.room || {};
+    const clampX = (x) => Math.min(width - bw - 10, Math.max(10, x));
+    const clampY = (y) => Math.min(bottom - bh, Math.max(top, y));
+    let bx = clampX(sp.x - bw * 0.5), by = clampY(sp.y - bh * 0.5);
+    if (pullHandle.at) ({ x: bx, y: by } = pullHandle.at); // held: it stays put while the paper opens
+    else {
+      // Beside the paper if there is room, else below or above: never over a corner to be pinched
+      const all = paperItems.flatMap(it => it.scrPts);
+      const [x0, x1] = [Math.min(...all.map(q => q.x)), Math.max(...all.map(q => q.x))];
+      const [y0, y1] = [Math.min(...all.map(q => q.y)), Math.max(...all.map(q => q.y))];
+      const covers = () => bx < x1 + 4 && bx + bw > x0 - 4 && by < y1 + 4 && by + bh > y0 - 4;
+      for (const [x, y] of [[(x0 + x1 - bw) / 2, y1 + 14], [(x0 + x1 - bw) / 2, y0 - 14 - bh]]) {
+        if (!covers()) break;
+        bx = clampX(x);
+        by = clampY(y);
+      }
+    }
 
     ctx.fillStyle = isHot
       ? '#cf4436'
@@ -3888,27 +3922,13 @@ function drawFreeStudioOverlay(ctx, width, height, cam, overlay, isDark, layerTh
         ctx.stroke();
       }
 
-      // Badge near cursor (cancel badge OR magnetic snap label)
+      // Badge near cursor (cancel badge OR magnetic snap label). Under a finger it would only cover
+      // the paper: there it hangs on the magnifying glass instead (see drawTouchLoupe)
       const badgeText = dragCancelZone ? dragCancelLabel : dragSnapLabel;
-      if (badgeText) {
-        ctx.font = '600 11.5px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
-        const tw = ctx.measureText(badgeText).width;
-        const anchor = dragPointer || sB;
-        const bx = Math.min(width - tw - 22, Math.max(10, anchor.x - tw * 0.5 - 8));
-        const by = Math.max(12, anchor.y - 44);
-        ctx.fillStyle = dragCancelZone && !dragOpened
-          ? 'rgba(180, 83, 9, 0.94)'
-          : dragBlocked
-            ? 'rgba(185, 28, 28, 0.95)'
-          : dragIsUnfold || (dragOpened && dragCancelZone)
-            ? 'rgba(13, 148, 136, 0.94)'
-            : 'rgba(24, 22, 20, 0.88)';
-        roundRect(ctx, bx, by, tw + 16, 22, 11);
-        ctx.fill();
-        ctx.fillStyle = '#ffffff';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(badgeText, bx + 8, by + 11.5);
-      }
+      const tone = dragCancelZone && !dragOpened ? 'cancel' : dragBlocked ? 'blocked' : dragIsUnfold || dragCancelZone ? 'open' : '';
+      const anchor = dragPointer || sB;
+      if (badgeText && dragTouch) cam.dragBadge = { text: badgeText, tone };
+      else if (badgeText) drawDragBadge(ctx, width, badgeText, anchor.x, anchor.y - 33, tone);
     }
 
     drawPull3DHandle();

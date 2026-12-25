@@ -216,8 +216,10 @@ export function splitPolygonByPlane(pts, uvs, planeOrigin, planeNormal) {
 
 /**
  * Build camera basis vectors from orbit parameters (yaw, pitch, dist, target).
+ * `shift` moves the whole picture up (in focal lengths) like the shifted lens of a camera:
+ * the paper sits elsewhere on the screen and still looks the same.
  */
-export function buildCamera(yaw, pitch, distance, target = { x: 0, y: 0, z: 0 }) {
+export function buildCamera(yaw, pitch, distance, target = { x: 0, y: 0, z: 0 }, shift = 0) {
   const cp = Math.cos(pitch);
   const sp = Math.sin(pitch);
   const cy = Math.cos(yaw);
@@ -239,21 +241,22 @@ export function buildCamera(yaw, pitch, distance, target = { x: 0, y: 0, z: 0 })
   }
   const up = norm(cross(right, forward));
 
-  return { eye, target, forward, right, up, distance };
+  return { eye, target, forward, right, up, distance, shift };
 }
 
 export function worldToCamera(p, cam) {
   const d = sub(p, cam.eye);
-  return {
-    x: dot(d, cam.right),
-    y: dot(d, cam.up),
-    z: dot(d, cam.forward), // positive = in front of camera
-  };
+  const z = dot(d, cam.forward); // positive = in front of camera
+  return { x: dot(d, cam.right), y: dot(d, cam.up) + z * (cam.shift || 0), z };
+}
+
+/** How many pixels one focal length is on a stage of this size. */
+export function focalPixels(width, height, fovDeg = 38) {
+  return (Math.min(width, height) * 0.5) / Math.tan((fovDeg * Math.PI) / 360);
 }
 
 export function projectPoint(camPt, width, height, fovDeg = 38) {
-  const refDim = Math.min(width, height);
-  const f = (refDim * 0.5) / Math.tan((fovDeg * Math.PI) / 360);
+  const f = focalPixels(width, height, fovDeg);
   const z = Math.max(0.05, camPt.z);
   return {
     x: width * 0.5 + (camPt.x * f) / z,
@@ -267,10 +270,9 @@ export function projectPoint(camPt, width, height, fovDeg = 38) {
  * Unproject a screen pixel (sx, sy) onto a 3D plane (default z = 0).
  */
 export function screenToPlane(sx, sy, width, height, cam, planeOrigin = { x: 0, y: 0, z: 0 }, planeNormal = { x: 0, y: 0, z: 1 }, fovDeg = 38) {
-  const refDim = Math.min(width, height);
-  const f = (refDim * 0.5) / Math.tan((fovDeg * Math.PI) / 360);
+  const f = focalPixels(width, height, fovDeg);
   const nx = (sx - width * 0.5) / f;
-  const ny = (height * 0.5 - sy) / f;
+  const ny = (height * 0.5 - sy) / f - (cam.shift || 0);
   const rayDir = norm(add(add(scale(cam.right, nx), scale(cam.up, ny)), cam.forward));
   const denom = dot(rayDir, planeNormal);
   if (Math.abs(denom) < 1e-6) return null;
