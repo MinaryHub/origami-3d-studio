@@ -1016,6 +1016,281 @@ export function suggestGrabLayer(faces, pt, viewSign = 1) {
 }
 
 /**
+ * A folded water bomb blows up into a cube. The flat balloon is a hexagon: its middle band becomes
+ * the four walls (the two hidden gussets push out to be the side walls) and its two points become
+ * lid and base. Every sheet turns as a stiff panel; only the lid and base gussets buckle a little on
+ * the way, as they do in the hand. Returns null when the folded shape is not such a balloon.
+ */
+function balloonCube(state) {
+  if (Math.abs(state.width - state.height) > 1e-3 || state.faces.length < 24) return null;
+  if (state.faces.some(f => f.pts.some(p => Math.abs(p.z || 0) > 1e-3))) return null;
+  const spotOf = (u, v) => {
+    const f = state.faces.find(q => pointInUVPoly({ u, v }, q.uvs));
+    if (!f) return null;
+    const [a, b, c] = largestUVTriangle(f.uvs);
+    const A = f.uvs[a], B = f.uvs[b], C = f.uvs[c];
+    const det = (B.u - A.u) * (C.v - A.v) - (C.u - A.u) * (B.v - A.v);
+    const s = ((u - A.u) * (C.v - A.v) - (C.u - A.u) * (v - A.v)) / det;
+    const t = ((B.u - A.u) * (v - A.v) - (u - A.u) * (B.v - A.v)) / det;
+    return {
+      layer: f.layer,
+      x: f.pts[a].x + (f.pts[b].x - f.pts[a].x) * s + (f.pts[c].x - f.pts[a].x) * t,
+      y: f.pts[a].y + (f.pts[b].y - f.pts[a].y) * s + (f.pts[c].y - f.pts[a].y) * t,
+    };
+  };
+  // Lid at the middle of the sheet, base where the middles of its four edges meet
+  const near = 1e-4;
+  const lid = spotOf(0.5, 0.5);
+  const feet = [spotOf(0.5, near), spotOf(1 - near, 0.5), spotOf(0.5, 1 - near), spotOf(near, 0.5)];
+  if (!lid || feet.some(q => !q)) return null;
+  const H = state.width / 8;
+  const tol = 0.02 * state.width;
+  if (feet.some(q => Math.hypot(q.x - feet[0].x, q.y - feet[0].y) > tol)) return null;
+  if (Math.abs(Math.hypot(lid.x - feet[0].x, lid.y - feet[0].y) - 4 * H) > tol) return null;
+  const vy = norm(v3(lid.x - feet[0].x, lid.y - feet[0].y, 0));
+  const vx = v3(vy.y, -vy.x, 0);
+  const mid = v3((lid.x + feet[0].x) / 2, (lid.y + feet[0].y) / 2, 0);
+  const local = (p) => { const d = v3(p.x - mid.x, p.y - mid.y, 0); return { x: dot(d, vx), y: dot(d, vy) }; };
+  for (const f of state.faces) {
+    for (const p of f.pts) {
+      const q = local(p);
+      if (Math.abs(q.x) > H * 1.02 || Math.abs(q.x) + Math.abs(q.y) > H * 2.03) return null;
+    }
+  }
+
+  // Around the lid lie eight bare sheets, four on each side: two walls with a gusset between them
+  const stack = { '-1': [], 1: [] };
+  for (let k = 0; k < 8; k++) {
+    const a = (k + 0.5) * Math.PI / 4;
+    const q = spotOf(0.5 + 0.02 * Math.cos(a), 0.5 + 0.02 * Math.sin(a));
+    if (!q) return null;
+    stack[local(q).x > 0 ? 1 : -1].push(q.layer);
+  }
+  for (const k of [-1, 1]) {
+    if (stack[k].length !== 4) return null;
+    stack[k].sort((a, b) => a - b);
+  }
+
+  // Cut the panels where the cube gets its edges
+  const pieces = [];
+  const creases = [];
+  const cut = (list, origin, normal, type) => list.flatMap((f) => {
+    const { pos, neg } = splitPolygonByPlane(f.pts, f.uvs, origin, normal);
+    const parts = [pos, neg].filter(q => q && polyArea3D(q.pts) > 1e-7);
+    if (parts.length < 2) return [f];
+    const seg = extractCreaseSegmentUV(pos, neg, origin, normal);
+    if (seg) creases.push({ ...seg, type });
+    return parts.map(q => ({ ...f, ...q }));
+  });
+  const at = (x, y) => add(mid, add(scale(vx, x), scale(vy, y)));
+  for (const f of state.faces) {
+    const c = local(polyCentroid(f.pts));
+    const side = c.x > 0 ? 1 : -1;
+    const [b0, g0, g1, b1] = stack[side];
+    const gusset = f.layer > g0 - 0.25 && f.layer < g1 + 0.25;
+    if (gusset && Math.abs(f.layer - g0) > 0.25 && Math.abs(f.layer - g1) > 0.25) return null; // something is stuck inside
+    const wall = f.layer > (gusset ? (g0 + g1) / 2 : (b0 + b1) / 2) ? 1 : -1;
+    let parts = [{ pts: f.pts, uvs: f.uvs, layer: f.layer, side, wall, gusset }];
+    for (const end of [1, -1]) parts = cut(parts, at(0, end * H), vy, 'mountain');
+    if (gusset) {
+      for (const end of [1, -1]) {
+        parts = parts.flatMap((q) => {
+          if (local(polyCentroid(q.pts)).y * end < H) return [q];
+          return cut([q], at(0, end * 1.5 * H), norm(add(scale(vy, 2), scale(vx, side * end))), 'valley');
+        });
+      }
+    }
+    pieces.push(...parts);
+  }
+
+  const facesAt = (e) => {
+    const c = Math.cos(e * Math.PI / 2), s = Math.sin(e * Math.PI / 2);
+    // The fold line of a lid gusset, from the lid point (0, 1 + c) to the wall gusset (1 - c, 1), is too
+    // long for the gap while the balloon opens. Its middle (nx, ny) buckles outward, never farther
+    // than the paper reaches from the lid point or from the corner of the cube.
+    let nx = 0.5, ny = 1 + c;
+    if (c > 0.5) {
+      const L = Math.sqrt(1 - 2 * c + 2 * c * c), k = c * c / L;
+      const most = Math.sqrt(c * (1 - c) / 2), least = k - Math.sqrt(Math.max(0, k * k - c * (1 - c) / 2));
+      const out = (most + least) / 2;
+      nx = (1 - c) / 2 + (c / L) * out;
+      ny = 1 + c / 2 + ((1 - c) / L) * out;
+    }
+    const place = (piece, q) => {
+      const x = Math.abs(q.x) / H, y = Math.abs(q.y) / H, end = piece.end;
+      let X, Y, Z;
+      if (!piece.gusset) {
+        const t = Math.max(0, y - 1);
+        X = q.x / H; Y = end ? end * (1 + t * c) : q.y / H; Z = piece.wall * s * (end ? 1 - t : 1);
+        return [X, Y, Z];
+      }
+      if (!end) { X = 1 - c + x * c; Y = q.y / H; Z = piece.wall * s * x; }
+      else {
+        // Corners of the flat gusset half: lid point (0,2), buckle (0,1.5), foot (0,1), wall corner (1,1)
+        const t = y - 1;
+        const up = piece.upper;
+        const wC = x, wA = up ? 2 * (t + x / 2 - 0.5) : 0;
+        const wN = up ? 1 - wC - wA : 2 * t, wG = up ? 0 : 1 - wC - wN;
+        X = wC + wN * nx + wG * (1 - c);
+        Y = end * (wC + wA * (1 + c) + wN * ny + wG);
+        Z = piece.wall * s * wC;
+      }
+      return [X * piece.side, Y, Z];
+    };
+    return pieces.map((piece) => {
+      const pts = piece.pts.map((p) => {
+        const [X, Y, Z] = place(piece, local(p));
+        const q = at(X * H, Y * H);
+        return v3(q.x, q.y, Z * H);
+      });
+      // Which way "up the stack" points once the panel has turned
+      const flatN = polyNormal(piece.pts), n = polyNormal(pts);
+      const up = e < 1e-6 ? Z_UP : (flatN.z > 0 ? n : negUp(n));
+      return { pts, uvs: piece.uvs, layer: piece.layer, up, moving: true };
+    });
+  };
+  for (const piece of pieces) {
+    const c = local(polyCentroid(piece.pts));
+    piece.end = c.y > H ? 1 : c.y < -H ? -1 : 0;
+    piece.upper = piece.end !== 0 && Math.abs(c.y) / H - 1 + Math.abs(c.x) / H / 2 > 0.5;
+  }
+  const guides = [1, -1].map(end => ({ p1: at(-H, end * H), p2: at(H, end * H), type: 'mountain' }));
+  return { facesAt, creases, guides };
+}
+
+/**
+ * Joins panels that lie flat side by side on one sheet (an old crease runs between them) into one
+ * outline, as long as that outline is convex. Corners on a straight edge are dropped.
+ */
+function joinFlatPanels(faces) {
+  const groups = [];
+  const left = new Set(faces.keys());
+  while (left.size) {
+    const [first] = left;
+    left.delete(first);
+    const group = [first], queue = [first];
+    while (queue.length) {
+      const f = faces[queue.pop()];
+      for (const j of [...left]) {
+        if (Math.abs(faces[j].layer - f.layer) > 0.25) continue;
+        let joined = false;
+        forEachUVSeam(f, faces[j], () => { joined = true; });
+        if (!joined) continue;
+        left.delete(j);
+        group.push(j);
+        queue.push(j);
+      }
+    }
+    groups.push(group.map(i => faces[i]));
+  }
+  const cross2 = (o, a, b) => (a.uv.u - o.uv.u) * (b.uv.v - o.uv.v) - (a.uv.v - o.uv.v) * (b.uv.u - o.uv.u);
+  const area2 = (poly) => Math.abs(poly.reduce((sum, a, i) => {
+    const b = poly[(i + 1) % poly.length];
+    return sum + a.uv.u * b.uv.v - b.uv.u * a.uv.v;
+  }, 0)) / 2;
+  return groups.flatMap((group) => {
+    const corners = group.flatMap(f => f.pts.map((p, i) => ({ p, uv: f.uvs[i] })))
+      .sort((a, b) => a.uv.u - b.uv.u || a.uv.v - b.uv.v);
+    const chain = (list) => {
+      const out = [];
+      for (const c of list) {
+        while (out.length > 1 && cross2(out[out.length - 2], out[out.length - 1], c) < 1e-6) out.pop();
+        const prev = out[out.length - 1];
+        if (!prev || Math.hypot(prev.uv.u - c.uv.u, prev.uv.v - c.uv.v) > 1e-6) out.push(c);
+      }
+      return out.slice(0, -1);
+    };
+    const hull = [...chain(corners), ...chain([...corners].reverse())];
+    const paper = group.reduce((sum, f) => sum + area2(f.pts.map((p, i) => ({ p, uv: f.uvs[i] }))), 0);
+    if (hull.length < 3 || Math.abs(area2(hull) - paper) > 1e-4) return group;
+    return [{ ...group[0], pts: hull.map(c => c.p), uvs: hull.map(c => c.uv) }];
+  });
+}
+
+/** How a flat, unfolded sheet lies on the table: its middle, its turn, and whether its back is up */
+function sheetPlacement(state) {
+  const spot = (u, v) => {
+    for (const f of state.faces) {
+      const [a, b, c] = largestUVTriangle(f.uvs);
+      const A = f.uvs[a], B = f.uvs[b], C = f.uvs[c];
+      const det = (B.u - A.u) * (C.v - A.v) - (C.u - A.u) * (B.v - A.v);
+      if (Math.abs(det) < 1e-9) continue;
+      const s = ((u - A.u) * (C.v - A.v) - (C.u - A.u) * (v - A.v)) / det;
+      const t = ((B.u - A.u) * (v - A.v) - (u - A.u) * (B.v - A.v)) / det;
+      return add(f.pts[a], add(scale(sub(f.pts[b], f.pts[a]), s), scale(sub(f.pts[c], f.pts[a]), t)));
+    }
+    return ORIGIN;
+  };
+  const mid = spot(0.5, 0.5), along = sub(spot(1, 0.5), mid), up = sub(spot(0.5, 1), mid);
+  const backUp = along.x * up.y - along.y * up.x < 0;
+  const dir = backUp ? scale(along, -1) : along;
+  return { mid, turn: Math.atan2(dir.y, dir.x), backUp };
+}
+
+// Pulling a paper boat open, solved once for a mast one unit tall. The front flaps swing together like
+// the pages of a book, and so do the back ones, until the two tips between them come free and swing out;
+// then the bottom spreads while the panels bend across their middle. Every edge keeps its length within
+// half a percent. One quarter of the boat, measured from the mast top; the others mirror it:
+// [front keel y z, tip keel x y, waist x y z, tip x y,
+//  middle of mast-front keel y z, of mast-tip keel x y, of tip-tip keel x y, of tip-front keel x y z]
+const BOAT_PATH = [
+  [-1, 0, 0, -1, 0.5, -0.5, 0, 0, 0, -0.5, 0, 0, -0.5, 0, -0.5, 0, -0.5, 0],
+  [-1, 0, 0, -1, 0.4946, -0.5, 0.0534, 0, 0, -0.5, 0, 0, -0.5, 0, -0.5, 0, -0.5, 0],
+  [-1, 0, 0, -1, 0.4882, -0.5, 0.1067, 0, 0, -0.5, 0, 0, -0.5, 0, -0.5, 0, -0.5, 0],
+  [-1, 0, 0, -1, 0.4735, -0.5, 0.1601, 0, 0, -0.5, 0, 0, -0.5, 0, -0.5, 0, -0.5, 0],
+  [-1, 0, 0, -1, 0.4521, -0.5, 0.2134, 0, 0, -0.5, 0, 0, -0.5, 0, -0.5, 0, -0.5, 0],
+  [-1, 0, 0, -1, 0.4228, -0.5, 0.2668, 0, 0, -0.5, 0, 0, -0.5, 0, -0.5, 0, -0.5, 0],
+  [-1, 0, 0, -1, 0.384, -0.5, 0.3202, 0, 0, -0.5, 0, 0, -0.5, 0, -0.5, 0, -0.5, 0],
+  [-1, 0, 0, -1, 0.3336, -0.5, 0.3724, 0, 0, -0.5, 0, 0, -0.5, 0, -0.5, 0, -0.5, 0],
+  [-1, 0, 0, -1, 0.2802, -0.5, 0.4141, 0, 0, -0.5, 0, 0, -0.5, 0, -0.5, 0, -0.5, 0],
+  [-1, 0, 0, -1, 0.2269, -0.5, 0.4456, 0, 0, -0.5, 0, 0, -0.5, 0, -0.5, 0, -0.5, 0],
+  [-1, 0, 0, -1, 0.1735, -0.5, 0.4689, 0, 0, -0.5, 0, 0, -0.5, 0, -0.5, 0, -0.5, 0],
+  [-1, 0, 0, -1, 0.1201, -0.5, 0.4854, 0, 0, -0.5, 0, 0, -0.5, 0, -0.5, 0, -0.5, 0],
+  [-1, 0, 0, -1, 0.0668, -0.5, 0.4955, 0.0001, 0, -0.5, 0, 0, -0.5, 0, -0.5, 0, -0.5, 0],
+  [-1, 0, 0, -1, 0.0147, -0.5, 0.4994, 0.0448, -0.0018, -0.5, 0, 0.0029, -0.5, 0.0057, -0.5, 0.006, -0.5, 0],
+  [-1, 0, 0, -0.9999, 0.0079, -0.5, 0.5, 0.0982, -0.0082, -0.5, 0, 0.0049, -0.5, 0.0082, -0.5, 0.0085, -0.5001, 0],
+  [-1, 0.0014, 0, -0.9986, 0.0268, -0.4993, 0.5, 0.1514, -0.015, -0.5, 0.0007, 0.0268, -0.4993, 0.0268, -0.4993, 0.0345, -0.5012, 0.0001],
+  [-1, 0.0042, 0.0001, -0.9959, 0.0456, -0.4979, 0.5, 0.1814, -0.0167, -0.5, 0.0021, 0.0456, -0.4979, 0.0456, -0.4979, 0.0879, -0.5078, 0.0019],
+  [-1, 0.0071, 0.0002, -0.993, 0.0593, -0.4965, 0.5, 0.2325, -0.0274, -0.5, 0.0035, 0.0593, -0.4965, 0.0593, -0.4965, 0.1162, -0.5137, 0.0035],
+  [-0.9999, 0.011, 0.0004, -0.9891, 0.0738, -0.4945, 0.5, 0.2858, -0.0417, -0.5, 0.0055, 0.0738, -0.4945, 0.0738, -0.4945, 0.1429, -0.5208, 0.0055],
+  [-0.9999, 0.016, 0.0007, -0.9842, 0.0888, -0.492, 0.5, 0.3392, -0.0593, -0.4999, 0.008, 0.0888, -0.492, 0.0888, -0.492, 0.1696, -0.5296, 0.008],
+  [-0.9998, 0.0224, 0.0013, -0.9782, 0.1045, -0.4889, 0.5, 0.3926, -0.0803, -0.4999, 0.0112, 0.1045, -0.4889, 0.1045, -0.4889, 0.1963, -0.54, 0.0112],
+  [-0.9995, 0.0303, 0.0023, -0.9708, 0.1211, -0.4851, 0.5, 0.4459, -0.105, -0.4998, 0.0151, 0.1211, -0.4851, 0.1211, -0.4851, 0.223, -0.5523, 0.0151],
+  [-0.9992, 0.0402, 0.0038, -0.9617, 0.1389, -0.4803, 0.5, 0.4993, -0.1337, -0.4996, 0.0201, 0.1389, -0.4803, 0.1389, -0.4803, 0.2496, -0.5664, 0.0201],
+  [-0.9986, 0.0528, 0.0062, -0.9506, 0.1583, -0.4743, 0.5, 0.5526, -0.1669, -0.4993, 0.0264, 0.1583, -0.4743, 0.1583, -0.4743, 0.2763, -0.5828, 0.0264],
+  [-0.9976, 0.0692, 0.0101, -0.9369, 0.1798, -0.4665, 0.5, 0.606, -0.2052, -0.4988, 0.0346, 0.1798, -0.4665, 0.1798, -0.4665, 0.303, -0.6014, 0.0346],
+  [-0.9958, 0.091, 0.0166, -0.9199, 0.2042, -0.4564, 0.5, 0.6594, -0.2496, -0.4979, 0.0455, 0.2042, -0.4564, 0.2042, -0.4564, 0.3297, -0.6227, 0.0455],
+  [-0.9926, 0.1214, 0.0278, -0.8988, 0.2326, -0.4426, 0.5, 0.7121, -0.3012, -0.4963, 0.0607, 0.2326, -0.4426, 0.2326, -0.4426, 0.3561, -0.6469, 0.0607],
+  [-0.9871, 0.1603, 0.046, -0.8759, 0.2628, -0.4253, 0.5, 0.7577, -0.3545, -0.4935, 0.0802, 0.2628, -0.4253, 0.2628, -0.4253, 0.3789, -0.6708, 0.0802],
+  [-0.9778, 0.2096, 0.0744, -0.8532, 0.2943, -0.4042, 0.5, 0.7943, -0.4076, -0.4889, 0.1048, 0.2943, -0.4042, 0.2943, -0.4042, 0.3971, -0.6927, 0.1048],
+  [-0.9648, 0.263, 0.112, -0.8354, 0.3226, -0.382, 0.5, 0.8176, -0.4526, -0.4824, 0.1315, 0.3226, -0.382, 0.3226, -0.382, 0.4088, -0.7087, 0.1315],
+  [-0.9487, 0.3163, 0.1561, -0.8226, 0.3466, -0.3603, 0.5, 0.8298, -0.4889, -0.4743, 0.1582, 0.3466, -0.3603, 0.3466, -0.3603, 0.4149, -0.7188, 0.1582],
+  [-0.9292, 0.3697, 0.2066, -0.8127, 0.3673, -0.3392, 0.5, 0.8338, -0.5192, -0.4646, 0.1848, 0.3673, -0.3392, 0.3673, -0.3392, 0.4169, -0.7242, 0.1848],
+  [-0.9075, 0.42, 0.26, -0.8038, 0.3846, -0.3196, 0.5, 0.8315, -0.5438, -0.4538, 0.21, 0.3846, -0.3196, 0.3846, -0.3196, 0.4157, -0.7257, 0.21],
+];
+
+function boatShapeAt(e) {
+  const x = Math.max(0, Math.min(1, e)) * (BOAT_PATH.length - 1);
+  const k = Math.min(BOAT_PATH.length - 2, Math.floor(x));
+  return BOAT_PATH[k].map((v, i) => v + (BOAT_PATH[k + 1][i] - v) * (x - k));
+}
+
+/** Indices of the widest triangle among the corners of a panel (safe to measure with) */
+function largestUVTriangle(uvs) {
+  let best = [0, 1, 2], area = -1;
+  for (let i = 0; i < uvs.length; i++) {
+    for (let j = i + 1; j < uvs.length; j++) {
+      for (let k = j + 1; k < uvs.length; k++) {
+        const a = Math.abs((uvs[j].u - uvs[i].u) * (uvs[k].v - uvs[i].v) - (uvs[k].u - uvs[i].u) * (uvs[j].v - uvs[i].v));
+        if (a > area) { area = a; best = [i, j, k]; }
+      }
+    }
+  }
+  return best;
+}
+
+
+/**
  * Extract 2D UV crease segment generated when a polygon is split by a plane.
  */
 function extractCreaseSegmentUV(posPoly, negPoly, planeOrigin, planeNormal) {
@@ -1487,7 +1762,7 @@ function stackRules(faces) {
         const P = faces[i].pts[e], Q = faces[i].pts[(e + 1) % faces[i].pts.length];
         const a = lerp3(P, Q, t0), b = lerp3(P, Q, t1);
         const len = dist(a, b);
-        if (len < 0.03) return;
+        if (len < 0.012) return;
         const d = scale(sub(b, a), 1 / len);
         const m = cross(meta[i].n, d);
         const si = Math.sign(dot(sub(meta[i].c, a), m));
@@ -1501,8 +1776,8 @@ function stackRules(faces) {
   for (const r of edges) {
     for (let k = 0; k < faces.length; k++) {
       if (k === r.i || k === r.j || !coplanar(r.i, k)) continue;
-      const run = lineInsideFace(r.a, r.d, faces[k].pts, meta[k].n, 0.012);
-      if (run && Math.min(r.len, run[1]) - Math.max(0, run[0]) > 0.02) through.push([k, r.i, r.j]);
+      const run = lineInsideFace(r.a, r.d, faces[k].pts, meta[k].n, 0.004);
+      if (run && Math.min(r.len, run[1]) - Math.max(0, run[0]) > 0.008) through.push([k, r.i, r.j]);
     }
   }
   for (let u = 0; u < edges.length; u++) {
@@ -1510,9 +1785,11 @@ function stackRules(faces) {
       const r = edges[u], q = edges[v];
       if (r.i === q.i || r.i === q.j || r.j === q.i || r.j === q.j || !coplanar(r.i, q.i)) continue;
       const w = sub(q.a, r.a), t0 = dot(w, r.d), t1 = t0 + q.len * dot(q.d, r.d);
-      const away = (t, p) => dist(p, add(r.a, scale(r.d, t))) > 3e-3;
-      if (away(t0, q.a) || away(t1, add(q.a, scale(q.d, q.len)))) continue;
-      if (Math.min(r.len, Math.max(t0, t1)) - Math.max(0, Math.min(t0, t1)) < 0.03) continue;
+      const from = Math.max(0, Math.min(t0, t1)), to = Math.min(r.len, Math.max(t0, t1));
+      if (to - from < 0.012) continue;
+      // On one line where they run side by side? (Further out, two long edges may drift apart.)
+      const away = (t) => dist(add(q.a, scale(q.d, (t - t0) / (t1 - t0) * q.len)), add(r.a, scale(r.d, t))) > 3e-3;
+      if (away(from) || away(to)) continue;
       const qi = Math.sign(dot(sub(meta[q.i].c, r.a), r.m)), qj = Math.sign(dot(sub(meta[q.j].c, r.a), r.m));
       if (r.si === r.sj && qi === qj) {
         if (qi === r.si) nests.push([r.i, r.j, q.i, q.j]);
@@ -2702,6 +2979,7 @@ function compilePlanarStepRaw(baseState, step) {
     const earUnits = [];
     const addedCreases = [];
 
+    const moving = [];
     for (let i = 0; i < baseState.faces.length; i++) {
       const f = baseState.faces[i];
       if (!eligible.has(i)) {
@@ -2712,8 +2990,11 @@ function compilePlanarStepRaw(baseState, step) {
       const movingPoly = side > 0 ? pos : neg;
       const stayPoly = side > 0 ? neg : pos;
       if (stayPoly) stayFaces.push({ ...stayPoly, layer: f.layer, up: f.up });
-      if (!movingPoly) continue;
-      if (movingPoly.pts.length !== 3 || polyArea3D(movingPoly.pts) < 1e-3) {
+      if (movingPoly) moving.push({ ...movingPoly, layer: f.layer, up: f.up });
+    }
+    // Panels parted only by an old, flat crease are one corner of paper
+    for (const f of joinFlatPanels(moving)) {
+      if (f.pts.length !== 3 || polyArea3D(f.pts) < 1e-3) {
         // Not a triangular corner/flap
         return {
           evaluate: () => ({ faces: baseState.faces, creases: baseState.creases, guides: [] }),
@@ -2722,8 +3003,8 @@ function compilePlanarStepRaw(baseState, step) {
           blocked: 'notTriangle',
         };
       }
-      const P = movingPoly.pts;
-      const U = movingPoly.uvs;
+      const P = f.pts;
+      const U = f.uvs;
       let cIdx = 0, bestD = -1;
       for (let k = 0; k < 3; k++) {
         const d = Math.abs(dot(sub(P[k], p1), planeNormal));
@@ -2863,7 +3144,7 @@ function compilePlanarStepRaw(baseState, step) {
         const f = faces[i];
         let hasMov = false;
         for (const p of f.pts) {
-          if (dot(sub(p, origin), pNorm) * movingSide > 0.025) { hasMov = true; break; }
+          if (dot(sub(p, origin), pNorm) * movingSide > 2e-3) { hasMov = true; break; }
         }
         if (hasMov) movingIdx.push(i);
       }
@@ -2893,7 +3174,7 @@ function compilePlanarStepRaw(baseState, step) {
           const P = fa.pts[ei], Q = fa.pts[(ei + 1) % fa.pts.length];
           const at = (tt) => v3(P.x + (Q.x - P.x) * tt, P.y + (Q.y - P.y) * tt, (P.z || 0) + ((Q.z || 0) - (P.z || 0)) * tt);
           const A = at(lo), B = at(hi);
-          if (dot(sub(A, origin), pNorm) * movingSide > 0.015 || dot(sub(B, origin), pNorm) * movingSide > 0.015) {
+          if (dot(sub(A, origin), pNorm) * movingSide > 1e-3 || dot(sub(B, origin), pNorm) * movingSide > 1e-3) {
             len += dist(A, B);
           }
         });
@@ -2980,6 +3261,10 @@ function compilePlanarStepRaw(baseState, step) {
       const allLayers = baseState.faces.map(f => f.layer);
       const allMin = Math.min(...allLayers), allMax = Math.max(...allLayers);
       const nestPool = branchStayFaces.length > 0 ? branchStayFaces : stayFaces;
+      // The body sheet each piece of the tip hangs on; where the line was creased before, the tip is
+      // a panel of its own and its neighbour across the crease is that sheet
+      const homes = moveFaces.map(f => (f.homeIdx >= 0 ? [f.homeIdx]
+        : stayFaces.flatMap((sf, i) => (facesShareUVSeam(f, sf) ? [i] : []))));
 
       // The tip parts into a lower and an upper half. Every sheet folds onto its own other half,
       // so each half ends up in reversed order: outermost sheets meet in the middle of the nest
@@ -3002,9 +3287,8 @@ function compilePlanarStepRaw(baseState, step) {
         }));
         const above = [];
         moveFaces.forEach((f, m) => {
-          if (f.homeIdx < 0) return;
           const tip = stayFaces.length + m;
-          above.push(isUpper(f) === isOutside ? [tip, f.homeIdx] : [f.homeIdx, tip]);
+          for (const home of homes[m]) above.push(isUpper(f) === isOutside ? [tip, home] : [home, tip]);
         });
         return { cut, mid, isUpper, layers, above };
       };
@@ -3503,7 +3787,7 @@ function compilePlanarStepRaw(baseState, step) {
     const O_uv = { u: 0.5, v: 0.5 };
     const C_uv = [{ u: 1, v: 1 }, { u: 0, v: 1 }, { u: 0, v: 0 }, { u: 1, v: 0 }];
     const M_uv = [{ u: 1, v: 0.5 }, { u: 0.5, v: 1 }, { u: 0, v: 0.5 }, { u: 0.5, v: 0 }];
-    const baseUVs = [
+    const sheetUVs = [
       [O_uv, M_uv[0], C_uv[0]],
       [O_uv, C_uv[0], M_uv[1]],
       [O_uv, M_uv[1], C_uv[1]],
@@ -3513,6 +3797,13 @@ function compilePlanarStepRaw(baseState, step) {
       [O_uv, M_uv[3], C_uv[3]],
       [O_uv, C_uv[3], M_uv[0]],
     ];
+    // Start from the sheet as it lies and turn it the shortest way into the folding position
+    const lies = sheetPlacement(baseState);
+    const foldTurn = isPrelim ? 0 : -Math.PI / 4;
+    const quarter = Math.round((lies.turn - foldTurn) / (Math.PI / 2) - 1e-6);
+    const startTurn = lies.turn - foldTurn - quarter * (Math.PI / 2);
+    const baseUVs = sheetUVs.map((_, i) => sheetUVs[(((i - 2 * quarter) % 8) + 8) % 8]
+      .map(q => (lies.backUp ? { u: 1 - q.u, v: q.v } : q)));
     const addedCreases = isPrelim
       ? [
           { u1: 0, v1: 0, u2: 1, v2: 1, type: 'valley' },
@@ -3609,6 +3900,12 @@ function compilePlanarStepRaw(baseState, step) {
         // T0/T7 on front-right/front-left outer (+Z) & T3/T4 on back outer (-Z)
         layers = [1.5, 0.5, -0.5, -1.5, -1.5, -0.5, 0.5, 1.5];
         shiftY = orient * (h * 0.5);
+      }
+
+      const settled = easeInOutCubic(Math.min(1, e / 0.5));
+      if (settled < 1) {
+        const back = startTurn * (1 - settled), off = scale(lies.mid, 1 - settled);
+        tris = tris.map(pts => pts.map(p => add(rotateAroundAxis(p, ORIGIN, zAxis, back), off)));
       }
 
       const tilt = -orient * (Math.PI * 0.5);
@@ -3822,6 +4119,7 @@ function compilePlanarStepRaw(baseState, step) {
         const u = 1 + (Math.SQRT2 - 1) * easeInOutCubic(openT);
         const rotT = e > 0.55 ? easeInOutCubic((e - 0.55) / 0.45) : 0;
         const rotY = (Math.PI * 0.5) * rotT;
+        const regrouped = openT > 0.5;
         const tu = wallTargets(u);
         const bCur = {};
         for (const id of ['FL', 'FR', 'BL', 'BR']) {
@@ -3841,16 +4139,16 @@ function compilePlanarStepRaw(baseState, step) {
           };
           const pts = wf.pts.map(mapP);
           let layer = wf.layer;
-          let up;
-          if (rotT > 0.5) {
+          let up = add(
+            scale(BC.e1, dot(Z_UP, B0.e1)),
+            add(scale(BC.u2, dot(Z_UP, B0.u2)), scale(BC.e3, dot(Z_UP, B0.e3)))
+          );
+          if (regrouped) {
+            // From here on the two left walls lie together, and so do the two right ones
             const distOut = wf.isFront ? (wf.layer - minFrontL + 0.5) : (maxBackL - wf.layer + 0.5);
             layer = (wf.sideX === 'L') ? (0.5 + distOut) : (-0.5 - distOut);
-            up = Z_UP;
-          } else {
-            up = add(
-              scale(BC.e1, dot(Z_UP, B0.e1)),
-              add(scale(BC.u2, dot(Z_UP, B0.u2)), scale(BC.e3, dot(Z_UP, B0.e3)))
-            );
+            if (rotT >= 1) up = Z_UP;
+            else if (wf.isFront !== (wf.sideX === 'L')) up = scale(up, -1);
           }
           return {
             pts,
@@ -3860,7 +4158,7 @@ function compilePlanarStepRaw(baseState, step) {
             moving: true,
           };
         });
-        return { faces: outFaces, guides, landed: rotT > 0.5 };
+        return { faces: outFaces, guides, landed: regrouped };
       };
 
       // The brim corners of a real hat give way while it opens; only the flat result is exact
@@ -3901,6 +4199,16 @@ function compilePlanarStepRaw(baseState, step) {
     }
 
     const mode = step.mode === 'inflate' ? 'inflate' : 'boatHull';
+    const balloon = mode === 'inflate' ? balloonCube(baseState) : null;
+    if (balloon) {
+      const evaluate = (t, opts) => ({
+        faces: balloon.facesAt(progressOf(t, opts)), creases: baseState.creases, guides: balloon.guides,
+      });
+      const endState = clonePaperState(baseState);
+      endState.faces = balloon.facesAt(1).map(({ moving, ...f }) => f);
+      endState.creases = [...baseState.creases, ...balloon.creases];
+      return { evaluate, endState, physicsNote: '', blocked: '' };
+    }
     const cx = (minX + maxX) * 0.5;
     const cy = (minY + maxY) * 0.5;
     const halfW = (maxX - minX) * 0.5;
@@ -3932,91 +4240,75 @@ function compilePlanarStepRaw(baseState, step) {
     //  - 100% planar faces (every face of Small Diamond #2 lies inside one affine triangle)
     //  - Authentic wide-beam canoe hull (widest at center MF/MB in +-Z, pointed at PL/PR in +-X)
     //    with a 3D hollow central pyramid sail (O) and continuous folded outer gunwale!
-    const lerp3 = (a, b, tt) => ({ x: a.x + (b.x - a.x) * tt, y: a.y + (b.y - a.y) * tt, z: a.z + (b.z - a.z) * tt });
     const vF = Math.max(0, 0.5 - (baseState.width * 0.5) / Math.max(1e-4, baseState.height));
     const vB = 1 - vF;
     const yTopBoat = maxY;
     const dBoat = Math.max(0.1, (maxY - minY) * 0.5);
-    const mapBoatSquare = (s, tt, C00, C10, C11, C01, Q) => {
-      let A, B, wA, wB, wQ;
-      if (tt <= s && tt <= 1 - s) { wQ = 2 * tt; wB = s - tt; wA = 1 - wQ - wB; A = C00; B = C10; }
-      else if (tt <= s && tt > 1 - s) { wQ = 2 * (1 - s); wB = tt - (1 - s); wA = 1 - wQ - wB; A = C10; B = C11; }
-      else if (tt > s && tt >= 1 - s) { wQ = 2 * (1 - tt); wB = (1 - s) - (1 - tt); wA = 1 - wQ - wB; A = C11; B = C01; }
-      else { wQ = 2 * s; wB = (1 - tt) - s; wA = 1 - wQ - wB; A = C01; B = C00; }
+    // Position inside one quarter: (0,0) is the tip, (1,0) the front keel, (1,1) the mast top, (0,1) the
+    // keel under the tip. Each of its four panels may bend along the line from its middle to the waist.
+    const mapBoatSquare = (s, tt, q) => {
+      let A, B, M, wB, wQ;
+      if (tt <= s && tt <= 1 - s) { wQ = 2 * tt; wB = s - tt; A = q.tip; B = q.front; M = q.tipFront; }
+      else if (tt <= s) { wQ = 2 * (1 - s); wB = tt - (1 - s); A = q.front; B = q.mast; M = q.mastFront; }
+      else if (tt >= 1 - s) { wQ = 2 * (1 - tt); wB = tt - s; A = q.mast; B = q.keel; M = q.mastKeel; }
+      else { wQ = 2 * s; wB = (1 - tt) - s; A = q.keel; B = q.tip; M = q.tipKeel; }
+      const wA = 1 - wQ - wB, near = wA >= wB ? A : B, wN = Math.abs(wA - wB), wM = 2 * Math.min(wA, wB);
       return v3(
-        wA * A.x + wB * B.x + wQ * Q.x,
-        wA * A.y + wB * B.y + wQ * Q.y,
-        wA * A.z + wB * B.z + wQ * Q.z
+        wN * near.x + wM * M.x + wQ * q.waist.x,
+        wN * near.y + wM * M.y + wQ * q.waist.y,
+        wN * near.z + wM * M.z + wQ * q.waist.z
       );
     };
-    const boatP0 = {
-      O:   { x: cx,         y: yTopBoat,             z: 0 },
-      MF:  { x: cx,         y: yTopBoat - 2 * dBoat, z: 0 },
-      MB:  { x: cx,         y: yTopBoat - 2 * dBoat, z: 0 },
-      MR:  { x: cx,         y: yTopBoat - 2 * dBoat, z: 0 },
-      ML:  { x: cx,         y: yTopBoat - 2 * dBoat, z: 0 },
-      QFR: { x: cx + dBoat, y: yTopBoat - dBoat,     z: 0 },
-      QFL: { x: cx - dBoat, y: yTopBoat - dBoat,     z: 0 },
-      QBR: { x: cx + dBoat, y: yTopBoat - dBoat,     z: 0 },
-      QBL: { x: cx - dBoat, y: yTopBoat - dBoat,     z: 0 },
-      PR:  { x: cx,         y: yTopBoat,             z: 0 },
-      PL:  { x: cx,         y: yTopBoat,             z: 0 },
+    const boatAt = (e) => {
+      const n = boatShapeAt(e).map(v => v * 2 * dBoat);
+      return (sideX, sideZ) => {
+        const spot = (x, y, z) => v3(cx + sideX * x, yTopBoat + y, sideZ * z);
+        return {
+          mast: spot(0, 0, 0), front: spot(0, n[0], n[1]), keel: spot(n[2], n[3], 0),
+          waist: spot(n[4], n[5], n[6]), tip: spot(n[7], n[8], 0),
+          mastFront: spot(0, n[9], n[10]), mastKeel: spot(n[11], n[12], 0),
+          tipKeel: spot(n[13], n[14], 0), tipFront: spot(n[15], n[16], n[17]),
+        };
+      };
     };
-    const boatP1 = {
-      O:   { x: cx,                y: yTopBoat + 0.08 * dBoat, z: 0 },
-      MF:  { x: cx,                y: yTopBoat - 1.82 * dBoat, z: +0.86 * dBoat },
-      MB:  { x: cx,                y: yTopBoat - 1.82 * dBoat, z: -0.86 * dBoat },
-      MR:  { x: cx + 0.72 * dBoat, y: yTopBoat - 1.82 * dBoat, z: 0 },
-      ML:  { x: cx - 0.72 * dBoat, y: yTopBoat - 1.82 * dBoat, z: 0 },
-      QFR: { x: cx + 0.96 * dBoat, y: yTopBoat - 1.76 * dBoat, z: +0.52 * dBoat },
-      QFL: { x: cx - 0.96 * dBoat, y: yTopBoat - 1.76 * dBoat, z: +0.52 * dBoat },
-      QBR: { x: cx + 0.96 * dBoat, y: yTopBoat - 1.76 * dBoat, z: -0.52 * dBoat },
-      QBL: { x: cx - 0.96 * dBoat, y: yTopBoat - 1.76 * dBoat, z: -0.52 * dBoat },
-      PR:  { x: cx + 2.08 * dBoat, y: yTopBoat - 0.70 * dBoat, z: 0 },
-      PL:  { x: cx - 2.08 * dBoat, y: yTopBoat - 0.70 * dBoat, z: 0 },
-    };
-    const mapBoatUV = (V, u, v) => {
-      const vr = v < vF ? 2 * vF - v : (v > vB ? 2 * vB - v : v);
-      if (vr <= 0.5) {
-        const tt = (vr - vF) / Math.max(1e-5, 0.5 - vF);
-        return u <= 0.5
-          ? mapBoatSquare(u / 0.5, tt, V.PR, V.MF, V.O, V.MR, V.QFR)
-          : mapBoatSquare((1 - u) / 0.5, tt, V.PL, V.MF, V.O, V.ML, V.QFL);
-      }
-      const tt = (vB - vr) / Math.max(1e-5, vB - 0.5);
-      return u <= 0.5
-        ? mapBoatSquare(u / 0.5, tt, V.PR, V.MB, V.O, V.MR, V.QBR)
-        : mapBoatSquare((1 - u) / 0.5, tt, V.PL, V.MB, V.O, V.ML, V.QBL);
+    // Which face of the diamond the first half of the sheet lies on
+    const coreV = (v) => (v < vF ? 2 * vF - v : (v > vB ? 2 * vB - v : v));
+    const midOf = (f, k) => f.uvs.reduce((sum, q) => sum + q[k], 0) / f.uvs.length;
+    const frontZ = baseState.faces.reduce((sum, f) => sum + (coreV(midOf(f, 'v')) <= 0.5 ? f.layer : -f.layer), 0) >= 0 ? 1 : -1;
+    const mapBoatFace = (shape, f) => {
+      const firstHalf = coreV(midOf(f, 'v')) <= 0.5, right = midOf(f, 'u') <= 0.5;
+      const quarter = shape(right ? 1 : -1, firstHalf ? frontZ : -frontZ);
+      return f.uvs.map(({ u, v }) => {
+        const vr = coreV(v);
+        return mapBoatSquare((right ? u : 1 - u) / 0.5,
+          (firstHalf ? vr - vF : vB - vr) / Math.max(1e-5, 0.5 - vF), quarter);
+      });
     };
 
     let isRealBoatDiamond = false;
     if (mode === 'boatHull' && baseState.faces.length >= 12 && vB - vF > 0.2) {
-      let maxErr0 = 0;
-      for (const f of baseState.faces) {
-        for (let k = 0; k < f.pts.length; k++) {
-          const q = mapBoatUV(boatP0, f.uvs[k].u, f.uvs[k].v);
-          const err = Math.hypot(q.x - f.pts[k].x, q.y - f.pts[k].y, (q.z || 0) - (f.pts[k].z || 0));
-          if (err > maxErr0) maxErr0 = err;
-        }
-      }
+      const flat = boatAt(0);
+      const maxErr0 = Math.max(...baseState.faces.map(f => Math.max(...mapBoatFace(flat, f).map((q, k) => dist(q, f.pts[k])))));
       isRealBoatDiamond = maxErr0 < 0.05 * dBoat;
     }
 
-    const boatFaceLayers = isRealBoatDiamond ? baseState.faces.map(f => {
-      const cu = f.uvs.reduce((acc, u) => acc + u.u, 0) / f.uvs.length;
-      const cv = f.uvs.reduce((acc, u) => acc + u.v, 0) / f.uvs.length;
-      const isBrim = cv < vF - 1e-4 || cv > vB + 1e-4;
-      const vr = cv < vF ? 2 * vF - cv : (cv > vB ? 2 * vB - cv : cv);
-      const isFront = vr <= 0.5;
-      const tt = isFront ? (vr - vF) / Math.max(1e-5, 0.5 - vF) : (vB - vr) / Math.max(1e-5, vB - 0.5);
-      const s = cu <= 0.5 ? cu / 0.5 : (1 - cu) / 0.5;
-      let baseL;
-      if (tt <= s && tt <= 1 - s) baseL = isBrim ? 4.0 : 4.5;
-      else if (tt <= s && tt > 1 - s) baseL = isBrim ? 3.0 : 2.5;
-      else if (tt > s && tt >= 1 - s) baseL = 0.5;
-      else baseL = isBrim ? 1.0 : 1.5;
-      return isFront ? baseL : -baseL;
-    }) : null;
+    // Panels of the boat, cut along the lines they bend on
+    const boatPanels = [];
+    if (isRealBoatDiamond) {
+      const flat = boatAt(0), midV = (vF + 0.5) / 2;
+      const bends = [['u', 0.25], ['u', 0.75], ['v', midV], ['v', 1 - midV], ['v', 2 * vF - midV], ['v', 2 * vB - 1 + midV]];
+      for (const f of baseState.faces) {
+        let parts = [{ pts: f.uvs.map(q => v3(q.u, q.v, 0)), uvs: f.uvs }];
+        for (const [k, at] of bends) {
+          const on = k === 'u' ? v3(at, 0, 0) : v3(0, at, 0), n = k === 'u' ? v3(1, 0, 0) : v3(0, 1, 0);
+          parts = parts.flatMap(q => { const { pos, neg } = splitPolygonByPlane(q.pts, q.uvs, on, n); return [pos, neg].filter(Boolean); });
+        }
+        for (const q of parts) {
+          // The side that faced up on the flat diamond keeps carrying the upper sheets
+          boatPanels.push({ uvs: q.uvs, layer: f.layer, faceUp: polyNormal(mapBoatFace(flat, q)).z >= 0 });
+        }
+      }
+    }
 
     // For inflate mode or generic boatHull fallback, pin UV segments shared across opposite sides of midL
     const pinnedSegs = [];
@@ -4062,23 +4354,10 @@ function compilePlanarStepRaw(baseState, step) {
     const evaluate = (t, opts) => {
       const e = progressOf(t, opts);
       if (isRealBoatDiamond) {
-        const eZ = e > 0 ? Math.pow(e, 0.85) : 0;
-        const V = {};
-        for (const k of Object.keys(boatP0)) {
-          const a = boatP0[k], b = boatP1[k];
-          V[k] = { x: a.x + (b.x - a.x) * e, y: a.y + (b.y - a.y) * e, z: a.z + (b.z - a.z) * eZ };
-        }
-        const outFaces = baseState.faces.map((f, fi) => {
-          const pts = f.uvs.map(uv => mapBoatUV(V, uv.u, uv.v));
-          const fn = polyNormal(pts);
-          const up = dot(fn, Z_UP) >= 0 ? fn : scale(fn, -1);
-          return {
-            pts,
-            uvs: f.uvs,
-            layer: e > 0.05 ? boatFaceLayers[fi] : f.layer,
-            up: e > 0.02 ? up : upOf(f),
-            moving: true,
-          };
+        const shape = boatAt(e);
+        const outFaces = boatPanels.map((f) => {
+          const pts = mapBoatFace(shape, f), n = polyNormal(pts);
+          return { pts, uvs: f.uvs, layer: f.layer, up: f.faceUp ? n : scale(n, -1), moving: true };
         });
         return { faces: outFaces, creases: baseState.creases, guides };
       }
@@ -5135,8 +5414,43 @@ export function findUnfoldTargetForUV(compiledTimeline, uvPt = null) {
 /**
  * Compile an entire sequence of planar steps into a timeline evaluator.
  */
+/**
+ * Steps already worked out are kept with the paper state they start from, so adding, undoing or
+ * reopening a step does not work out all the earlier ones again. A state object stands for one exact
+ * history (every step ends in a state of its own), so state + step says all there is to know.
+ */
+const foldedBefore = new WeakMap();
+const opensAloneFrom = new WeakMap();
+const startingSheets = new Map();
+const MAX_KEPT_SHEETS = 4, MAX_KEPT_STEPS = 6;
+
+function foldOnce(state, step, fold) {
+  let known = foldedBefore.get(state);
+  if (!known) foldedBefore.set(state, known = new Map());
+  const key = JSON.stringify(step);
+  let compiled = known.get(key);
+  if (!compiled) {
+    compiled = fold(JSON.parse(key)); // (its own copy: the caller may change the step later)
+    if (compiled.endState === state) compiled = { ...compiled, endState: { ...state } };
+    if (known.size >= MAX_KEPT_STEPS) known.delete(known.keys().next().value);
+  } else {
+    known.delete(key);
+  }
+  known.set(key, compiled); // most recently used last
+  return compiled;
+}
+
+function startingSheet(width, height, rotationDeg) {
+  const key = `${width}|${height}|${rotationDeg}`;
+  const sheet = startingSheets.get(key) || createInitialPaper(width, height, rotationDeg);
+  startingSheets.delete(key);
+  startingSheets.set(key, sheet);
+  if (startingSheets.size > MAX_KEPT_SHEETS) startingSheets.delete(startingSheets.keys().next().value);
+  return sheet;
+}
+
 export function compilePlanarTimeline(initialConfig, steps) {
-  const initState = createInitialPaper(
+  const initState = startingSheet(
     initialConfig?.width ?? 2.0,
     initialConfig?.height ?? 2.0,
     initialConfig?.rotationDeg ?? 0
@@ -5151,7 +5465,7 @@ export function compilePlanarTimeline(initialConfig, steps) {
     if (step.type === 'unfoldLast') {
       if (activeFoldStack.length > 0) {
         const target = activeFoldStack.pop();
-        compiled = compileUnfoldEntry(cur, target);
+        compiled = foldOnce(cur, step, () => compileUnfoldEntry(cur, target));
       } else {
         const endState = clonePaperState(cur);
         const frozen = cur;
@@ -5168,7 +5482,7 @@ export function compilePlanarTimeline(initialConfig, steps) {
         const reqSub = Number.isInteger(step.targetSubFoldIdx) ? step.targetSubFoldIdx : null;
         const remainingSubs = getActiveSubFlaps(target);
         if (reqSub !== null && remainingSubs.length > 1 && remainingSubs.some(s => s.subFoldIdx === reqSub)) {
-          compiled = compileIsolatedUnfoldEntry(cur, target, reqSub);
+          compiled = foldOnce(cur, step, () => compileIsolatedUnfoldEntry(cur, target, reqSub));
           if (!target.unfoldedSubFolds) target.unfoldedSubFolds = new Set();
           target.unfoldedSubFolds.add(reqSub);
           target.belowUnfolded = true;
@@ -5184,9 +5498,9 @@ export function compilePlanarTimeline(initialConfig, steps) {
             for (let j = idx; j < activeFoldStack.length; j++) {
               activeFoldStack[j].belowUnfolded = true;
             }
-            compiled = compileIsolatedUnfoldEntry(cur, target, null);
+            compiled = foldOnce(cur, step, () => compileIsolatedUnfoldEntry(cur, target, null));
           } else {
-            compiled = compileUnfoldEntry(cur, target);
+            compiled = foldOnce(cur, step, () => compileUnfoldEntry(cur, target));
           }
         }
       } else {
@@ -5198,33 +5512,36 @@ export function compilePlanarTimeline(initialConfig, steps) {
         };
       }
     } else if (step.type === 'unfoldAll') {
-      compiled = compileUnfoldAllEntries(cur, activeFoldStack);
+      compiled = foldOnce(cur, step, () => compileUnfoldAllEntries(cur, activeFoldStack));
       activeFoldStack.length = 0;
     } else {
-      compiled = compilePlanarStep(cur, step);
-      const prevCreaseLen = cur.creases.length;
-      if (compiled.endState && Array.isArray(compiled.endState.creases) && compiled.endState.creases.length > prevCreaseLen) {
-        const taggedEnd = compiled.endState.creases.map((c, idx) =>
-          (idx >= prevCreaseLen && c.stepIdx === undefined) ? { ...c, stepIdx: sIdx } : c
-        );
-        compiled.endState.creases = taggedEnd;
-        const origEval = compiled.evaluate;
-        compiled = {
-          ...compiled,
-          evaluate: (t, opts) => {
-            const res = origEval(t, opts);
-            if (!res || !Array.isArray(res.creases) || res.creases.length <= prevCreaseLen) return res;
-            const hasUntagged = res.creases.some((c, idx) => idx >= prevCreaseLen && c.stepIdx === undefined);
-            if (!hasUntagged) return res;
-            return {
-              ...res,
-              creases: res.creases.map((c, idx) =>
-                (idx >= prevCreaseLen && c.stepIdx === undefined) ? { ...c, stepIdx: sIdx } : c
-              ),
-            };
-          },
-        };
-      }
+      compiled = foldOnce(cur, step, (own) => {
+        let compiled = compilePlanarStep(cur, own);
+        const prevCreaseLen = cur.creases.length;
+        if (compiled.endState && Array.isArray(compiled.endState.creases) && compiled.endState.creases.length > prevCreaseLen) {
+          const taggedEnd = compiled.endState.creases.map((c, idx) =>
+            (idx >= prevCreaseLen && c.stepIdx === undefined) ? { ...c, stepIdx: sIdx } : c
+          );
+          compiled.endState.creases = taggedEnd;
+          const origEval = compiled.evaluate;
+          compiled = {
+            ...compiled,
+            evaluate: (t, opts) => {
+              const res = origEval(t, opts);
+              if (!res || !Array.isArray(res.creases) || res.creases.length <= prevCreaseLen) return res;
+              const hasUntagged = res.creases.some((c, idx) => idx >= prevCreaseLen && c.stepIdx === undefined);
+              if (!hasUntagged) return res;
+              return {
+                ...res,
+                creases: res.creases.map((c, idx) =>
+                  (idx >= prevCreaseLen && c.stepIdx === undefined) ? { ...c, stepIdx: sIdx } : c
+                ),
+              };
+            },
+          };
+        }
+        return compiled;
+      });
       if (step.type === 'flip' || step.type === 'rotate') {
         const op = { type: step.type, axis: step.axis, angleDeg: step.angleDeg };
         for (const entry of activeFoldStack) {
@@ -5248,32 +5565,49 @@ export function compilePlanarTimeline(initialConfig, steps) {
     cur = compiled.endState;
   }
 
+  // Which folds can be opened on their own only depends on the state reached: worked out once
+  let known = opensAloneFrom.get(cur);
+  if (!known) opensAloneFrom.set(cur, known = new Map());
+  const opensAlone = (k, flap = null) => {
+    const key = `${k}|${flap ? flap.subFoldIdx : ''}`;
+    if (!known.has(key)) {
+      known.set(key, flap ? canUnfoldSubFlapAlone(cur, activeFoldStack, k, flap) : canUnfoldEntryAlone(cur, activeFoldStack, k));
+    }
+    return known.get(key);
+  };
   const topUnfoldHint = activeFoldStack.length > 0
     ? computeUnfoldHint(cur, activeFoldStack[activeFoldStack.length - 1], null, true)
     : null;
 
-  const unfoldHints = [];
-  const wholeUnfoldHints = [];
-  for (let k = activeFoldStack.length - 1; k >= 0; k--) {
-    const entry = activeFoldStack[k];
-    const isTop = k === activeFoldStack.length - 1;
-    const remSubs = getActiveSubFlaps(entry);
-    if (remSubs.length >= 2) {
-      for (const sf of remSubs) {
-        if (isTop || canUnfoldSubFlapAlone(cur, activeFoldStack, k, sf)) {
-          unfoldHints.push(computeUnfoldHint(cur, entry, sf.subFoldIdx, isTop));
+  // (worked out when first asked for: playing a library work never needs them)
+  let hints = null;
+  const allHints = () => {
+    if (hints) return hints;
+    const unfoldHints = [];
+    const wholeUnfoldHints = [];
+    for (let k = activeFoldStack.length - 1; k >= 0; k--) {
+      const entry = activeFoldStack[k];
+      const isTop = k === activeFoldStack.length - 1;
+      const remSubs = getActiveSubFlaps(entry);
+      if (remSubs.length >= 2) {
+        for (const sf of remSubs) {
+          if (isTop || opensAlone(k, sf)) {
+            unfoldHints.push(computeUnfoldHint(cur, entry, sf.subFoldIdx, isTop));
+          }
         }
+        if (isTop || opensAlone(k)) {
+          wholeUnfoldHints.push({ ...computeUnfoldHint(cur, entry, null, isTop), isWholeStack: true });
+        }
+      } else if (isTop || opensAlone(k)) {
+        const subIdx = remSubs.length === 1 ? remSubs[0].subFoldIdx : null;
+        const hint = computeUnfoldHint(cur, entry, subIdx, isTop);
+        unfoldHints.push(hint);
+        if (subIdx === null) wholeUnfoldHints.push({ ...hint, isWholeStack: true });
       }
-      if (isTop || canUnfoldEntryAlone(cur, activeFoldStack, k)) {
-        wholeUnfoldHints.push({ ...computeUnfoldHint(cur, entry, null, isTop), isWholeStack: true });
-      }
-    } else if (isTop || canUnfoldEntryAlone(cur, activeFoldStack, k)) {
-      const subIdx = remSubs.length === 1 ? remSubs[0].subFoldIdx : null;
-      const hint = computeUnfoldHint(cur, entry, subIdx, isTop);
-      unfoldHints.push(hint);
-      if (subIdx === null) wholeUnfoldHints.push({ ...hint, isWholeStack: true });
     }
-  }
+    hints = { unfoldHints, wholeUnfoldHints };
+    return hints;
+  };
 
   const activeFolds = activeFoldStack.map((entry, k) => ({
     foldId: entry.foldId,
@@ -5281,7 +5615,7 @@ export function compilePlanarTimeline(initialConfig, steps) {
     movingUVs: getActiveMovingUVs(entry),
     subFlaps: getActiveSubFlaps(entry),
     isTop: k === activeFoldStack.length - 1,
-    canUnfoldAlone: canUnfoldEntryAlone(cur, activeFoldStack, k),
+    get canUnfoldAlone() { return opensAlone(k); },
   }));
 
   return {
@@ -5292,8 +5626,8 @@ export function compilePlanarTimeline(initialConfig, steps) {
     activeFoldCount: activeFoldStack.length,
     activeFolds,
     topUnfoldHint,
-    unfoldHints,
-    wholeUnfoldHints,
+    get unfoldHints() { return allHints().unfoldHints; },
+    get wholeUnfoldHints() { return allHints().wholeUnfoldHints; },
     evaluate(stepIdx, t, opts) {
       if (compiledSteps.length === 0) {
         return { faces: initState.faces, creases: initState.creases, cuts: [], guides: [] };

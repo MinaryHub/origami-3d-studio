@@ -1,96 +1,148 @@
 // ============================================================================
-// advancedTechniques.js — 12 Additional Known Origami Techniques in Exact 3D
-// Covers: Pre-crease Grid, Outside Reverse, Crimp, Swivel, Open Sink,
-//         Closed Sink, Pocket Tuck/Lock, Waterbomb Base, Preliminary Base,
-//         3D Volumetric Inflate, Miura-ori Tessellation, Square Twist
+// advancedTechniques.js — The technique lessons of the Library
+// Every lesson is a list of real folding steps for the planar engine, so what is
+// shown is what the studio's own tools would fold, and any lesson can be carried on
+// by hand. Two tessellations move many panels at once and bring their own exact motion.
 // ============================================================================
 
-import {
-  v3, add, sub, scale, dot, norm, lerp3,
-  rotateAroundAxis, easeInOutCubic,
-} from './math3d.js';
+import { v3, splitPolygonByPlane, easeInOutCubic } from './math3d.js';
 
-const ADV_SQRT2 = Math.SQRT2;
-const ADV_DEG = Math.PI / 180;
+const SQUARE_SHEET = { width: 2, height: 2, rotationDeg: 0 };
+const DIAMOND_SHEET = { width: 2, height: 2, rotationDeg: 45 };
+const HALF_DIAGONAL = Math.SQRT2;
+// Landmarks of a Square Base folded from a 2 × 2 sheet: its lower tip, and the petal crease
+const BASE_TIP = Math.SQRT1_2;
+const PETAL_Y = Math.SQRT1_2 * (Math.SQRT2 - 1);
+const PETAL_X = Math.SQRT1_2 * (2 - Math.SQRT2);
 
-function advFace(pts, layer = 0, uvs = null) {
-  return {
-    pts,
-    uvs: uvs || pts.map(p => ({ u: (p.x + 1) * 0.5, v: (p.y + 1) * 0.5 })),
-    layer,
-  };
-}
+/** One fold of a symmetric pair, on the flap under `spot` */
+const flapFold = (p1, p2, side, spot) => ({
+  p1, p2, side, foldType: 'valley', angleDeg: 180, layerScope: 'top', seedPoint: [spot[0], spot[1], 0],
+});
 
-function advRotFaces(faces, origin, axis, angle) {
-  if (Math.abs(angle) < 1e-8) return faces;
-  return faces.map(f => ({
-    ...f,
-    pts: f.pts.map(p => rotateAroundAxis(p, origin, axis, angle)),
-  }));
-}
+const TURN_OVER = { type: 'flip', axis: 'y' };
 
-/**
- * Exact closed-form 3D Waterbomb Base spherical collapse (100% isometric!).
- * Midlines tuck inward (valley), diagonals ridge outward (mountain).
- */
-function buildWaterbombBaseMesh(alpha, flatten = 0, orientVertical = 0) {
-  const ca = Math.cos(alpha);
-  const sa = Math.sin(alpha);
-  const t = (sa * (ADV_SQRT2 - ca)) / (1 + sa * sa);
-  const cr = ca + t * sa;
-  const cz = -sa + t * ca;
+// Steps shared by the crane and the lessons that start from the same base
+export const KITE_CREASES = {
+  type: 'multiFold',
+  isPrecrease: true,
+  folds: [
+    flapFold([0, -BASE_TIP], [PETAL_X, PETAL_Y], -1, [0.5, 0.1]),
+    flapFold([0, -BASE_TIP], [-PETAL_X, PETAL_Y], 1, [-0.5, 0.1]),
+  ],
+};
+export const PETAL_LIFT = {
+  type: 'petal', foldDir: 'valley', p1: [-PETAL_X, PETAL_Y], p2: [PETAL_X, PETAL_Y], side: -1,
+  angleDeg: 180, layerScope: 'top', seedPoint: [0, -0.4, 0],
+};
 
-  const O = v3(0, 0, 0);
-  const M = [];
-  const C = [];
-  for (let k = 0; k < 4; k++) {
-    const am = (k * Math.PI) / 2;
-    const ac = am + Math.PI / 4;
-    M.push(v3(ca * Math.cos(am), ca * Math.sin(am), -sa));
-    // C_k lies along diagonal angle ac with radial distance sqrt(2)*cr
-    C.push(v3(ADV_SQRT2 * cr * Math.cos(ac), ADV_SQRT2 * cr * Math.sin(ac), cz));
-  }
+const PRELIMINARY_BASE_TECHNIQUE = {
+  id: 'tech-preliminary',
+  category: 'technique',
+  group: '3d',
+  name: '사각 주머니 접기',
+  enName: 'Preliminary / Square Base',
+  badge: '핵심 기본형',
+  difficulty: '중급',
+  summary: '종이학과 개구리 등 수많은 전통 작품의 토대가 되는 4겹 사각 주머니입니다. 예비선 네 개를 만든 뒤 네 모서리를 한꺼번에 모읍니다.',
+  symbol: '대각선 계곡 + 십자 산 동시 입체 접기',
+  usage: '종이학(학 기본형), 개구리, 연꽃, 별, 풍선',
+  defaultCamera: { yaw: 0.48, pitch: 0.44 },
+  paper: SQUARE_SHEET,
+  steps: [
+    { type: 'precrease', p1: [-1, -1], p2: [1, 1], side: -1, label: '대각선 예비선', technique: '접었다 펴기', desc: '한쪽 대각선을 앞으로 접었다 폅니다.' },
+    { type: 'precrease', p1: [-1, 1], p2: [1, -1], side: -1, label: '반대쪽 대각선 예비선', technique: '접었다 펴기', desc: '반대쪽 대각선도 앞으로 접었다 펴서 X자 선을 만듭니다.' },
+    { type: 'precrease', foldDir: 'mountain', p1: [0, -1], p2: [0, 1], side: -1, label: '세로 산 접기 예비선', technique: '산 접기 예비선', desc: '세로 중심선은 뒤로 접었다 폅니다.' },
+    { type: 'precrease', foldDir: 'mountain', p1: [-1, 0], p2: [1, 0], side: 1, label: '가로 산 접기 예비선', technique: '산 접기 예비선', desc: '가로 중심선도 뒤로 접었다 폅니다. 십자 선이 능선이 됩니다.' },
+    { type: 'preliminaryBase', label: '네 모서리 모아 사각 주머니', technique: '사각 주머니', desc: '네 모서리를 한 점으로 모으면 8개 삼각형이 함께 접혀 사각 주머니가 됩니다.' },
+  ],
+};
 
-  // Rotate +45 deg around Z so C0,C2 lie on +-X when collapsing into classic triangle!
-  const zAxis = v3(0, 0, 1);
-  const baseRot = -Math.PI / 4;
-  const rotZ = (p, a) => rotateAroundAxis(p, O, zAxis, a);
+const WATERBOMB_BASE_TECHNIQUE = {
+  id: 'tech-waterbomb',
+  category: 'technique',
+  group: '3d',
+  name: '삼각 주머니 접기',
+  enName: 'Waterbomb Base',
+  badge: '핵심 기본형',
+  difficulty: '중급',
+  summary: '가로·세로 중심선은 계곡 접기, 양 대각선은 산 접기로 예비선을 만든 뒤 양옆을 안으로 밀어 넣어 삼각 주머니를 완성합니다.',
+  symbol: '십자 계곡 + 대각선 산 동시 입체 접기',
+  usage: '물풍선, 종이 꽃, 나비, 개구리, 상자',
+  defaultCamera: { yaw: 0.48, pitch: 0.44 },
+  paper: SQUARE_SHEET,
+  steps: [
+    { type: 'precrease', p1: [0, -1], p2: [0, 1], side: -1, label: '세로 예비선', technique: '접었다 펴기', desc: '세로 중심선을 앞으로 접었다 폅니다.' },
+    { type: 'precrease', p1: [-1, 0], p2: [1, 0], side: 1, label: '가로 예비선', technique: '접었다 펴기', desc: '가로 중심선도 앞으로 접었다 펴서 십자 선을 만듭니다.' },
+    { type: 'precrease', foldDir: 'mountain', p1: [-1, -1], p2: [1, 1], side: -1, label: '대각선 산 접기 예비선', technique: '산 접기 예비선', desc: '한쪽 대각선은 뒤로 접었다 폅니다.' },
+    { type: 'precrease', foldDir: 'mountain', p1: [-1, 1], p2: [1, -1], side: -1, label: '반대쪽 대각선 산 접기 예비선', technique: '산 접기 예비선', desc: '반대쪽 대각선도 뒤로 접었다 폅니다. 대각선이 능선이 됩니다.' },
+    { type: 'waterbombBase', label: '양옆을 밀어 넣어 삼각 주머니', technique: '삼각 주머니', desc: '양옆을 안으로 밀어 넣으면 8개 삼각형이 함께 접혀 삼각 주머니가 됩니다.' },
+  ],
+};
 
-  const M_r = M.map(p => rotZ(p, baseRot));
-  const C_r = C.map(p => rotZ(p, baseRot));
+const SQUASH_FOLD_TECHNIQUE = {
+  id: 'tech-squash',
+  category: 'technique',
+  group: '3d',
+  name: '눌러 접기',
+  enName: 'Squash Fold',
+  badge: '입체 기법',
+  difficulty: '중급',
+  summary: '주머니 모양으로 겹쳐진 날개를 벌려 가운데 선을 따라 납작하게 눌러 접는 핵심 입체 기법입니다. 앞뒤로 한 번씩 하면 삼각 주머니가 됩니다.',
+  symbol: '화살표로 주머니 내부를 벌려 누름',
+  usage: '사각 주머니, 개구리 기본형, 종이학, 연꽃',
+  defaultCamera: { yaw: 0.42, pitch: 0.48 },
+  paper: SQUARE_SHEET,
+  steps: [
+    { type: 'valley', p1: [0, -1], p2: [0, 1], side: -1, angleDeg: 180, label: '세로 반 접기', technique: '계곡 접기', desc: '오른쪽 절반을 왼쪽으로 접습니다.' },
+    { type: 'valley', p1: [-1, 0], p2: [0, 0], side: -1, angleDeg: 180, label: '가로 반 접기', technique: '계곡 접기', desc: '아래쪽 절반을 위로 접어 4겹 정사각형을 만듭니다. 맨 위 두 겹이 주머니입니다.' },
+    { type: 'squash', foldDir: 'valley', p1: [0, 0], p2: [-1, 1], side: -1, angleDeg: 180, layerScope: 'top', seedPoint: [-0.2, 0.8, 0], label: '주머니 벌려 눌러 접기', technique: '눌러 접기', desc: '맨 위 날개를 세우고 주머니를 벌린 뒤, 능선을 눌러 삼각형으로 납작하게 폅니다.' },
+    { ...TURN_OVER, label: '뒤집기', technique: '뒤집기', desc: '종이를 뒤집어 반대쪽 주머니가 위로 오게 합니다.' },
+    { type: 'squash', foldDir: 'valley', p1: [0, 0], p2: [1, 1], side: 1, angleDeg: 180, layerScope: 'top', seedPoint: [0.2, 0.8, 0], label: '뒷면도 눌러 접기', technique: '눌러 접기', desc: '반대쪽도 똑같이 벌려 누르면 삼각 주머니가 됩니다.' },
+  ],
+};
 
-  // When flatten > 0, swing C1 (+Y) toward C0 (+X) and C3 (-Y) toward C2 (-X)
-  const flatAng = flatten * (Math.PI / 2 - 0.04);
-  const C0 = C_r[0];
-  const C1 = flatten > 0 ? rotZ(C_r[1], -flatAng) : C_r[1];
-  const C2 = C_r[2];
-  const C3 = flatten > 0 ? rotZ(C_r[3], -flatAng) : C_r[3];
+const PETAL_FOLD_TECHNIQUE = {
+  id: 'tech-petal',
+  category: 'technique',
+  group: '3d',
+  name: '꽃잎 접기',
+  enName: 'Petal Fold',
+  badge: '학 기본형 핵심',
+  difficulty: '고급',
+  summary: '예비선(아이스크림 접기)을 만든 뒤 아래 꼭짓점을 위로 들어 올리면서 양옆 날개를 안쪽으로 동시에 접어 넣는 종이학의 핵심 기법입니다.',
+  symbol: '아래 꼭짓점을 위로 들어 올리며 양옆을 중심으로 모음',
+  usage: '종이학(학 기본형), 백합, 나비, 용',
+  defaultCamera: { yaw: 0.45, pitch: 0.35 },
+  paper: SQUARE_SHEET,
+  steps: [
+    { type: 'preliminaryBase', label: '사각 주머니 준비', technique: '사각 주머니', desc: '열린 쪽이 아래로 오도록 사각 주머니를 접습니다.' },
+    { ...KITE_CREASES, label: '아이스크림 접기 예비선', technique: '접었다 펴기', desc: '앞쪽 한 겹의 양 변을 중심선에 맞춰 접었다 폅니다.' },
+    { type: 'precrease', p1: [-PETAL_X, PETAL_Y], p2: [PETAL_X, PETAL_Y], side: 1, label: '위쪽 삼각 예비선', technique: '접었다 펴기', desc: '위쪽 꼭짓점을 앞으로 접었다 펴서 꽃잎이 꺾일 자리를 만듭니다.' },
+    { ...PETAL_LIFT, label: '꽃잎 들어 올리기', technique: '꽃잎 접기', desc: '아래 꼭짓점 한 겹을 위로 들어 올리면 양옆이 저절로 가운데로 모입니다. 그대로 납작하게 누릅니다.' },
+  ],
+};
 
-  const eps = 0.012 * flatten;
-  const liftY = (p, dy) => v3(p.x, p.y + dy, p.z);
+const INSIDE_REVERSE_TECHNIQUE = {
+  id: 'tech-reverse',
+  category: 'technique',
+  group: '3d',
+  name: '안쪽 뒤집어 접기',
+  enName: 'Inside Reverse Fold',
+  badge: '입체 반전 기법',
+  difficulty: '중급',
+  summary: '접혀 있는 종이의 등(능선)을 살짝 벌린 뒤, 끝부분을 안쪽으로 밀어 넣어 산 접기와 계곡 접기를 반전시키는 기법입니다.',
+  symbol: '능선을 벌려 끝부분을 두 겹 사이 안쪽으로 접어 넣음',
+  usage: '종이학의 목·꼬리·부리, 새, 공룡, 동물 다리',
+  defaultCamera: { yaw: 0.55, pitch: 0.32 },
+  paper: DIAMOND_SHEET,
+  steps: [
+    { type: 'valley', p1: [0, -1.42], p2: [0, 1.42], side: -1, angleDeg: 180, label: '대각선 반 접기', technique: '계곡 접기', desc: '오른쪽 꼭짓점을 왼쪽으로 접어 두 겹 삼각형을 만듭니다. 오른쪽 변이 등(능선)입니다.' },
+    { type: 'precrease', p1: [-0.7, 1.1], p2: [0.1, -0.043], side: 1, label: '꺾일 자리 예비선', technique: '접었다 펴기', desc: '위쪽 끝을 비스듬히 접었다 펴서 꺾일 선을 만듭니다.' },
+    { type: 'insideReverse', foldDir: 'valley', p1: [-0.7, 1.1], p2: [0.1, -0.043], side: 1, angleDeg: 180, layerScope: 'all', seedPoint: [-0.05, 1, 0], label: '끝을 두 겹 사이로 밀어 넣기', technique: '안쪽 뒤집어 접기', desc: '두 겹을 살짝 벌리고 끝을 안으로 밀어 넣어 능선을 뒤집은 뒤 납작하게 닫습니다.' },
+  ],
+};
 
-  let out = [
-    advFace([liftY(O, eps * 2), liftY(M_r[0], eps * 2), liftY(C0, eps * 2)], 2),
-    advFace([liftY(O, eps * 3), liftY(C0, eps * 3), liftY(M_r[1], eps * 3)], 3),
-    advFace([liftY(O, eps * 1), liftY(M_r[1], eps * 1), liftY(C1, eps * 1)], 1),
-    advFace([liftY(O, -eps * 1), liftY(C1, -eps * 1), liftY(M_r[2], -eps * 1)], -1),
-    advFace([liftY(O, -eps * 2), liftY(M_r[2], -eps * 2), liftY(C2, -eps * 2)], -2),
-    advFace([liftY(O, -eps * 3), liftY(C2, -eps * 3), liftY(M_r[3], -eps * 3)], -3),
-    advFace([liftY(O, -eps * 0.5), liftY(M_r[3], -eps * 0.5), liftY(C3, -eps * 0.5)], 0),
-    advFace([liftY(O, eps * 0.5), liftY(C3, eps * 0.5), liftY(M_r[0], eps * 0.5)], 0.5),
-  ];
-
-  if (orientVertical > 0) {
-    out = advRotFaces(out, O, v3(1, 0, 0), orientVertical * (Math.PI / 2));
-    const shiftY = orientVertical * 0.45;
-    out = out.map(f => ({ ...f, pts: f.pts.map(p => v3(p.x, p.y + shiftY, p.z)) }));
-  }
-  return out;
-}
-
-// ============================================================================
-// 1. 바깥쪽 뒤집어 접기 (Outside Reverse Fold) — Exact Rigid 3D
-// ============================================================================
 const OUTSIDE_REVERSE_TECHNIQUE = {
   id: 'tech-outside-reverse',
   category: 'technique',
@@ -102,76 +154,37 @@ const OUTSIDE_REVERSE_TECHNIQUE = {
   summary: '접혀 있는 끝부분의 양쪽 날개를 바깥쪽으로 벌린 뒤, 본체의 바깥을 감싸며 반대로 뒤집어 접는 기법입니다.',
   symbol: '양쪽 겹을 바깥으로 감싸며 능선을 반전',
   usage: '새 머리·부리, 동물 다리·뿔, 곤충 집게',
-  defaultCamera: { yaw: 0.56, pitch: 0.34, distance: 4.6 },
+  defaultCamera: { yaw: 0.56, pitch: 0.34 },
+  paper: DIAMOND_SHEET,
   steps: [
-    { label: '사선 예비선 접기', technique: '접었다 펴기', desc: '바깥쪽 반전의 기준이 될 사선 예비선을 접었다 폅니다.' },
-    { label: '양쪽 날개 바깥으로 펼치기', technique: '바깥 펼치기', desc: '끝부분의 앞뒤 두 날개를 바깥 방향으로 활짝 열어 본체를 감쌀 준비를 합니다.' },
-    { label: '본체 바깥으로 감싸 닫기', technique: '바깥쪽 뒤집어 접기', desc: '양쪽 날개가 본체 바깥을 감싸며 위쪽으로 완전히 뒤집혀 닫힙니다.' },
+    { type: 'valley', p1: [0, -1.42], p2: [0, 1.42], side: -1, angleDeg: 180, label: '대각선 반 접기', technique: '계곡 접기', desc: '오른쪽 꼭짓점을 왼쪽으로 접어 두 겹 삼각형을 만듭니다. 오른쪽 변이 등(능선)입니다.' },
+    { type: 'precrease', p1: [-0.9, 0.3], p2: [0.2, 0.75], side: 1, label: '꺾일 자리 예비선', technique: '접었다 펴기', desc: '위쪽 끝을 비스듬히 접었다 펴서 꺾일 선을 만듭니다.' },
+    { type: 'outsideReverse', foldDir: 'valley', p1: [-0.9, 0.3], p2: [0.2, 0.75], side: 1, angleDeg: 180, layerScope: 'all', seedPoint: [-0.05, 1.2, 0], label: '끝을 뒤집어 바깥으로 감싸기', technique: '바깥 뒤집어 접기', desc: '끝의 두 겹을 앞뒤로 벌려 몸통 바깥을 감싸며 뒤집은 뒤 납작하게 닫습니다.' },
   ],
-  evaluate(stepIdx, t) {
-    const e = easeInOutCubic(t);
-    const A = v3(-1.05, 0.45, 0);
-    const B = v3(-1.05, -0.45, 0);
-    const S = v3(0.35, 0.45, 0);
-    const H0 = v3(0.05, -0.45, 0);
-    const Tip0 = v3(1.15, 0.45, 0);
-    const u = norm(sub(S, H0));
-
-    const creases = [
-      { u1: 0, v1: 0.5, u2: 1, v2: 0.5, type: 'mountain' },
-      { u1: 0.55, v1: 0.5, u2: 0.42, v2: 0.1, type: 'mountain' },
-      { u1: 0.55, v1: 0.5, u2: 0.42, v2: 0.9, type: 'mountain' },
-    ];
-
-    const liftZ = (p, dz) => v3(p.x, p.y, p.z + dz);
-    const bodyBack = advFace([liftZ(A, -0.015), liftZ(B, -0.015), liftZ(H0, -0.015), liftZ(S, -0.015)], -1);
-    const bodyFront = advFace([liftZ(A, 0.015), liftZ(S, 0.015), liftZ(H0, 0.015), liftZ(B, 0.015)], 1);
-
-    if (stepIdx === 0) {
-      const foldT = e < 0.48 ? easeInOutCubic(e / 0.48) : e < 0.58 ? 1 : 1 - easeInOutCubic((e - 0.58) / 0.42);
-      const TipM = rotateAroundAxis(Tip0, H0, u, -Math.PI * 0.92 * foldT);
-      return {
-        faces: [
-          bodyBack,
-          advFace([liftZ(S, -0.025), liftZ(H0, -0.025), liftZ(TipM, -0.025)], -2),
-          bodyFront,
-          advFace([liftZ(S, 0.025), liftZ(TipM, 0.025), liftZ(H0, 0.025)], 2),
-        ],
-        creases,
-        guides: [{ p1: H0, p2: S, type: 'mountain' }],
-      };
-    }
-
-    // Exact rigid wrapping around the OUTSIDE of the body along fixed crease H0 -> S!
-    // Front tip rotates around u = norm(S-H0) by -ang (swings toward +Z, wrapping OUTSIDE front!)
-    // Back tip rotates around u = norm(S-H0) by +ang (swings toward -Z, wrapping OUTSIDE back!)
-    // Verify sign: u = (+0.316, +0.949, 0), Tip0 - S = (+0.8, 0, 0).
-    // cross(u, Tip0 - S) = (0, 0, -0.949*0.8) = -Z!
-    // So NEGATIVE angle rotates Tip0 into +Z (front outside!), POSITIVE angle rotates Tip0 into -Z (back outside!)!
-    const ang = stepIdx === 1 ? (Math.PI * 0.48) * e : Math.PI * (0.48 + 0.52 * e);
-    const TipF = rotateAroundAxis(Tip0, H0, u, -ang);
-    const TipB = rotateAroundAxis(Tip0, H0, u, ang);
-
-    const zOuter = 0.032;
-    return {
-      faces: [
-        advFace([liftZ(S, -zOuter), liftZ(H0, -zOuter), liftZ(TipB, -zOuter)], -4),
-        bodyBack,
-        bodyFront,
-        advFace([liftZ(S, zOuter), liftZ(TipF, zOuter), liftZ(H0, zOuter)], 4),
-      ],
-      creases,
-      guides: [
-        { p1: H0, p2: S, type: 'mountain' },
-        { p1: S, p2: TipF, type: 'valley' },
-      ],
-    };
-  },
 };
 
-// ============================================================================
-// 2. 크림프 접기 (Crimp Fold) — Exact Rigid Compound Double Reverse Fold
-// ============================================================================
+const RABBIT_EAR_TECHNIQUE = {
+  id: 'tech-rabbit-ear',
+  category: 'technique',
+  group: '3d',
+  name: '토끼귀 접기',
+  enName: 'Rabbit Ear Fold',
+  badge: '각이등분 입체 기법',
+  difficulty: '고급',
+  summary: '삼각형의 세 각을 이등분하는 선이 만나는 점을 중심으로 접고, 남는 부분을 토끼 귀처럼 세워 한쪽으로 눕히는 기법입니다. 위아래로 하면 물고기 기본형이 됩니다.',
+  symbol: '세 각이등분선이 한 점(내심)에서 모여 3D 귀를 형성',
+  usage: '동물 귀·다리·꼬리, 곤충 더듬이, 물고기 기본형',
+  defaultCamera: { yaw: 0.38, pitch: 0.52 },
+  paper: DIAMOND_SHEET,
+  steps: [
+    { type: 'precrease', p1: [-HALF_DIAGONAL, 0], p2: [HALF_DIAGONAL, 0], side: 1, label: '가로 대각선 예비선', technique: '접었다 펴기', desc: '위 꼭짓점을 아래로 접었다 펴서 삼각형의 밑변을 만듭니다.' },
+    { type: 'precrease', p1: [HALF_DIAGONAL, 0], p2: [-0.5858, 0.8284], side: -1, label: '오른쪽 각 이등분선', technique: '접었다 펴기', desc: '오른쪽 위 변을 가로선에 맞춰 접었다 폅니다.' },
+    { type: 'precrease', p1: [-HALF_DIAGONAL, 0], p2: [0.5858, 0.8284], side: 1, label: '왼쪽 각 이등분선', technique: '접었다 펴기', desc: '왼쪽 위 변도 가로선에 맞춰 접었다 폅니다. 두 선이 만나는 점이 중심입니다.' },
+    { type: 'rabbitEar', foldDir: 'valley', p1: [-HALF_DIAGONAL, 0], p2: [HALF_DIAGONAL, 0], side: 1, angleDeg: 180, layerScope: 'all', seedPoint: [0, 1, 0], label: '귀를 세워 눕히기', technique: '토끼귀 접기', desc: '두 변을 함께 가로선으로 모으면 가운데가 귀처럼 섭니다. 그 귀를 한쪽으로 눕힙니다.' },
+    { type: 'rabbitEar', foldDir: 'valley', p1: [-HALF_DIAGONAL, 0], p2: [HALF_DIAGONAL, 0], side: -1, angleDeg: 180, layerScope: 'all', seedPoint: [0, -1, 0], label: '아래쪽도 토끼귀 접기', technique: '토끼귀 접기', desc: '아래쪽 삼각형도 똑같이 접으면 물고기 기본형이 됩니다.' },
+  ],
+};
+
 const CRIMP_FOLD_TECHNIQUE = {
   id: 'tech-crimp',
   category: 'technique',
@@ -180,103 +193,19 @@ const CRIMP_FOLD_TECHNIQUE = {
   enName: 'Crimp Fold',
   badge: '복합 반전 기법',
   difficulty: '중급',
-  summary: '접힌 등(능선)을 따라 나란한 두 개의 뒤집어 접기를 연속 적용해 목·꼬리·다리의 각도와 높이를 계단식으로 이동시키는 기법입니다.',
-  symbol: '나란한 안쪽·바깥쪽 뒤집어 접기 쌍',
+  summary: '한 점에서 갈라지는 두 선을 따라 안쪽 뒤집어 접기를 두 번 이어서, 목·꼬리·다리의 방향을 꺾는 기법입니다.',
+  symbol: '한 점에서 갈라지는 뒤집어 접기 한 쌍',
   usage: '공룡 목·꼬리, 새 목선, 동물 몸통·다리',
-  defaultCamera: { yaw: 0.52, pitch: 0.32, distance: 4.8 },
+  defaultCamera: { yaw: 0.42, pitch: 0.32 },
+  paper: DIAMOND_SHEET,
   steps: [
-    { label: '이중 사선 예비선 접기', technique: '접었다 펴기', desc: '크림프 간격을 결정하는 평행한 두 사선 예비선을 접었다 폅니다.' },
-    { label: '능선 벌려 1·2단 꺾기 준비', technique: '능선 벌리기', desc: '앞뒤 두 겹을 살짝 벌려 계단식 반전이 들어갈 공간을 확보합니다.' },
-    { label: '크림프 접기 완성 (2단 반전)', technique: '크림프 접기', desc: '첫 번째 선은 안쪽으로, 두 번째 선은 바깥쪽으로 동시에 반전시켜 우아한 계단형 꺾기를 완성합니다.' },
+    { type: 'valley', p1: [-HALF_DIAGONAL, 0], p2: [HALF_DIAGONAL, 0], side: 1, angleDeg: 180, label: '대각선 반 접기', technique: '계곡 접기', desc: '위 꼭짓점을 아래로 접어 두 겹 삼각형을 만듭니다. 위쪽 변이 등(능선)입니다.' },
+    { type: 'precrease', p1: [0.25, 0], p2: [0.5, -1], side: 1, label: '첫 번째 예비선', technique: '접었다 펴기', desc: '꺾을 자리에 비스듬한 선을 접었다 폅니다.' },
+    { type: 'insideReverse', foldDir: 'valley', p1: [0.25, 0], p2: [0.5, -1], side: 1, angleDeg: 180, layerScope: 'all', seedPoint: [1, -0.1, 0], label: '첫 번째 뒤집어 접기', technique: '안쪽 뒤집어 접기', desc: '오른쪽 끝을 두 겹 사이로 밀어 넣습니다.' },
+    { type: 'insideReverse', foldDir: 'valley', p1: [0.25, 0], p2: [0.36, -0.86], side: -1, angleDeg: 180, layerScope: 'all', seedPoint: [-0.5, -0.6, 0], label: '되돌려 꺾기 (크림프 완성)', technique: '크림프 접기', desc: '들어간 끝을 조금 다른 각도로 다시 뒤집어 꺼내면, 끝의 방향이 꺾이면서 단이 생깁니다.' },
   ],
-  evaluate(stepIdx, t) {
-    const e = easeInOutCubic(t);
-    const A = v3(-1.25, 0.36, 0), B = v3(-1.25, -0.36, 0);
-    const S1 = v3(-0.08, 0.36, 0), H1 = v3(-0.30, -0.36, 0);
-    const S2 = v3(0.26, 0.36, 0), H2 = v3(0.04, -0.36, 0);
-    const T_top = v3(1.18, 0.36, 0), T_bot = v3(1.18, -0.36, 0);
-
-    const u = norm(sub(S1, H1)); // same parallel axis for both creases!
-    const creases = [
-      { u1: 0, v1: 0.5, u2: 1, v2: 0.5, type: 'mountain' },
-      { u1: 0.42, v1: 0.1, u2: 0.48, v2: 0.9, type: 'valley' },
-      { u1: 0.55, v1: 0.1, u2: 0.61, v2: 0.9, type: 'mountain' },
-    ];
-
-    const lift = (p, dz) => v3(p.x, p.y, p.z + dz);
-
-    if (stepIdx === 0) {
-      const foldT = e < 0.48 ? easeInOutCubic(e / 0.48) : e < 0.58 ? 1 : 1 - easeInOutCubic((e - 0.58) / 0.42);
-      const a1 = -Math.PI * 0.72 * foldT;
-      const S2m = rotateAroundAxis(S2, H1, u, a1);
-      const H2m = rotateAroundAxis(H2, H1, u, a1);
-      const Ttm = rotateAroundAxis(rotateAroundAxis(T_top, H1, u, a1), H2m, u, -a1);
-      const Tbm = rotateAroundAxis(rotateAroundAxis(T_bot, H1, u, a1), H2m, u, -a1);
-      return {
-        faces: [
-          advFace([lift(A, -0.02), lift(B, -0.02), lift(H1, -0.02), lift(S1, -0.02)], -2),
-          advFace([lift(S1, -0.02), lift(H1, -0.02), lift(H2m, -0.02), lift(S2m, -0.02)], -1.5),
-          advFace([lift(S2m, -0.02), lift(H2m, -0.02), lift(Tbm, -0.02), lift(Ttm, -0.02)], -1),
-          advFace([lift(A, 0.02), lift(S1, 0.02), lift(H1, 0.02), lift(B, 0.02)], 1),
-          advFace([lift(S1, 0.02), lift(S2m, 0.02), lift(H2m, 0.02), lift(H1, 0.02)], 1.5),
-          advFace([lift(S2m, 0.02), lift(Ttm, 0.02), lift(Tbm, 0.02), lift(H2m, 0.02)], 2),
-        ],
-        creases,
-        guides: [{ p1: H1, p2: S1, type: 'valley' }, { p1: H2, p2: S2, type: 'mountain' }],
-      };
-    }
-
-    // Exact rigid 3D Crimp! Front & back layers open slightly while the middle strip hinges by +-ang
-    // and the far appendage hinges back by -+ang (pure rigid parallel-step translation!)
-    const openFrac = stepIdx === 1 ? e : (1 - e);
-    const crimpT = stepIdx === 2 ? e : 0;
-    const openAng = 0.36 * openFrac + 0.25 * Math.sin(Math.PI * crimpT);
-    const spineAx = v3(1, 0, 0);
-
-    const rotOpen = (p, sgn) => rotateAroundAxis(p, A, spineAx, sgn * openAng);
-    const crimpAng = Math.PI * 0.92 * crimpT;
-
-    // Front side (+1): mid rotates around (H1F, uF) by -crimpAng, far rotates back by +crimpAng!
-    const buildSide = (sgn) => {
-      const Ao = rotOpen(A, sgn), Bo = rotOpen(B, sgn);
-      const S1o = rotOpen(S1, sgn), H1o = rotOpen(H1, sgn);
-      const S2o = rotOpen(S2, sgn), H2o = rotOpen(H2, sgn);
-      const Tto = rotOpen(T_top, sgn), Tbo = rotOpen(T_bot, sgn);
-      const uo = norm(sub(S1o, H1o));
-      const a1 = -sgn * crimpAng;
-      const S2m = rotateAroundAxis(S2o, H1o, uo, a1);
-      const H2m = rotateAroundAxis(H2o, H1o, uo, a1);
-      // Slight upward angle boost (14 deg) on the final crimp appendage for classic origami silhouette
-      const a2 = sgn * (crimpAng * 0.86);
-      const Ttm = rotateAroundAxis(rotateAroundAxis(Tto, H1o, uo, a1), H2m, uo, a2);
-      const Tbm = rotateAroundAxis(rotateAroundAxis(Tbo, H1o, uo, a1), H2m, uo, a2);
-      const zOff = sgn * 0.02;
-      if (sgn > 0) {
-        return [
-          advFace([lift(Ao, zOff), lift(S1o, zOff), lift(H1o, zOff), lift(Bo, zOff)], 2),
-          advFace([lift(S1o, zOff * 0.5), lift(S2m, zOff * 0.5), lift(H2m, zOff * 0.5), lift(H1o, zOff * 0.5)], 1),
-          advFace([lift(S2m, zOff * 1.4), lift(Ttm, zOff * 1.4), lift(Tbm, zOff * 1.4), lift(H2m, zOff * 1.4)], 3),
-        ];
-      } else {
-        return [
-          advFace([lift(Ao, zOff), lift(Bo, zOff), lift(H1o, zOff), lift(S1o, zOff)], -2),
-          advFace([lift(S1o, zOff * 0.5), lift(H1o, zOff * 0.5), lift(H2m, zOff * 0.5), lift(S2m, zOff * 0.5)], -1),
-          advFace([lift(S2m, zOff * 1.4), lift(H2m, zOff * 1.4), lift(Tbm, zOff * 1.4), lift(Ttm, zOff * 1.4)], -3),
-        ];
-      }
-    };
-
-    return {
-      faces: [...buildSide(-1), ...buildSide(1)],
-      creases,
-      guides: [{ p1: H1, p2: S1, type: 'valley' }, { p1: H2, p2: S2, type: 'mountain' }],
-    };
-  },
 };
 
-// ============================================================================
-// 3. 회전 접기 (Swivel Fold) — Exact 3D Pivot Hinge & Swing
-// ============================================================================
 const SWIVEL_FOLD_TECHNIQUE = {
   id: 'tech-swivel',
   category: 'technique',
@@ -285,81 +214,27 @@ const SWIVEL_FOLD_TECHNIQUE = {
   enName: 'Swivel Fold',
   badge: '고급 복합 기법',
   difficulty: '고급',
-  summary: '고정된 꼭짓점(피벗)을 중심으로 기존 날개를 들어 올리면서 인접한 종이를 동시에 회전시켜 새로운 사선 능선으로 납작하게 누르는 기법입니다.',
+  summary: '한 꼭짓점(피벗)을 축으로 날개를 돌리면서, 벌어지는 부채꼴을 함께 접어 새로운 사선 능선으로 납작하게 누르는 기법입니다.',
   symbol: '한 꼭짓점을 축으로 들어 올리며 회전시켜 누름',
   usage: '공룡·동물 다리, 날개 각도 변형, 기하학 작품',
-  defaultCamera: { yaw: 0.42, pitch: 0.42, distance: 4.6 },
+  defaultCamera: { yaw: 0.36, pitch: 0.42 },
+  paper: DIAMOND_SHEET,
   steps: [
-    { label: '사선 기준선(아이스크림) 접기', technique: '계곡 접기', desc: '오른쪽 날개를 중심으로 접어 회전 접기의 기본 날개를 준비합니다.' },
-    { label: '피벗 기준 3D 회전 들어 올리기', technique: '회전 접기', desc: '아래 꼭짓점(피벗)을 고정한 채 오른쪽 날개를 들어 올리며 인접 면을 바깥쪽으로 동시에 회전시킵니다.' },
-    { label: '새로운 사선으로 납작하게 누르기', technique: '회전 마감', desc: '회전된 날개를 반대쪽으로 눌러 새로운 각도의 뾰족한 날개를 완성합니다.' },
+    { type: 'precrease', p1: [0, -HALF_DIAGONAL], p2: [0, HALF_DIAGONAL], side: -1, label: '세로 중심 예비선', technique: '접었다 펴기', desc: '세로 대각선을 접었다 폅니다.' },
+    {
+      type: 'multiFold',
+      label: '아이스크림 접기',
+      technique: '계곡 접기',
+      desc: '아래쪽 두 변을 중심선에 맞춰 접습니다. 아래 꼭짓점이 피벗이 됩니다.',
+      folds: [
+        { p1: [0, -HALF_DIAGONAL], p2: [0.5858, 0], side: -1, foldType: 'valley', angleDeg: 180 },
+        { p1: [0, -HALF_DIAGONAL], p2: [-0.5858, 0], side: 1, foldType: 'valley', angleDeg: 180 },
+      ],
+    },
+    { type: 'swivel', foldDir: 'valley', p1: [0, -HALF_DIAGONAL], p2: [0.35, 0.2], side: -1, angleDeg: 180, layerScope: 'top', seedPoint: [0.5, 0.4, 0], label: '피벗을 축으로 돌려 접기', technique: '회전 접기', desc: '아래 꼭짓점을 축으로 오른쪽을 돌리면서, 사이의 부채꼴을 함께 접어 납작하게 누릅니다.' },
   ],
-  evaluate(stepIdx, t) {
-    const e = easeInOutCubic(t);
-    const P = v3(0, -0.95, 0); // pivot vertex at bottom center
-    const T = v3(0, 0.95, 0);
-    const L = v3(-0.95, 0, 0);
-    const R = v3(0.95, 0, 0);
-    const KR = v3(0.556, 0.394, 0); // kite point on T-R
-    const KL = v3(-0.556, 0.394, 0);
-    const creases = [
-      { u1: 0.5, v1: 0, u2: 0.5, v2: 1, type: 'valley' },
-      { u1: 0.5, v1: 0, u2: 0.78, v2: 0.7, type: 'valley' },
-      { u1: 0.5, v1: 0, u2: 0.92, v2: 0.55, type: 'mountain' },
-    ];
-
-    const leftBase = advFace([T, L, P], -1);
-    const centerBase = advFace([T, P, KR], 0);
-    const axisKite = norm(sub(KR, P));
-
-    if (stepIdx === 0) {
-      // Fold right kite flap R across P-KR
-      const Rm = rotateAroundAxis(R, P, axisKite, -Math.PI * e);
-      return {
-        faces: [leftBase, centerBase, advFace([KR, P, Rm], e > 0.5 ? 2 : 0.5)],
-        creases: creases.slice(0, 2),
-        guides: [{ p1: P, p2: KR, type: 'valley' }],
-      };
-    }
-
-    // Swivel: pivot P stays fixed! We split the right sector along a new swivel crease P -> SW (on T-R, higher than KR)!
-    const SW = v3(0.32, 0.63, 0);
-    const axSwivel = norm(sub(SW, P));
-    const R_folded = rotateAroundAxis(R, P, axisKite, -Math.PI);
-
-    // Step 1: Lift the kite flap partway AND swing the wedge P-SW-KR upward around P-SW!
-    // Step 2: Press both flaps completely flat in the swiveled configuration!
-    const liftT = stepIdx === 1 ? e : 1.0;
-    const flatT = stepIdx === 2 ? e : 0.0;
-
-    // Wedge (P, SW, KR) rotates around P-SW from 0 -> 90° (step 1) -> 180° (step 2, mountain/valley swivel!)
-    const angWedge = Math.PI * (0.45 * liftT + 0.55 * flatT);
-    const KR_m = rotateAroundAxis(KR, P, axSwivel, -angWedge);
-    const axKiteMoved = norm(sub(KR_m, P));
-    // Outer flap (P, KR_m, R_m) stays attached along P-KR_m, unhinging from -180° to +180° counter-fold!
-    const R_w = rotateAroundAxis(R, P, axSwivel, -angWedge);
-    const flapDihedral = -Math.PI * (1 - 0.55 * liftT + 0.55 * flatT);
-    const R_m = rotateAroundAxis(R_w, P, axKiteMoved, flapDihedral);
-
-    return {
-      faces: [
-        leftBase,
-        advFace([T, P, SW], 0),
-        advFace([SW, P, KR_m], 1.5),
-        advFace([KR_m, P, R_m], 3),
-      ],
-      creases,
-      guides: [
-        { p1: P, p2: SW, type: 'valley' },
-        { p1: P, p2: KR_m, type: 'mountain' },
-      ],
-    };
-  },
 };
 
-// ============================================================================
-// 4. 열린 싱크 접기 (Open Sink Fold) — Exact Isometric Apex Inversion!
-// ============================================================================
 const OPEN_SINK_TECHNIQUE = {
   id: 'tech-open-sink',
   category: 'technique',
@@ -368,92 +243,18 @@ const OPEN_SINK_TECHNIQUE = {
   enName: 'Open Sink Fold',
   badge: '고급 3D 기법',
   difficulty: '고급',
-  summary: '사각 피라미드 형태를 펼친 뒤, 위쪽 뾰족한 꼭짓점을 수평 기준선 안쪽으로 뒤집어 밀어 넣어 평평한 꼭대기를 만드는 대표 고급 기법입니다.',
+  summary: '삼각 주머니의 뾰족한 꼭대기를 수평 예비선에서 안쪽으로 뒤집어 밀어 넣어 평평한 꼭대기를 만드는 대표 고급 기법입니다.',
   symbol: '수평 예비선 기준으로 꼭짓점을 내부로 함몰',
   usage: '복잡한 동물·곤충, 6각형 상자, 카와사키 장미, 용',
-  defaultCamera: { yaw: 0.62, pitch: 0.46, distance: 4.8 },
+  defaultCamera: { yaw: 0.62, pitch: 0.46 },
+  paper: SQUARE_SHEET,
   steps: [
-    { label: '상단 수평 예비선 접기', technique: '접었다 펴기', desc: '꼭짓점을 안으로 밀어 넣을 높이에 맞춰 수평 예비선을 접었다 폅니다.' },
-    { label: '사각 피라미드 펼치기', technique: '입체 전개', desc: '네 면을 바깥쪽으로 펼쳐 꼭짓점이 안쪽으로 들어갈 수 있는 입체 공간을 엽니다.' },
-    { label: '꼭짓점 안쪽으로 밀어 넣기 (Sink)', technique: '열린 싱크', desc: '수평 사각 링은 등거리를 유지하며 꼭짓점이 안쪽으로 쏙 함몰(반전)됩니다.' },
-    { label: '평평한 상단으로 다시 닫기', technique: '싱크 마감', desc: '네 면을 다시 모아 윗면이 깔끔하게 평평해진 싱크 기본형을 완성합니다.' },
+    { type: 'waterbombBase', label: '삼각 주머니 준비', technique: '삼각 주머니', desc: '꼭대기가 닫힌 삼각 주머니를 접습니다.' },
+    { type: 'precrease', p1: [-0.4, 0.1], p2: [0.4, 0.1], side: 1, label: '함몰 예비선', technique: '접었다 펴기', desc: '꼭대기를 앞으로 접었다 펴서 밀어 넣을 높이를 정합니다.' },
+    { type: 'sink', foldDir: 'valley', p1: [-0.4, 0.1], p2: [0.4, 0.1], side: 1, angleDeg: 180, layerScope: 'all', seedPoint: [0, 0.4, 0], label: '꼭대기 안으로 밀어 넣기', technique: '열린 싱크', desc: '네 벽을 살짝 벌리고 꼭대기를 안쪽으로 뒤집어 넣은 뒤 다시 납작하게 닫습니다.' },
   ],
-  evaluate(stepIdx, t) {
-    const e = easeInOutCubic(t);
-    const yS = 0.28; // horizontal sink ring height
-    const h0 = 0.62; // apex height above ring
-    const r0 = 0.42; // ring radius in open pyramid
-    const L_edge = Math.hypot(r0, h0); // exact constant slant edge length!
-    const rBase = 1.05;
-    const yBase = -0.82;
-
-    const creases = [
-      { u1: 0, v1: 0, u2: 1, v2: 1, type: 'valley' },
-      { u1: 1, v1: 0, u2: 0, v2: 1, type: 'valley' },
-      { u1: 0.3, v1: 0.3, u2: 0.7, v2: 0.3, type: 'mountain' },
-      { u1: 0.7, v1: 0.3, u2: 0.7, v2: 0.7, type: 'mountain' },
-      { u1: 0.7, v1: 0.7, u2: 0.3, v2: 0.7, type: 'mountain' },
-      { u1: 0.3, v1: 0.7, u2: 0.3, v2: 0.3, type: 'mountain' },
-    ];
-
-    // Parameterize pyramid openness (0 = flattened diamond, 1 = open 4-sided pyramid)
-    let openT = 0, sinkT = 0;
-    if (stepIdx === 0) {
-      // Pre-crease top tip forward and unfold on flat diamond
-      const foldT = e < 0.48 ? easeInOutCubic(e / 0.48) : e < 0.58 ? 1 : 1 - easeInOutCubic((e - 0.58) / 0.42);
-      const O_m = rotateAroundAxis(v3(0, yS + h0, 0), v3(0, yS, 0), v3(1, 0, 0), Math.PI * 0.9 * foldT);
-      const L_ring = v3(-r0, yS, 0), R_ring = v3(r0, yS, 0);
-      const L_bot = v3(-rBase, yBase, 0), R_bot = v3(rBase, yBase, 0);
-      return {
-        faces: [
-          advFace([L_ring, L_bot, R_bot, R_ring], 0),
-          advFace([L_ring, R_ring, O_m], foldT > 0.5 ? 2 : 1),
-        ],
-        creases,
-        guides: [{ p1: L_ring, p2: R_ring, type: 'valley' }],
-      };
-    }
-    if (stepIdx === 1) { openT = e; sinkT = 0; }
-    else if (stepIdx === 2) { openT = 1.0; sinkT = e; }
-    else { openT = 1.0 - e * 0.82; sinkT = 1.0; } // leave slightly open (0.18) at end so the sunk crater is clearly visible in 3D!
-
-    // Exact isometric apex inversion!
-    // h(sinkT) = h0 * cos(pi * sinkT) goes from +h0 -> 0 -> -h0.
-    // Ring radius rRing(sinkT) = sqrt(L_edge^2 - h^2) so |O - P_k| === L_edge EXACTLY for all sinkT!
-    const hCur = h0 * Math.cos(Math.PI * sinkT);
-    const rRingOpen = Math.sqrt(Math.max(0.01, L_edge * L_edge - hCur * hCur));
-    const zScale = 0.08 + 0.92 * openT;
-
-    const O = v3(0, yS + hCur, 0);
-    const P = [], B = [];
-    for (let k = 0; k < 4; k++) {
-      const a = (k * Math.PI) / 2;
-      P.push(v3(rRingOpen * Math.cos(a), yS, rRingOpen * Math.sin(a) * zScale));
-      B.push(v3(rBase * Math.cos(a), yBase, rBase * Math.sin(a) * zScale));
-    }
-
-    const faces = [];
-    for (let k = 0; k < 4; k++) {
-      const nk = (k + 1) % 4;
-      // Lower skirt wall (exterior colored outward!)
-      faces.push(advFace([P[k], P[nk], B[nk], B[k]], k < 2 ? 1 : -1));
-      // Upper pyramid / sunk inner crater triangle (exact edge lengths!)
-      faces.push(advFace([P[k], P[nk], O], sinkT > 0.5 ? (k < 2 ? 0.2 : -0.2) : (k < 2 ? 2 : -2)));
-    }
-
-    const guides = [
-      { p1: P[0], p2: P[1], type: 'mountain' },
-      { p1: P[1], p2: P[2], type: 'mountain' },
-      { p1: P[2], p2: P[3], type: 'mountain' },
-      { p1: P[3], p2: P[0], type: 'mountain' },
-    ];
-    return { faces, creases, guides };
-  },
 };
 
-// ============================================================================
-// 5. 닫힌 싱크 접기 (Closed Sink Fold) — Locked-Side Pocket Inversion
-// ============================================================================
 const CLOSED_SINK_TECHNIQUE = {
   id: 'tech-closed-sink',
   category: 'technique',
@@ -462,71 +263,26 @@ const CLOSED_SINK_TECHNIQUE = {
   enName: 'Closed Sink Fold',
   badge: '마스터 기법',
   difficulty: '고급',
-  summary: '종이를 완전히 펼치지 않고 한쪽 닫힌 능선을 고정한 채 옆 주머니만 열어 꼭짓점을 내부로 밀어 넣어 잠그는 고난도 싱크 기법입니다.',
+  summary: '꼭짓점을 완전히 펼치지 않고, 한쪽 능선은 닫아 둔 채 두 겹씩 맞붙은 끝을 안쪽으로 뒤집어 넣어 잠그는 고난도 싱크 기법입니다.',
   symbol: '한쪽 고정 상태에서 주머니 내부로 꼭짓점 반전',
   usage: '복합 곤충·갑충류, 용 비늘, 겹 잠금 구조',
-  defaultCamera: { yaw: 0.58, pitch: 0.36, distance: 4.6 },
+  defaultCamera: { yaw: 0.5, pitch: 0.4 },
+  paper: SQUARE_SHEET,
   steps: [
-    { label: '수평 싱크 예비선', technique: '접었다 펴기', desc: '닫힌 쪽 꼭짓점을 안쪽으로 넣기 위한 수평 예비선을 접었다 폅니다.' },
-    { label: '한쪽 주머니만 살짝 열기', technique: '측면 개방', desc: '왼쪽 닫힌 능선은 유지한 채 오른쪽 주머니만 벌려 내부 공간을 확보합니다.' },
-    { label: '닫힌 싱크 반전 및 잠금', technique: '닫힌 싱크', desc: '꼭짓점을 벌린 주머니 속으로 밀어 넣어 두 겹 사이에 완전히 잠급니다.' },
+    { type: 'valley', p1: [-1, 0], p2: [1, 0], side: -1, angleDeg: 180, label: '가로 반 접기', technique: '계곡 접기', desc: '아래쪽 절반을 위로 접습니다. 아래쪽 능선은 끝까지 닫힌 채로 있습니다.' },
+    { type: 'valley', p1: [0, 0], p2: [0, 1], side: -1, angleDeg: 180, label: '세로 반 접기', technique: '계곡 접기', desc: '오른쪽을 왼쪽으로 접어 4겹을 만듭니다. 오른쪽 아래가 막힌 꼭짓점입니다.' },
+    { type: 'precrease', p1: [-0.5, 0], p2: [0, 0.5], side: -1, label: '함몰 예비선', technique: '접었다 펴기', desc: '막힌 꼭짓점을 접었다 펴서 밀어 넣을 선을 만듭니다.' },
+    { type: 'insideReverse', foldDir: 'valley', p1: [-0.5, 0], p2: [0, 0.5], side: -1, angleDeg: 180, layerScope: 'all', seedPoint: [-0.05, 0.05, 0], label: '꼭짓점 밀어 넣어 잠그기', technique: '닫힌 싱크', desc: '두 겹씩 맞붙은 끝을 그대로 뒤집어 앞뒤 날개 사이에 넣고 닫습니다.' },
   ],
-  evaluate(stepIdx, t) {
-    const e = easeInOutCubic(t);
-    const yS = 0.25, h0 = 0.62;
-    const L_edge = v3(-0.62, yS, 0), R_edge = v3(0.62, yS, 0);
-    const L_bot = v3(-0.98, -0.82, 0), R_bot = v3(0.98, -0.82, 0);
-    const O_top = v3(0, yS + h0, 0);
-    const creases = [
-      { u1: 0, v1: 0.5, u2: 1, v2: 0.5, type: 'mountain' },
-      { u1: 0.25, v1: 0.7, u2: 0.75, v2: 0.7, type: 'valley' },
-    ];
-
-    if (stepIdx === 0) {
-      const foldT = e < 0.48 ? easeInOutCubic(e / 0.48) : e < 0.58 ? 1 : 1 - easeInOutCubic((e - 0.58) / 0.42);
-      const Om = rotateAroundAxis(O_top, L_edge, v3(1, 0, 0), Math.PI * 0.9 * foldT);
-      return {
-        faces: [
-          advFace([L_edge, L_bot, R_bot, R_edge], -1),
-          advFace([L_edge, R_edge, Om], 2),
-        ],
-        creases,
-        guides: [{ p1: L_edge, p2: R_edge, type: 'valley' }],
-      };
-    }
-
-    const openT = stepIdx === 1 ? e : (1 - e);
-    const sinkT = stepIdx === 2 ? e : 0;
-    const openAng = 0.52 * openT + 0.35 * Math.sin(Math.PI * sinkT);
-
-    // Left edge (L_edge - L_bot) stays LOCKED closed! Right side opens around L_edge - L_bot!
-    const lockAx = norm(sub(L_edge, L_bot));
-    const RF = rotateAroundAxis(R_edge, L_bot, lockAx, -openAng);
-    const RBF = rotateAroundAxis(R_bot, L_bot, lockAx, -openAng);
-    const RB = rotateAroundAxis(R_edge, L_bot, lockAx, openAng);
-    const RBB = rotateAroundAxis(R_bot, L_bot, lockAx, openAng);
-
-    // Apex O plunges straight down into the locked pocket!
-    const O_cur = v3(0, yS + h0 * Math.cos(Math.PI * sinkT), 0);
-    const zF = 0.024, zB = -0.024;
-    const sZ = (p, dz) => v3(p.x, p.y, p.z + dz);
-
-    return {
-      faces: [
-        advFace([sZ(L_edge, zB), sZ(RB, zB), sZ(RBB, zB), sZ(L_bot, zB)], -3),
-        advFace([L_edge, RB, O_cur], -1),
-        advFace([L_edge, O_cur, RF], 1),
-        advFace([sZ(L_edge, zF), sZ(L_bot, zF), sZ(RBF, zF), sZ(RF, zF)], 3),
-      ],
-      creases,
-      guides: [{ p1: L_edge, p2: RF, type: 'mountain' }, { p1: L_edge, p2: O_cur, type: 'valley' }],
-    };
-  },
 };
 
-// ============================================================================
-// 6. 끼워 잠그기 (Pocket Tuck / Lock Fold)
-// ============================================================================
+// The water bomb: both lower corners up, the side points in, the loose tips into the pockets
+const BALLOON_CORNERS = { type: 'multiFold', folds: [flapFold([0, -0.5], [0.5, 0], -1, [0.6, -0.4]), flapFold([0, -0.5], [-0.5, 0], 1, [-0.6, -0.4])] };
+const BALLOON_SIDES = { type: 'multiFold', folds: [flapFold([0.25, -0.5], [0.25, 0.5], -1, [0.4, 0]), flapFold([-0.25, -0.5], [-0.25, 0.5], 1, [-0.4, 0])] };
+const balloonTuck = (k) => ({
+  type: 'tuck', foldDir: 'valley', p1: [0, 0.25], p2: [0.25 * k, 0.25], side: k, angleDeg: 180, layerScope: 'top', seedPoint: [0.05 * k, 0.4, 0],
+});
+
 const POCKET_TUCK_TECHNIQUE = {
   id: 'tech-tuck',
   category: 'technique',
@@ -535,186 +291,20 @@ const POCKET_TUCK_TECHNIQUE = {
   enName: 'Pocket Tuck / Lock Fold',
   badge: '결합·모듈 기법',
   difficulty: '초급',
-  summary: '풀이나 테이프 없이 한쪽 날개(탭)를 상대쪽 종이 겹 사이의 주머니 속으로 정확히 밀어 넣어 견고하게 결합하는 모듈 종이접기의 핵심 기술입니다.',
+  summary: '풀이나 테이프 없이 종이 끝을 다른 겹의 주머니 속으로 밀어 넣어 단단히 잠그는 기술입니다. 물풍선이 풀리지 않는 비결입니다.',
   symbol: '화살표가 두 겹 사이 주머니 안으로 진입',
-  usage: '유닛(모듈) 다면체, 종이 상자, 표창, 편지봉투',
-  defaultCamera: { yaw: 0.45, pitch: 0.46, distance: 4.6 },
+  usage: '물풍선, 유닛(모듈) 다면체, 종이 상자, 편지봉투',
+  defaultCamera: { yaw: 0.45, pitch: 0.42 },
+  paper: SQUARE_SHEET,
   steps: [
-    { label: '삽입 탭 모서리 정리', technique: '계곡 접기', desc: '주머니에 매끄럽게 들어가도록 오른쪽 탭의 위·아래 모서리를 살짝 접어 좁힙니다.' },
-    { label: '왼쪽 주머니 입구 벌리기', technique: '주머니 개방', desc: '왼쪽 두 겹 중 앞쪽 주머니 덮개를 살짝 들어 올려 삽입 공간을 엽니다.' },
-    { label: '주머니 속으로 끼워 잠그기', technique: '끼워 잠그기', desc: '오른쪽 탭을 벌어진 주머니 안쪽 깊숙이 밀어 넣은 뒤 덮개를 닫아 완벽하게 잠급니다.' },
+    { type: 'waterbombBase', label: '삼각 주머니 준비', technique: '삼각 주머니', desc: '삼각 주머니를 접습니다.' },
+    { ...BALLOON_CORNERS, label: '아래 모서리 올리기', technique: '계곡 접기', desc: '앞쪽 한 겹의 양 모서리를 꼭대기로 올려 접습니다.' },
+    { ...BALLOON_SIDES, label: '양옆 모서리 가운데로', technique: '계곡 접기', desc: '좌우 모서리를 중심선에 맞춰 접습니다. 접힌 자리에 주머니가 생깁니다.' },
+    { ...balloonTuck(1), label: '오른쪽 끝 끼워 넣기', technique: '끼워 접기', desc: '꼭대기의 오른쪽 끝을 접어 바로 아래 주머니 속으로 밀어 넣습니다.' },
+    { ...balloonTuck(-1), label: '왼쪽 끝 끼워 잠그기', technique: '끼워 접기', desc: '왼쪽 끝도 주머니에 밀어 넣으면 풀리지 않게 잠깁니다.' },
   ],
-  evaluate(stepIdx, t) {
-    const e = easeInOutCubic(t);
-    const creases = [
-      { u1: 0.5, v1: 0, u2: 0.5, v2: 1, type: 'valley' },
-      { u1: 0.78, v1: 0, u2: 1, v2: 0.22, type: 'valley' },
-      { u1: 0.78, v1: 1, u2: 1, v2: 0.78, type: 'valley' },
-    ];
-
-    // Left pocket sits on x in [-1.05, 0], y in [-0.72, 0.72]
-    // Back wall fixed at z = -0.02, Front wall hinged along left edge x = -1.05!
-    const pocketBack = advFace([v3(-1.05, -0.72, -0.025), v3(0, -0.72, -0.025), v3(0, 0.72, -0.025), v3(-1.05, 0.72, -0.025)], -3);
-
-    const lipLift = stepIdx === 0 ? 0 : stepIdx === 1 ? 0.45 * e : 0.45 * (1 - e);
-    const frontWallPts = [v3(-1.05, -0.72, 0.025), v3(0, -0.72, 0.025), v3(0, 0.72, 0.025), v3(-1.05, 0.72, 0.025)].map(p =>
-      rotateAroundAxis(p, v3(-1.05, 0, 0.025), v3(0, 1, 0), -lipLift)
-    );
-    const pocketFront = advFace(frontWallPts, 3);
-
-    // Right tab (x in [0, 0.95], beveled corners folded in Step 0)
-    const bevelT = stepIdx === 0 ? e : 1.0;
-    const tuckT = stepIdx === 2 ? e : 0.0;
-
-    // Beveled tab geometry in local coords (hinged at x = 0, folds 180 deg into x in [-0.95, 0] at layer 0!)
-    const tabMain = [v3(0, -0.72, 0), v3(0.68, -0.72, 0), v3(0.95, -0.45, 0), v3(0.95, 0.45, 0), v3(0.68, 0.72, 0), v3(0, 0.72, 0)];
-    const topCorner = rotateAroundAxis(v3(0.95, 0.72, 0), v3(0.68, 0.72, 0), norm(v3(0.27, -0.27, 0)), -Math.PI * bevelT);
-    const botCorner = rotateAroundAxis(v3(0.95, -0.72, 0), v3(0.68, -0.72, 0), norm(v3(0.27, 0.27, 0)), Math.PI * bevelT);
-
-    // During Step 2, fold the entire tab + bevels smoothly around x=0 into the pocket (0 -> -pi around +Y)!
-    const tuckAng = -Math.PI * tuckT;
-    const xf = (p) => rotateAroundAxis(p, v3(0, 0, 0), v3(0, 1, 0), tuckAng);
-
-    // Notice layer = 0 sits cleanly BETWEEN pocketBack (-3) and pocketFront (+3) once tucked!
-    const tabLayer = tuckT > 0.55 ? 0 : 1;
-    return {
-      faces: [
-        pocketBack,
-        advFace(tabMain.map(xf), tabLayer),
-        advFace([v3(0.68, 0.72, 0), v3(0.95, 0.45, 0), topCorner].map(xf), tabLayer + 0.3),
-        advFace([v3(0.68, -0.72, 0), botCorner, v3(0.95, -0.45, 0)].map(xf), tabLayer + 0.3),
-        pocketFront,
-      ],
-      creases,
-      guides: stepIdx === 0
-        ? [{ p1: v3(0.68, 0.72, 0), p2: v3(0.95, 0.45, 0), type: 'valley' }, { p1: v3(0.68, -0.72, 0), p2: v3(0.95, -0.45, 0), type: 'valley' }]
-        : [{ p1: v3(0, -0.72, 0), p2: v3(0, 0.72, 0), type: 'valley' }],
-    };
-  },
 };
 
-// ============================================================================
-// 7. 삼각 주머니 접기 (Waterbomb Base) — Exact Spherical 3D Collapse
-// ============================================================================
-const WATERBOMB_BASE_TECHNIQUE = {
-  id: 'tech-waterbomb',
-  category: 'technique',
-  group: '3d',
-  name: '삼각 주머니 접기',
-  enName: 'Waterbomb Base',
-  badge: '핵심 기본형',
-  difficulty: '중급',
-  summary: '가로·세로 중심선은 계곡 접기, 양 대각선은 산 접기로 예비선을 만든 뒤 8개 삼각형을 동시에 입체 수축시켜 삼각 주머니를 완성합니다.',
-  symbol: '십자 계곡 + 대각선 산 동시 입체 접기',
-  usage: '물풍선, 종이 꽃, 나비, 개구리, 상자',
-  defaultCamera: { yaw: 0.48, pitch: 0.44, distance: 4.7 },
-  steps: [
-    { label: '가로·세로 계곡 예비선', technique: '접었다 펴기', desc: '십자 중심선을 계곡 접기로 접었다 폅니다.' },
-    { label: '양 대각선 산 접기 예비선', technique: '산 접기 예비선', desc: '양 대각선을 반대 방향(산 접기)으로 접었다 폅니다.' },
-    { label: '3D 삼각 주머니 동시 수축', technique: '삼각 주머니', desc: '좌우 중심선이 안으로 들어가며 완벽한 삼각 주머니 기본형이 3D로 접힙니다.' },
-  ],
-  evaluate(stepIdx, t) {
-    const e = easeInOutCubic(t);
-    const cp = [
-      { u1: 0.5, v1: 0, u2: 0.5, v2: 1, type: 'valley' },
-      { u1: 0, v1: 0.5, u2: 1, v2: 0.5, type: 'valley' },
-      { u1: 0, v1: 0, u2: 1, v2: 1, type: 'mountain' },
-      { u1: 1, v1: 0, u2: 0, v2: 1, type: 'mountain' },
-    ];
-    if (stepIdx === 0) {
-      const subStep = e < 0.5 ? 0 : 1, se = subStep === 0 ? e * 2 : (e - 0.5) * 2;
-      const ft = se < 0.5 ? easeInOutCubic(se * 2) : 1 - easeInOutCubic((se - 0.5) * 2);
-      const ang = Math.PI * 0.85 * ft;
-      if (subStep === 0) {
-        return {
-          faces: [advFace([v3(-1, -1, 0), v3(0, -1, 0), v3(0, 1, 0), v3(-1, 1, 0)], 0), advFace([v3(0, -1, 0), v3(1, -1, 0), v3(1, 1, 0), v3(0, 1, 0)].map(p => rotateAroundAxis(p, v3(0, 0, 0), v3(0, 1, 0), -ang)), 1)],
-          creases: cp.slice(0, 1), guides: [{ p1: v3(0, -1, 0), p2: v3(0, 1, 0), type: 'valley' }],
-        };
-      }
-      return {
-        faces: [advFace([v3(-1, -1, 0), v3(1, -1, 0), v3(1, 0, 0), v3(-1, 0, 0)], 0), advFace([v3(-1, 0, 0), v3(1, 0, 0), v3(1, 1, 0), v3(-1, 1, 0)].map(p => rotateAroundAxis(p, v3(0, 0, 0), v3(1, 0, 0), ang)), 1)],
-        creases: cp.slice(0, 2), guides: [{ p1: v3(-1, 0, 0), p2: v3(1, 0, 0), type: 'valley' }],
-      };
-    }
-    if (stepIdx === 1) {
-      const ft = e < 0.5 ? easeInOutCubic(e * 2) : 1 - easeInOutCubic((e - 0.5) * 2);
-      const ang = Math.PI * 0.85 * ft;
-      const pBL = v3(-1, -1, 0), pTR = v3(1, 1, 0), pBR = v3(1, -1, 0), pTL = v3(-1, 1, 0);
-      return {
-        faces: [advFace([pBL, pTR, pTL], 0), advFace([pBL, rotateAroundAxis(pBR, v3(0, 0, 0), norm(v3(1, 1, 0)), ang), pTR], -1)],
-        creases: cp, guides: [{ p1: pBL, p2: pTR, type: 'mountain' }],
-      };
-    }
-    const alpha = (Math.PI * 0.5) * Math.min(1, e / 0.65);
-    const flatten = e > 0.55 ? easeInOutCubic((e - 0.55) / 0.45) : 0;
-    const orient = e > 0.65 ? easeInOutCubic((e - 0.65) / 0.35) : 0;
-    return {
-      faces: buildWaterbombBaseMesh(alpha, flatten, orient),
-      creases: cp,
-      guides: [{ p1: v3(-0.7, 0, 0), p2: v3(0.7, 0, 0), type: 'mountain' }, { p1: v3(0, -0.7, 0), p2: v3(0, 0.7, 0), type: 'valley' }],
-    };
-  },
-};
-
-// ============================================================================
-// 8. 사각 주머니 접기 (Preliminary / Square Base) — Dedicated 3D Showcase
-// ============================================================================
-function createPreliminaryBaseTechnique(buildPreliminaryBaseMesh) {
-  return {
-    id: 'tech-preliminary',
-    category: 'technique',
-    group: '3d',
-    name: '사각 주머니 접기',
-    enName: 'Preliminary / Square Base',
-    badge: '핵심 기본형',
-    difficulty: '중급',
-    summary: '종이학과 개구리 등 수많은 전통 작품의 토대가 되는 4겹 사각 주머니를 8개 삼각형의 구면 강체 기구학으로 동시에 접습니다.',
-    symbol: '대각선 계곡 + 십자 산 동시 입체 접기',
-    usage: '종이학(학 기본형), 개구리, 연꽃, 별, 풍선',
-    defaultCamera: { yaw: 0.48, pitch: 0.44, distance: 4.7 },
-    steps: [
-      { label: '대각선 X자 예비선', technique: '접었다 펴기', desc: '양 대각선을 계곡 접기로 접었다 폅니다.' },
-      { label: '십자 반 접기 예비선', technique: '산 접기 예비선', desc: '가로·세로 중심선을 반대 방향으로 접었다 폅니다.' },
-      { label: '3D 사각 주머니 동시 접기', technique: '사각 주머니', desc: '네 꼭짓점이 아래 한 점으로 모이며 정확한 4겹 사각 주머니가 완성됩니다.' },
-    ],
-    evaluate(stepIdx, t) {
-      const e = easeInOutCubic(t);
-      const cp = [
-        { u1: 0, v1: 0, u2: 1, v2: 1, type: 'valley' },
-        { u1: 1, v1: 0, u2: 0, v2: 1, type: 'valley' },
-        { u1: 0.5, v1: 0, u2: 0.5, v2: 1, type: 'mountain' },
-        { u1: 0, v1: 0.5, u2: 1, v2: 0.5, type: 'mountain' },
-      ];
-      if (stepIdx === 0) {
-        const ft = e < 0.5 ? easeInOutCubic(e * 2) : 1 - easeInOutCubic((e - 0.5) * 2);
-        const pBL = v3(-1, -1, 0), pTR = v3(1, 1, 0), pBR = v3(1, -1, 0), pTL = v3(-1, 1, 0);
-        return {
-          faces: [advFace([pBL, pTR, pTL], 0), advFace([pBL, rotateAroundAxis(pBR, v3(0, 0, 0), norm(v3(1, 1, 0)), -Math.PI * 0.85 * ft), pTR], 1)],
-          creases: cp.slice(0, 2), guides: [{ p1: pBL, p2: pTR, type: 'valley' }],
-        };
-      }
-      if (stepIdx === 1) {
-        const ft = e < 0.5 ? easeInOutCubic(e * 2) : 1 - easeInOutCubic((e - 0.5) * 2);
-        return {
-          faces: [advFace([v3(-1, -1, 0), v3(0, -1, 0), v3(0, 1, 0), v3(-1, 1, 0)], 0), advFace([v3(0, -1, 0), v3(1, -1, 0), v3(1, 1, 0), v3(0, 1, 0)].map(p => rotateAroundAxis(p, v3(0, 0, 0), v3(0, 1, 0), Math.PI * 0.85 * ft)), -1)],
-          creases: cp, guides: [{ p1: v3(0, -1, 0), p2: v3(0, 1, 0), type: 'mountain' }],
-        };
-      }
-      const beta = (Math.PI * 0.5) * Math.min(1, e / 0.65);
-      const flatten = e > 0.55 ? easeInOutCubic((e - 0.55) / 0.45) : 0;
-      const orient = e > 0.65 ? easeInOutCubic((e - 0.65) / 0.35) : 0;
-      return {
-        faces: buildPreliminaryBaseMesh(beta, flatten, orient),
-        creases: cp,
-        guides: [{ p1: v3(-0.7, 0, 0), p2: v3(0.7, 0, 0), type: 'valley' }, { p1: v3(0, -0.7, 0), p2: v3(0, 0.7, 0), type: 'mountain' }],
-      };
-    },
-  };
-}
-
-// ============================================================================
-// 9. 입체 부풀리기 (3D Inflate / Waterbomb Balloon)
-// ============================================================================
 const INFLATE_3D_TECHNIQUE = {
   id: 'tech-inflate',
   category: 'technique',
@@ -723,106 +313,70 @@ const INFLATE_3D_TECHNIQUE = {
   enName: '3D Inflate (Waterbomb)',
   badge: '입체 성형 기법',
   difficulty: '중급',
-  summary: '납작하게 접힌 물풍선(삼각 주머니) 구조의 구멍으로 공기를 불어넣어 평면 종이를 완전한 정육면체 입체로 부풀리는 기술입니다.',
+  summary: '전통 물풍선을 끝까지 접은 뒤 아래 구멍으로 바람을 불어넣어, 납작한 육각형을 정육면체로 부풀립니다.',
   symbol: '구멍에 공기 주입 화살표 (Inflate)',
   usage: '종이 물풍선, 복주머니, 입체 주사위, 토끼·개구리',
-  defaultCamera: { yaw: 0.64, pitch: 0.44, distance: 4.6 },
+  defaultCamera: { yaw: 0.6, pitch: 0.44 },
+  paper: SQUARE_SHEET,
   steps: [
-    { label: '삼각 주머니 양쪽 모서리 올리기', technique: '계곡 접기', desc: '삼각 주머니의 좌우 꼭짓점을 위쪽 꼭짓점으로 올려 마름모를 만듭니다.' },
-    { label: '양옆 모서리 중심선 모으기', technique: '계곡 접기', desc: '마름모의 좌우 꼭짓점을 중앙으로 접어 잠금 주머니를 형성합니다.' },
-    { label: '3D 입체 부풀리기 (Inflate!)', technique: '입체 부풀리기', desc: '아래쪽 구멍으로 공기를 불어넣듯 4면이 동시에 부풀어 올라 완벽한 3D 입체 물풍선이 완성됩니다!' },
+    { type: 'waterbombBase', label: '삼각 주머니 준비', technique: '삼각 주머니', desc: '삼각 주머니를 접습니다.' },
+    { ...BALLOON_CORNERS, label: '앞쪽 모서리 올리기', technique: '계곡 접기', desc: '앞쪽 한 겹의 양 모서리를 꼭대기로 올려 접습니다.' },
+    { ...BALLOON_SIDES, label: '앞쪽 양옆 가운데로', technique: '계곡 접기', desc: '좌우 모서리를 중심선에 맞춰 접습니다.' },
+    { ...balloonTuck(1), label: '앞쪽 오른쪽 끝 끼우기', technique: '끼워 접기', desc: '꼭대기의 오른쪽 끝을 주머니 속으로 밀어 넣습니다.' },
+    { ...balloonTuck(-1), label: '앞쪽 왼쪽 끝 끼우기', technique: '끼워 접기', desc: '왼쪽 끝도 주머니 속으로 밀어 넣습니다.' },
+    { ...TURN_OVER, label: '뒤집기', technique: '뒤집기', desc: '종이를 뒤집어 뒷면도 같은 순서로 접습니다.' },
+    { ...BALLOON_CORNERS, label: '뒤쪽 모서리 올리기', technique: '계곡 접기', desc: '남은 양 모서리를 꼭대기로 올려 접습니다.' },
+    { ...BALLOON_SIDES, label: '뒤쪽 양옆 가운데로', technique: '계곡 접기', desc: '좌우 모서리를 중심선에 맞춰 접습니다.' },
+    { ...balloonTuck(1), label: '뒤쪽 오른쪽 끝 끼우기', technique: '끼워 접기', desc: '오른쪽 끝을 주머니 속으로 밀어 넣습니다.' },
+    { ...balloonTuck(-1), label: '뒤쪽 왼쪽 끝 끼우기', technique: '끼워 접기', desc: '왼쪽 끝도 끼우면 물풍선이 납작하게 완성됩니다.' },
+    { type: 'shape3d', mode: 'inflate', label: '바람 불어 정육면체로', technique: '3D 부풀리기', desc: '아래 구멍으로 바람을 불어넣으면 접힌 옆면이 밀려 나와 정육면체가 됩니다!' },
   ],
-  evaluate(stepIdx, t) {
-    const e = easeInOutCubic(t);
-    const cp = [
-      { u1: 0.5, v1: 0, u2: 0.5, v2: 1, type: 'valley' }, { u1: 0, v1: 0.5, u2: 1, v2: 0.5, type: 'valley' },
-      { u1: 0, v1: 0, u2: 1, v2: 1, type: 'mountain' }, { u1: 1, v1: 0, u2: 0, v2: 1, type: 'mountain' },
-      { u1: 0.25, v1: 0.25, u2: 0.75, v2: 0.25, type: 'valley' }, { u1: 0.25, v1: 0.75, u2: 0.75, v2: 0.75, type: 'valley' },
-    ];
-    if (stepIdx === 0) {
-      const T = v3(0, 0.95, 0), L = v3(-0.95, -0.65, 0), R = v3(0.95, -0.65, 0), B = v3(0, -0.65, 0);
-      const axR = norm(sub(v3(0.475, 0.15, 0), B));
-      const axL = norm(sub(v3(-0.475, 0.15, 0), B));
-      const Rm = rotateAroundAxis(R, B, axR, -Math.PI * e);
-      const Lm = rotateAroundAxis(L, B, axL, Math.PI * e);
-      return {
-        faces: [
-          advFace([T, L, R], -1),
-          advFace([T, v3(-0.475, 0.15, 0), B, v3(0.475, 0.15, 0)], 0),
-          advFace([v3(0.475, 0.15, 0), B, Rm], e > 0.5 ? 2 : 0.5),
-          advFace([v3(-0.475, 0.15, 0), Lm, B], e > 0.5 ? 2 : 0.5),
-        ],
-        creases: cp,
-        guides: [{ p1: B, p2: v3(0.475, 0.15, 0), type: 'valley' }, { p1: B, p2: v3(-0.475, 0.15, 0), type: 'valley' }],
-      };
-    }
-    if (stepIdx === 1) {
-      const T = v3(0, 0.92, 0), B = v3(0, -0.92, 0), L = v3(-0.92, 0, 0), R = v3(0.92, 0, 0);
-      const TR = v3(0.46, 0.46, 0), BR = v3(0.46, -0.46, 0), TL = v3(-0.46, 0.46, 0), BL = v3(-0.46, -0.46, 0);
-      const Rm = rotateAroundAxis(R, BR, v3(0, 1, 0), -Math.PI * e);
-      const Lm = rotateAroundAxis(L, BL, v3(0, 1, 0), Math.PI * e);
-      return {
-        faces: [
-          advFace([T, TL, BL, B, BR, TR], 0),
-          advFace([TR, BR, Rm], e > 0.5 ? 2 : 0.5),
-          advFace([TL, Lm, BL], e > 0.5 ? 2 : 0.5),
-        ],
-        creases: cp,
-        guides: [{ p1: BR, p2: TR, type: 'valley' }, { p1: BL, p2: TL, type: 'valley' }],
-      };
-    }
-
-    // Step 2: Smooth 3D Volumetric Inflation from Flat Diamond (e=0) -> Full 3D Waterbomb Cube (e=1)!
-    const s = 0.72; // half-edge of inflated cube
-    // At e=0: flattened in Z (zScale = 0.04, xWidth = 0.96, yHeight = 0.96 diamond)
-    // At e=1: crisp 3D cube [-s, s]^3 with diagonal X-creased side facets!
-    const zR = 0.05 + (s - 0.05) * e;
-    const xR = 0.92 + (s - 0.92) * e;
-    const yR = 0.92 + (s - 0.92) * e;
-    const cornerT = e; // transitions from diamond (0) to square cube corners (1)
-
-    const topC = v3(0, yR, 0), botC = v3(0, -yR, 0);
-    // 4 upper corners and 4 lower corners of the inflating balloon cube
-    const U = [
-      v3(xR, yR * (0.2 + 0.8 * cornerT), zR),
-      v3(-xR, yR * (0.2 + 0.8 * cornerT), zR),
-      v3(-xR, yR * (0.2 + 0.8 * cornerT), -zR),
-      v3(xR, yR * (0.2 + 0.8 * cornerT), -zR),
-    ];
-    const D = [
-      v3(xR, -yR * (0.2 + 0.8 * cornerT), zR),
-      v3(-xR, -yR * (0.2 + 0.8 * cornerT), zR),
-      v3(-xR, -yR * (0.2 + 0.8 * cornerT), -zR),
-      v3(xR, -yR * (0.2 + 0.8 * cornerT), -zR),
-    ];
-
-    const faces = [];
-    // Top cap (4 folded triangles meeting at top center)
-    for (let k = 0; k < 4; k++) {
-      const nk = (k + 1) % 4;
-      faces.push(advFace([topC, U[nk], U[k]], 1));
-      faces.push(advFace([botC, D[k], D[nk]], -1));
-      // Each side wall split into 4 crisp origami X-creased triangles with subtle puff!
-      const mid = scale(add(add(U[k], U[nk]), add(D[k], D[nk])), 0.25);
-      const puffDir = norm(v3(mid.x, 0, mid.z));
-      const midPuffed = add(mid, scale(puffDir, 0.05 * e));
-      faces.push(advFace([U[k], U[nk], midPuffed], 2));
-      faces.push(advFace([U[nk], D[nk], midPuffed], 2));
-      faces.push(advFace([D[nk], D[k], midPuffed], 2));
-      faces.push(advFace([D[k], U[k], midPuffed], 2));
-    }
-
-    return {
-      faces,
-      creases: cp,
-      guides: e < 0.9 ? [{ p1: v3(0, -yR, 0), p2: v3(0, yR, 0), type: 'valley' }] : [],
-    };
-  },
 };
 
 // ============================================================================
-// 10. 미우라 접기 (Miura-ori Rigid-Origami Tessellation) — 100% EXACT 1-DOF!
+// Miura-ori: one square sheet of 4 × 4 panels that all move together
 // ============================================================================
+const MIURA_ANGLE = 72 * Math.PI / 180;
+const MIURA_COLS = 4, MIURA_ROWS = 4;
+// Panel sides chosen so the trimmed sheet is exactly 2 × 2
+const MIURA_B = 2 / (MIURA_ROWS * Math.sin(MIURA_ANGLE));
+const MIURA_A = (2 + MIURA_B * Math.cos(MIURA_ANGLE)) / MIURA_COLS;
+
+/** The 16 panels on the flat sheet, the outer columns trimmed to a straight edge */
+const MIURA_PANELS = (() => {
+  const slant = MIURA_B * Math.cos(MIURA_ANGLE), rise = MIURA_B * Math.sin(MIURA_ANGLE);
+  const corner = (i, j) => v3(i * MIURA_A + (j % 2 ? slant : 0), j * rise, 0);
+  const panels = [];
+  for (let j = 0; j < MIURA_ROWS; j++) {
+    for (let i = 0; i < MIURA_COLS; i++) {
+      const o = corner(i, j), a = corner(i + 1, j), b = corner(i, j + 1);
+      let pts = [o, a, corner(i + 1, j + 1), b];
+      if (i === 0) pts = splitPolygonByPlane(pts, pts.map(() => ({ u: 0, v: 0 })), v3(slant, 0, 0), v3(1, 0, 0)).pos.pts;
+      if (i === MIURA_COLS - 1) pts = splitPolygonByPlane(pts, pts.map(() => ({ u: 0, v: 0 })), v3(slant + 2, 0, 0), v3(1, 0, 0)).neg.pts;
+      panels.push({
+        i, j,
+        uvs: pts.map(p => ({ u: (p.x - slant) / 2, v: p.y / 2 })),
+        // Position inside the panel: `t` rows up, `s` columns along
+        spots: pts.map(p => { const t = (p.y - o.y) / rise; return { t, s: (p.x - o.x - t * (b.x - o.x)) / MIURA_A }; }),
+      });
+    }
+  }
+  return panels;
+})();
+
+const MIURA_CREASES = (() => {
+  const list = [];
+  for (const p of MIURA_PANELS) {
+    const edge = (test, type) => {
+      const on = p.uvs.filter((_, k) => test(p.spots[k]));
+      if (on.length === 2) list.push({ u1: on[0].u, v1: on[0].v, u2: on[1].u, v2: on[1].v, type });
+    };
+    if (p.i < MIURA_COLS - 1) edge(q => Math.abs(q.s - 1) < 1e-6, p.i % 2 === 0 ? 'mountain' : 'valley');
+    if (p.j < MIURA_ROWS - 1) edge(q => Math.abs(q.t - 1) < 1e-6, (p.i + p.j) % 2 === 0 ? 'valley' : 'mountain');
+  }
+  return list;
+})();
+
 const MIURA_ORI_TECHNIQUE = {
   id: 'tech-miura',
   category: 'technique',
@@ -831,100 +385,122 @@ const MIURA_ORI_TECHNIQUE = {
   enName: 'Miura-ori Tessellation',
   badge: '우주·수학 강체 기법',
   difficulty: '고급',
-  summary: '일본 우주항공공학자 미우라 코료가 고안한 1자유도 강체 종이접기 테셀레이션입니다. 양 끝을 당기는 단 한 번의 움직임으로 16개 평행사변형이 왜곡 없이 동시에 접히고 펼쳐집니다.',
+  summary: '일본 우주항공공학자 미우라 코료가 고안한 테셀레이션입니다. 한쪽을 밀거나 당기는 한 번의 움직임으로 16개 면이 휘거나 늘어나지 않고 함께 접히고 펼쳐집니다.',
   symbol: '교대 산·계곡 지그재그 평행사변형 격자',
   usage: '인공위성 태양전지판(JAXA/NASA), 접이식 지도, 건축 파사드',
-  defaultCamera: { yaw: 0.48, pitch: 0.62, distance: 5.0 },
+  defaultCamera: { yaw: 0.48, pitch: 0.62 },
+  paper: SQUARE_SHEET,
   steps: [
-    { label: '평행사변형 지그재그 전개도 확인', technique: '테셀레이션 격자', desc: '72° 각도의 평행사변형 16개로 이루어진 미우라 접기 격자선(산·계곡 교대)을 준비합니다.' },
-    { label: '1자유도 3D 강체 수축 (50%)', technique: '미우라 접기', desc: '종이의 모든 면이 늘어나거나 휘지 않고 100% 등거리를 유지하며 입체 주름으로 접힙니다.' },
-    { label: '초소형 완전 수축 (Compact Stow)', technique: '완전 수축', desc: '가로·세로가 동시에 콤팩트하게 수축되어 우주 태양전지판처럼 초소형으로 접힙니다.' },
+    { label: '지그재그 예비선 확인', technique: '테셀레이션 격자', desc: '72° 기울기의 선이 산·계곡으로 번갈아 놓인 전개도입니다. 살짝 접었다 펴서 선을 살립니다.' },
+    { label: '가로세로 함께 접기 (50%)', technique: '미우라 접기', desc: '한 번 밀면 모든 면이 늘어나거나 휘지 않고 동시에 물결 모양으로 접힙니다.' },
+    { label: '작게 포개기', technique: '완전 수축', desc: '가로와 세로가 함께 줄어들어 우주 태양전지판처럼 작게 포개집니다.' },
   ],
   evaluate(stepIdx, t) {
     const e = easeInOutCubic(t);
-    const alpha = 72 * ADV_DEG; // exact parallelogram acute angle!
-    const cosA = Math.cos(alpha);
-    const cols = 4, rows = 4;
-    const aLen = 0.56, bLen = 0.56;
+    const deg = Math.PI / 180;
+    // The tilt of the ridges is the only freedom the sheet has
+    const tilt = stepIdx === 0 ? 40 * deg * Math.sin(Math.PI * e) : stepIdx === 1 ? 46 * deg * e : (46 + 21.5 * e) * deg;
+    const along = MIURA_A * Math.cos(tilt), lift = MIURA_A * Math.sin(tilt);
+    const vx = Math.cos(MIURA_ANGLE) / Math.cos(tilt), vy = Math.sqrt(1 - vx * vx);
+    const slant = MIURA_B * vx, rise = MIURA_B * vy;
+    const grid = (i, j) => v3(i * along + (j % 2 ? slant : 0), j * rise, i % 2 ? lift : 0);
+    const mid = v3((MIURA_COLS * along + slant) / 2, MIURA_ROWS * rise / 2, lift / 2);
 
-    // Single exact 1-DOF fold parameter phi in [0, 0.90 * alpha]
-    let phi = 0;
-    if (stepIdx === 0) phi = (14 * ADV_DEG) * Math.sin(Math.PI * e); // gentle breathing preview
-    else if (stepIdx === 1) phi = (46 * ADV_DEG) * e;
-    else phi = (46 * ADV_DEG) + (21.5 * ADV_DEG) * e; // collapses tightly to ~67.5 deg (< 72 deg)!
-
-    const cosPhi = Math.cos(phi);
-    const sinPhi = Math.sin(phi);
-    const vx = cosA / cosPhi;
-    const vy = Math.sqrt(Math.max(1e-6, 1 - vx * vx));
-
-    // Build exact (rows+1) x (cols+1) vertex grid
-    const grid = [];
-    let sumX = 0, sumY = 0, sumZ = 0, cnt = 0;
-    for (let j = 0; j <= rows; j++) {
-      const row = [];
-      // Cumulative row offset: even j shifts +vx, odd j shifts -vx
-      const xShiftRow = (j % 2 === 1 ? 1 : 0) * (bLen * vx);
-      const yRow = j * (bLen * vy);
-      for (let i = 0; i <= cols; i++) {
-        const x = i * (aLen * cosPhi) + xShiftRow;
-        const z = (i % 2 === 1 ? 1 : 0) * (aLen * sinPhi);
-        const p = v3(x, yRow, z);
-        row.push(p);
-        sumX += p.x; sumY += p.y; sumZ += p.z; cnt++;
-      }
-      grid.push(row);
-    }
-
-    // Center the Miura-ori sheet smoothly at the origin
-    const cx = sumX / cnt, cy = sumY / cnt, cz = sumZ / cnt;
-    for (let j = 0; j <= rows; j++) {
-      for (let i = 0; i <= cols; i++) {
-        grid[j][i] = v3(grid[j][i].x - cx, grid[j][i].y - cy, grid[j][i].z - cz);
-      }
-    }
-
-    const faces = [];
-    const guides = [];
-    for (let j = 0; j < rows; j++) {
-      for (let i = 0; i < cols; i++) {
-        const p00 = grid[j][i], p10 = grid[j][i + 1], p11 = grid[j + 1][i + 1], p01 = grid[j + 1][i];
-        faces.push(advFace([p00, p10, p11, p01], (i + j) * 0.05));
-      }
-    }
-    // Show crisp alternating mountain/valley crease guides on interior lines
-    for (let j = 1; j < rows; j++) {
-      for (let i = 0; i < cols; i++) {
-        guides.push({ p1: grid[j][i], p2: grid[j][i + 1], type: (i + j) % 2 === 0 ? 'mountain' : 'valley' });
-      }
-    }
-    for (let i = 1; i < cols; i++) {
-      for (let j = 0; j < rows; j++) {
-        guides.push({ p1: grid[j][i], p2: grid[j + 1][i], type: i % 2 === 1 ? 'mountain' : 'valley' });
-      }
-    }
-
-    // Build accurate 2D Crease Pattern
-    const creases = [];
-    for (let i = 1; i < cols; i++) {
-      creases.push({ u1: i / cols, v1: 0, u2: i / cols, v2: 1, type: i % 2 === 1 ? 'mountain' : 'valley' });
-    }
-    for (let j = 1; j < rows; j++) {
-      for (let i = 0; i < cols; i++) {
-        const u1 = i / cols, u2 = (i + 1) / cols;
-        const v1 = j / rows + (i % 2 === 1 ? 0.06 : -0.06);
-        const v2 = j / rows + ((i + 1) % 2 === 1 ? 0.06 : -0.06);
-        creases.push({ u1, v1, u2, v2, type: (i + j) % 2 === 0 ? 'mountain' : 'valley' });
-      }
-    }
-
-    return { faces, creases, guides: stepIdx < 2 ? guides : [] };
+    const faces = MIURA_PANELS.map((panel) => {
+      const o = grid(panel.i, panel.j), a = grid(panel.i + 1, panel.j), b = grid(panel.i, panel.j + 1);
+      const at = (k, s, r) => o[k] + s * (a[k] - o[k]) + r * (b[k] - o[k]) - mid[k];
+      return { pts: panel.spots.map(q => v3(at('x', q.s, q.t), at('y', q.s, q.t), at('z', q.s, q.t))), uvs: panel.uvs, layer: 0 };
+    });
+    return { faces, creases: MIURA_CREASES, guides: stepIdx < 2 ? creaseGuides(faces, MIURA_CREASES) : [] };
   },
 };
 
+/** Fold lines of the flat sheet, drawn where they are now */
+function creaseGuides(faces, creases) {
+  const spot = (u, v) => {
+    for (const f of faces) {
+      const k = f.uvs.findIndex(q => Math.abs(q.u - u) < 1e-6 && Math.abs(q.v - v) < 1e-6);
+      if (k >= 0) return f.pts[k];
+    }
+    return null;
+  };
+  return creases.map(c => ({ p1: spot(c.u1, c.v1), p2: spot(c.u2, c.v2), type: c.type })).filter(g => g.p1 && g.p2);
+}
+
 // ============================================================================
-// 11. 스퀘어 트위스트 (Square Twist Tessellation) — 3D Rotational Fold
+// Square twist: the middle square turns and the four pleats close around it
 // ============================================================================
+const TWIST_H = 0.3; // half diagonal of the middle square on a 2 × 2 sheet, and the width of each pleat
+// Stiff panels cannot make this fold: it only moves when every corner piece and every pleat also bends
+// along one diagonal. With those bends all edge lengths stay exact; solved once for a turning sheet:
+// [turn in degrees, end of the pleat on its near side (x y z), on its far side (x y z), sheet corner (x = y, z)]
+const TWIST_PATH = [
+  [0, 0.3, 1, 0, 0, 1, 0, 1, 0],
+  [1, 0.2957, 0.9935, 0.05, 0.0057, 0.9885, 0.1264, 0.994, 0.0996],
+  [2, 0.2904, 0.9845, 0.1, 0.0058, 0.9723, 0.1943, 0.9903, 0.1083],
+  [3, 0.286, 0.9762, 0.1267, 0.0075, 0.9583, 0.2368, 0.9859, 0.1255],
+  [5, 0.2795, 0.9573, 0.18, 0.0075, 0.9294, 0.3035, 0.9781, 0.1417],
+  [7, 0.2732, 0.9404, 0.212, 0.0086, 0.9041, 0.3487, 0.9702, 0.1553],
+  [9, 0.2692, 0.9225, 0.244, 0.0078, 0.8797, 0.3848, 0.963, 0.16],
+  [12, 0.2642, 0.8978, 0.278, 0.007, 0.8477, 0.424, 0.9523, 0.1618],
+  [15, 0.2614, 0.8743, 0.305, 0.0055, 0.8197, 0.4517, 0.9421, 0.1566],
+  [18, 0.2628, 0.8503, 0.332, 0.0029, 0.7951, 0.4713, 0.9323, 0.1446],
+  [22, 0.2674, 0.8205, 0.36, 0.0006, 0.7684, 0.487, 0.919, 0.1242],
+  [26, 0.2738, 0.7935, 0.38, 0, 0.7479, 0.494, 0.9056, 0.1003],
+  [30, 0.2846, 0.7662, 0.4, 0.0019, 0.7326, 0.4945, 0.8917, 0.0748],
+  [35, 0.297, 0.7371, 0.4133, 0.0071, 0.7193, 0.4884, 0.8738, 0.0411],
+  [40, 0.3128, 0.7078, 0.4267, 0.0171, 0.7113, 0.4767, 0.8553, 0.0096],
+  [45, 0.3302, 0.6781, 0.44, 0.0323, 0.7071, 0.4612, 0.8366, -0.0166],
+  [50, 0.347, 0.6481, 0.4533, 0.0527, 0.7052, 0.4429, 0.818, -0.0359],
+  [55, 0.3614, 0.6182, 0.4667, 0.0775, 0.7044, 0.4223, 0.8, -0.0478],
+  [60, 0.3712, 0.5891, 0.48, 0.1059, 0.7037, 0.3997, 0.7827, -0.0521],
+  [65, 0.373, 0.5584, 0.5, 0.1398, 0.7016, 0.377, 0.7668, -0.0399],
+  [70, 0.361, 0.5322, 0.52, 0.1758, 0.6982, 0.3521, 0.7517, -0.0177],
+  [74, 0.3366, 0.5185, 0.5333, 0.2051, 0.6948, 0.3293, 0.7401, 0.006],
+  [77, 0.3047, 0.5152, 0.54, 0.2274, 0.6917, 0.31, 0.7315, 0.0291],
+  [79, 0.2743, 0.5187, 0.54, 0.2421, 0.6896, 0.2956, 0.7258, 0.0467],
+  [80, 0.2515, 0.5223, 0.54, 0.2506, 0.6877, 0.2898, 0.7226, 0.0627],
+  [81, 0.2292, 0.5286, 0.535, 0.2579, 0.6866, 0.2816, 0.7196, 0.0734],
+  [82, 0.1855, 0.5386, 0.53, 0.2692, 0.6825, 0.2804, 0.7152, 0.1078],
+];
+const TWIST_CREASES = (() => {
+  const list = [], uv = (x, y) => [(x + 1) / 2, (y + 1) / 2];
+  const add4 = (x1, y1, x2, y2, type) => {
+    for (let k = 0; k < 4; k++) {
+      const [u1, v1] = uv(x1, y1), [u2, v2] = uv(x2, y2);
+      list.push({ u1, v1, u2, v2, type });
+      [x1, y1, x2, y2] = [-y1, x1, -y2, x2];
+    }
+  };
+  add4(TWIST_H, 0, 0, TWIST_H, 'mountain');
+  add4(TWIST_H, 0, TWIST_H, 1, 'valley');
+  add4(0, TWIST_H, 0, 1, 'mountain');
+  return list;
+})();
+
+function twistFaces(turn) {
+  let k = 1;
+  while (k < TWIST_PATH.length - 1 && TWIST_PATH[k][0] < turn) k++;
+  const a = TWIST_PATH[k - 1], b = TWIST_PATH[k], w = (turn - a[0]) / (b[0] - a[0]);
+  const q = a.map((v, i) => v + (b[i] - v) * w);
+  const r = turn * Math.PI / 180, h = TWIST_H;
+  // One quarter of the sheet; the other three follow by turning it
+  const quarter = (V, A, B, Q) => {
+    const back = (p) => v3(p.y, -p.x, p.z), on = (p) => v3(-p.y, p.x, p.z);
+    const E = back(B), V2 = on(V);
+    return [[V, E, Q], [V, Q, A], [V, A, B], [V, B, V2]];
+  };
+  const now = quarter(v3(h * Math.cos(r), -h * Math.sin(r), 0), v3(q[1], q[2], -q[3]), v3(q[4], q[5], -q[6]), v3(q[7], q[7], -q[8]));
+  const flat = quarter(v3(h, 0, 0), v3(h, 1, 0), v3(0, 1, 0), v3(1, 1, 0));
+  const uvOf = (p) => ({ u: (p.x + 1) / 2, v: (p.y + 1) / 2 });
+  const spin = (p, n) => { for (; n > 0; n--) p = v3(-p.y, p.x, p.z); return p; };
+  const faces = [{ pts: [0, 1, 2, 3].map(n => spin(now[0][0], n)), uvs: [0, 1, 2, 3].map(n => uvOf(spin(flat[0][0], n))), layer: 0 }];
+  for (let n = 0; n < 4; n++) {
+    now.forEach((tri, i) => faces.push({ pts: tri.map(p => spin(p, n)), uvs: flat[i].map(p => uvOf(spin(p, n))), layer: 0 }));
+  }
+  return faces;
+}
+
 const SQUARE_TWIST_TECHNIQUE = {
   id: 'tech-twist',
   category: 'technique',
@@ -933,93 +509,30 @@ const SQUARE_TWIST_TECHNIQUE = {
   enName: 'Square Twist Tessellation',
   badge: '테셀레이션 기법',
   difficulty: '고급',
-  summary: '중앙 사각형을 90° 비틀어 회전시키면서 사방으로 뻗은 4개의 계단 주름을 바람개비처럼 동시에 납작하게 접는 대표 테셀레이션 기법입니다.',
-  symbol: '중앙 사각형 90° 회전 + 4방향 평행 주름',
+  summary: '가운데 사각형을 비틀면 사방으로 뻗은 4개의 주름이 바람개비처럼 함께 감기는 대표 테셀레이션 기법입니다. 종이접기 장미의 심지가 이렇게 만들어집니다.',
+  symbol: '중앙 사각형 회전 + 4방향 평행 주름',
   usage: '기하학 테셀레이션, 조명 갓, 패턴 아트, 장미 베이스',
-  defaultCamera: { yaw: 0.36, pitch: 0.56, distance: 4.8 },
+  defaultCamera: { yaw: 0.36, pitch: 0.7 },
+  paper: SQUARE_SHEET,
   steps: [
-    { label: '4×4 격자 및 회전선 준비', technique: '격자 예비선', desc: '중앙 사각형과 4방향 방사형 주름선을 정사각형 종이 위에 배치합니다.' },
-    { label: '중앙 사각형 3D 비틀어 올리기', technique: '스퀘어 트위스트', desc: '중앙 사각형이 입체적으로 살짝 떠오르며 45° 회전하고 4개의 주름 팔이 함께 접힙니다.' },
-    { label: '바람개비 트위스트 납작 완성', technique: '트위스트 마감', desc: '중앙 사각형이 90° 회전을 마치고 4방향 주름이 바람개비 형태로 납작하게 완성됩니다!' },
+    { label: '사각형과 주름 예비선', technique: '예비선', desc: '가운데 사각형과 사방으로 뻗은 주름 네 쌍의 선을 만듭니다. 살짝 비틀어 선을 살립니다.' },
+    { label: '가운데 사각형 비틀기', technique: '스퀘어 트위스트', desc: '가운데 사각형을 돌리면 네 주름이 한꺼번에 접히면서 모서리들이 아래로 모입니다.' },
+    { label: '감아서 조이기', technique: '트위스트 마감', desc: '끝까지 비틀면 네 주름이 사각형 둘레를 감아 장미 심지처럼 입체로 조여집니다.' },
   ],
   evaluate(stepIdx, t) {
     const e = easeInOutCubic(t);
-    const twistT = stepIdx === 0 ? 0.05 * Math.sin(Math.PI * e) : stepIdx === 1 ? 0.52 * e : 0.52 + 0.48 * e;
-
-    // Exact 4-fold symmetric Square Twist kinematics!
-    // Central square half-size s = 0.36 rotates by angle theta = (pi/2) * twistT around Z and lifts slightly in Z!
-    const s = 0.38;
-    const outerR = 1.05;
-    const theta = (Math.PI * 0.5) * twistT;
-    const liftZ = 0.36 * Math.sin(Math.PI * twistT);
-
-    // 4 inner corners of rotating central square (initially at (+-s, +-s))
-    const C_init = [v3(s, s, 0), v3(-s, s, 0), v3(-s, -s, 0), v3(s, -s, 0)];
-    const C = C_init.map(p => {
-      const r = rotateAroundAxis(p, v3(0, 0, 0), v3(0, 0, 1), theta);
-      return v3(r.x, r.y, liftZ);
-    });
-
-    // As the central square twists 90 deg, the 4 outer corner squares translate inward toward the center by delta = 2*s*twistT!
-    // Wait: check exact outer square size! Each outer square has side (outerR - s) = 0.67.
-    // At twistT=0: corner 0 sits on [s, outerR] x [s, outerR].
-    // At twistT=1: the 4 pleat arms fold completely under the central square, so the 4 outer squares meet snugly around the twisted square!
-    const shrink = s * 1.15 * twistT;
-    const faces = [];
-    const guides = [];
-
-    // Central rotating square (top layer!)
-    faces.push(advFace([C[0], C[1], C[2], C[3]], 4));
-
-    for (let k = 0; k < 4; k++) {
-      const nk = (k + 1) % 4;
-      const baseAng = k * (Math.PI * 0.5);
-      const rotK = (x, y, z = 0) => {
-        const ca = Math.cos(baseAng), sa = Math.sin(baseAng);
-        return v3(x * ca - y * sa, x * sa + y * ca, z);
-      };
-
-      // Outer corner quadrant k (translates rigidly inward without rotating!)
-      const qMin = s - shrink * 0.55;
-      const qMax = outerR - shrink * 0.55;
-      const Q0 = rotK(qMin, qMin, 0);
-      const Q1 = rotK(qMax, qMin, 0);
-      const Q2 = rotK(qMax, qMax, 0);
-      const Q3 = rotK(qMin, qMax, 0);
-      faces.push(advFace([Q0, Q1, Q2, Q3], 0));
-
-      // Pleat bridge arm connecting central square edge C[k]..C[nk] to outer quadrants!
-      const Q_next = rotK(-qMin, qMin, 0);
-      const Q_nextOut = rotK(-qMin, qMax, 0);
-      const pleatRidge = lerp3(C[k], Q3, 0.5);
-      const pleatZ = -0.14 * Math.sin(Math.PI * twistT);
-      const M1 = v3(pleatRidge.x, pleatRidge.y, pleatZ);
-      const M2 = v3((C[nk].x + Q_nextOut.x) * 0.5, (C[nk].y + Q_nextOut.y) * 0.5, pleatZ);
-
-      faces.push(advFace([C[k], C[nk], M2, M1], 2));
-      faces.push(advFace([M1, M2, Q_nextOut, Q3], -1));
-
-      guides.push({ p1: C[k], p2: C[nk], type: 'mountain' });
-      guides.push({ p1: C[k], p2: Q3, type: 'valley' });
-    }
-
-    const creases = [
-      { u1: 0.32, v1: 0.32, u2: 0.68, v2: 0.32, type: 'mountain' },
-      { u1: 0.68, v1: 0.32, u2: 0.68, v2: 0.68, type: 'mountain' },
-      { u1: 0.68, v1: 0.68, u2: 0.32, v2: 0.68, type: 'mountain' },
-      { u1: 0.32, v1: 0.68, u2: 0.32, v2: 0.32, type: 'mountain' },
-      { u1: 0.68, v1: 0.68, u2: 1, v2: 0.68, type: 'valley' },
-      { u1: 0.32, v1: 0.68, u2: 0.32, v2: 1, type: 'valley' },
-      { u1: 0.32, v1: 0.32, u2: 0, v2: 0.32, type: 'valley' },
-      { u1: 0.68, v1: 0.32, u2: 0.68, v2: 0, type: 'valley' },
-    ];
-
-    return { faces, creases, guides: stepIdx < 2 ? guides : [] };
+    const turn = stepIdx === 0 ? 15 * Math.sin(Math.PI * e) : stepIdx === 1 ? 42 * e : 42 + 40 * e;
+    const faces = twistFaces(Math.max(0, turn));
+    // Keep the sheet centred while its corners drop
+    const z = faces.flatMap(f => f.pts.map(p => p.z));
+    const lift = -(Math.min(...z) + Math.max(...z)) / 2;
+    for (const f of faces) f.pts = f.pts.map(p => v3(p.x, p.y, p.z + lift));
+    return { faces, creases: TWIST_CREASES, guides: stepIdx < 2 ? creaseGuides(faces, TWIST_CREASES) : [] };
   },
 };
 
 // ============================================================================
-// 12. 접었다 펴기 · 기준 격자 (Pre-crease & Reference Grid — Planar)
+// Pre-crease & reference grid
 // ============================================================================
 const PRECREASE_GRID_TECHNIQUE = {
   id: 'tech-precrease',
@@ -1032,7 +545,7 @@ const PRECREASE_GRID_TECHNIQUE = {
   summary: '복잡한 작품을 접기 전에 종이를 접었다 다시 펴서 정확한 1/2·1/4·대각선 기준 주름(전개도 뼈대)을 새기는 필수 준비 기술입니다.',
   symbol: '양방향 화살표 (접었다 펴기)',
   usage: '모든 기본형, 4등분/8등분 박스 플리팅, 테셀레이션',
-  defaultCamera: { yaw: 0.32, pitch: 0.44, distance: 4.5 },
+  defaultCamera: { yaw: 0.32, pitch: 0.44 },
   paper: { width: 2, height: 2, rotationDeg: 0 },
   steps: [
     { type: 'precrease', p1: [0, -1], p2: [0, 1], side: -1, label: '세로 1/2 기준선 새기기', technique: '접었다 펴기', desc: '오른쪽 절반을 접었다 펴서 정확한 세로 중심선을 만듭니다.' },
@@ -1042,19 +555,21 @@ const PRECREASE_GRID_TECHNIQUE = {
   ],
 };
 
-export function getAdvancedTechniques(buildPreliminaryBaseMesh) {
-  return {
-    PRECREASE_GRID_TECHNIQUE,
-    OUTSIDE_REVERSE_TECHNIQUE,
-    CRIMP_FOLD_TECHNIQUE,
-    SWIVEL_FOLD_TECHNIQUE,
-    OPEN_SINK_TECHNIQUE,
-    CLOSED_SINK_TECHNIQUE,
-    POCKET_TUCK_TECHNIQUE,
-    WATERBOMB_BASE_TECHNIQUE,
-    PRELIMINARY_BASE_TECHNIQUE: createPreliminaryBaseTechnique(buildPreliminaryBaseMesh),
-    INFLATE_3D_TECHNIQUE,
-    MIURA_ORI_TECHNIQUE,
-    SQUARE_TWIST_TECHNIQUE,
-  };
-}
+export const TECHNIQUE_LESSONS = {
+  PRECREASE_GRID_TECHNIQUE,
+  PRELIMINARY_BASE_TECHNIQUE,
+  WATERBOMB_BASE_TECHNIQUE,
+  SQUASH_FOLD_TECHNIQUE,
+  PETAL_FOLD_TECHNIQUE,
+  INSIDE_REVERSE_TECHNIQUE,
+  OUTSIDE_REVERSE_TECHNIQUE,
+  RABBIT_EAR_TECHNIQUE,
+  CRIMP_FOLD_TECHNIQUE,
+  SWIVEL_FOLD_TECHNIQUE,
+  OPEN_SINK_TECHNIQUE,
+  CLOSED_SINK_TECHNIQUE,
+  POCKET_TUCK_TECHNIQUE,
+  INFLATE_3D_TECHNIQUE,
+  MIURA_ORI_TECHNIQUE,
+  SQUARE_TWIST_TECHNIQUE,
+};

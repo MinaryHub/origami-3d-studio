@@ -1133,6 +1133,34 @@ export function initOrigamiStudio() {
     return Math.max(1.25, Math.min(6.4, radius * factor));
   }
 
+  /** How far the paper reaches from its middle during each step of the open library work, and at its end. */
+  let librarySizes = { key: null, sheet: 1.414, steps: [] };
+  function getLibrarySizes() {
+    const model = getActiveModel();
+    const key = state.compiledPlanar || model;
+    if (librarySizes.key === key) return librarySizes;
+    const reach = (pos) => {
+      const { faces } = evaluateAtPos(pos), c = computePaperBounds(faces).center;
+      return Math.max(0.24, ...faces.flatMap(f => f.pts.map(q => Math.hypot(q.x - c.x, q.y - c.y, (q.z || 0) - c.z))));
+    };
+    const steps = model.steps.map((_, i) => Math.max(reach(i), reach(i + 0.5), reach(i + 0.9999)));
+    steps.push(reach(model.steps.length));
+    librarySizes = { key, sheet: reach(0), steps };
+    return librarySizes;
+  }
+
+  /** Viewing distance for a moment of a library work: the eye leans in as the model gets smaller. */
+  function libraryDistanceAt(pos) {
+    const { sheet, steps } = getLibrarySizes();
+    const size = steps[Math.max(0, Math.min(steps.length - 1, Math.floor(pos + 1e-6)))];
+    return Math.max(1.6, Math.min(6.4, 3.45 * sheet * Math.pow(size / sheet, 0.72)));
+  }
+
+  /** Distance that shows the paper on screen well, before the user's own zoom. */
+  function comfortableDistance(bounds = getCurrentPaperBounds()) {
+    return state.mode === 'free' ? idealDistanceForRadius(bounds.radius) : libraryDistanceAt(state.playPos);
+  }
+
   function getCurrentPaperBounds() {
     const frame = evaluateAtPos(state.playPos);
     return computePaperBounds(frame.faces);
@@ -1281,7 +1309,7 @@ export function initOrigamiStudio() {
     const model = getActiveModel();
     const bounds = getCurrentPaperBounds();
     if (model.defaultCamera) {
-      state.targetCamera = { ...model.defaultCamera, target: bounds.center };
+      state.targetCamera = { ...model.defaultCamera, distance: comfortableDistance(bounds), target: bounds.center };
     }
     if (isMobileViewport()) closeSheet();
     syncUI();
@@ -1324,7 +1352,7 @@ export function initOrigamiStudio() {
       state.playing = state.savedLibPlaying;
       state.stepHoldTimer = 0;
       const bounds = getCurrentPaperBounds();
-      if (m.defaultCamera) state.targetCamera = { ...m.defaultCamera, target: bounds.center };
+      if (m.defaultCamera) state.targetCamera = { ...m.defaultCamera, distance: comfortableDistance(bounds), target: bounds.center };
     }
     if (isMobileViewport()) closeSheet();
     syncUI();
@@ -4856,7 +4884,10 @@ export function initOrigamiStudio() {
       const scr = projectHandPath(path, lastCam, w, h);
       const far = scr.reduce((m, q) => (Math.hypot(q.x - scr[0].x, q.y - scr[0].y) > Math.hypot(m.x - scr[0].x, m.y - scr[0].y) ? q : m), scr[0]);
       const reach = { x: far.x - scr[0].x, y: far.y - scr[0].y };
-      return Math.hypot(reach.x, reach.y) > 26 ? { path, t: path.samples[0].t, far: reach } : null;
+      // Its way may set out in quite another direction (a wing tip swinging over)
+      const next = scr.find(q => Math.hypot(q.x - scr[0].x, q.y - scr[0].y) > 14) || far;
+      const setOut = { x: next.x - scr[0].x, y: next.y - scr[0].y };
+      return Math.hypot(reach.x, reach.y) > 26 ? { path, t: path.samples[0].t, far: reach, setOut } : null;
     };
     // 1. The glowing corner, 2. the spot actually touched, 3. the closest corner that moves in this step
     const grip = isMobileViewport() ? 40 : 30;
@@ -4876,11 +4907,9 @@ export function initOrigamiStudio() {
       const got = follow(n.face, n.p, n.uv);
       return got && { ...got, offX: n.q.x - sx, offY: n.q.y - sy };
     };
-    for (const n of near) {
-      if (n.d >= 0) break;
-      const got = fromCorner(n);
-      if (got) return got;
-    }
+    // (sheets meeting there may part to different sides: the hand then goes with the one moving its way)
+    const ways = near.filter(n => n.d < 0).map(fromCorner).filter(Boolean);
+    if (ways.length) return { ...ways[0], ways };
     const face = pickFrontMostFaceAt(sx, sy);
     if (face) {
       const p = screenToPlane(sx, sy, w, h, lastCam, face.pts[0], polyNormal(face.pts));
@@ -4908,7 +4937,13 @@ export function initOrigamiStudio() {
 
   function movePracticePull(x, y, w, h) {
     const pull = state.practice.pull;
-    const hit = closestOnHandPath(projectHandPath(pull.path, lastCam, w, h), x + pull.offX, y + pull.offY, pull.goal ?? pull.t, 1);
+    const on = (path) => closestOnHandPath(projectHandPath(path, lastCam, w, h), x + pull.offX, y + pull.offY, pull.goal ?? pull.t, 1);
+    let hit = on(pull.path);
+    // Sheets that set out together and part later: the finger decides which one it is carrying
+    for (const way of pull.ways || []) {
+      const other = way.path === pull.path ? null : on(way.path);
+      if (other && other.distPx < hit.distPx - 6) { pull.path = way.path; hit = other; }
+    }
     if (Number.isFinite(hit.distPx)) pull.goal = hit.t;
   }
 
@@ -5398,10 +5433,7 @@ export function initOrigamiStudio() {
       if (!twoFingerTap || twoFingerTap.moved || maxFingerMove > 5 || distDelta > 5) {
         const ratio = pinchStartDist / curDist;
         state.camera.distance = Math.max(1.05, Math.min(8.4, pinchStartCamDist * ratio));
-        if (state.mode === 'free') {
-          const ideal = idealDistanceForRadius(getCurrentPaperBounds().radius);
-          state.userZoomScale = Math.max(0.55, Math.min(2.2, state.camera.distance / ideal));
-        }
+        state.userZoomScale = Math.max(0.55, Math.min(2.2, state.camera.distance / comfortableDistance()));
         const midX = (pts[0].x + pts[1].x) * 0.5;
         const midY = (pts[0].y + pts[1].y) * 0.5;
         state.camera.yaw -= (midX - pinchMidX) * 0.008;
@@ -5565,13 +5597,15 @@ export function initOrigamiStudio() {
       const dx = x - dragStartX, dy = y - dragStartY;
       if (Math.hypot(dx, dy) > 6) dragMoved = true;
       if (practicePullPending && Math.hypot(dx, dy) > 8) {
-        const pull = practicePullPending;
+        const angleOff = (q) => Math.min(handAngleBetween(dx, dy, q.far.x, q.far.y), handAngleBetween(dx, dy, q.setOut.x, q.setOut.y));
+        const ways = practicePullPending.ways || [practicePullPending];
+        const pull = ways.reduce((a, b) => (angleOff(b) < angleOff(a) - 1 ? b : a));
         practicePullPending = null;
         // Moving the way the paper moves carries it; moving along the dashed line traces it
-        const off = handAngleBetween(dx, dy, pull.far.x, pull.far.y);
+        const off = angleOff(pull);
         if (off < 62 || state.practice.guides.length === 0 || state.practice.guides[0].type === 'action') {
           gestureMode = 'practice-pull';
-          state.practice.pull = pull;
+          state.practice.pull = { ...pull, ways };
           state.practice.strokeStart = null;
           state.practice.strokeEnd = null;
           canvas.style.cursor = 'grabbing';
@@ -6169,10 +6203,7 @@ export function initOrigamiStudio() {
     e.preventDefault();
     state.targetCamera = null;
     state.camera.distance = Math.max(1.05, Math.min(8.4, state.camera.distance * (1 + e.deltaY * 0.001)));
-    if (state.mode === 'free') {
-      const ideal = idealDistanceForRadius(getCurrentPaperBounds().radius);
-      state.userZoomScale = Math.max(0.55, Math.min(2.2, state.camera.distance / ideal));
-    }
+    state.userZoomScale = Math.max(0.55, Math.min(2.2, state.camera.distance / comfortableDistance()));
   }, { passive: false });
 
   window.addEventListener('keydown', (e) => {
@@ -6274,15 +6305,15 @@ export function initOrigamiStudio() {
     } else if (key === 'r') {
       resetCameraView(true);
     } else if (key === '1') {
-      applyCameraPreset(0.52, 0.38, 4.7);
+      applyCameraPreset(0.52, 0.38);
     } else if (key === '2') {
-      applyCameraPreset(0.0, deskPitchOr(0.02), 4.4, 'front');
+      applyCameraPreset(0.0, deskPitchOr(0.02), 'front');
     } else if (key === '3') {
-      applyCameraPreset(1.48, 0.22, 4.7);
+      applyCameraPreset(1.48, 0.22);
     } else if (key === '4') {
-      applyCameraPreset(0.0, 1.32, 4.8);
+      applyCameraPreset(0.0, 1.32);
     } else if (key === '5') {
-      applyCameraPreset(Math.PI, deskPitchOr(0.04), 4.4, 'back');
+      applyCameraPreset(Math.PI, deskPitchOr(0.04), 'back');
     } else if (state.mode === 'free') {
       if (key === 'h') { setInteractMode('hand'); }
       else if (key === 'd') { setInteractMode('smart'); }
@@ -7796,10 +7827,10 @@ export function initOrigamiStudio() {
         state.camera.target.y += (bounds.center.y - state.camera.target.y) * kCenter;
         state.camera.target.z += (bounds.center.z - state.camera.target.z) * kCenter;
 
-        // In Free Studio, smoothly keep the paper comfortably sized even after many consecutive folds
-        if (state.mode === 'free' && gestureMode !== 'pinch') {
-          const desiredDist = Math.max(1.05, Math.min(8.4, idealDistanceForRadius(bounds.radius) * state.userZoomScale));
-          const kDist = 1 - Math.exp(-dt * 5.0);
+        // Smoothly keep the paper comfortably sized even after many consecutive folds
+        if (gestureMode !== 'pinch') {
+          const desiredDist = Math.max(1.05, Math.min(8.4, comfortableDistance(bounds) * state.userZoomScale));
+          const kDist = 1 - Math.exp(-dt * (state.mode === 'free' ? 5.0 : 2.4));
           state.camera.distance += (desiredDist - state.camera.distance) * kDist;
         }
       }
@@ -8246,7 +8277,8 @@ export function initOrigamiStudio() {
     const totalFrames = schedule.length;
     const initBounds = computePaperBounds(evaluateAtPos(0).faces);
     const gifTarget = { x: initBounds.center.x, y: initBounds.center.y, z: initBounds.center.z };
-    let gifDist = state.mode === 'free' ? idealDistanceForRadius(initBounds.radius) : baseDist;
+    const startDist = state.mode === 'free' ? idealDistanceForRadius(initBounds.radius) : libraryDistanceAt(0) * state.userZoomScale;
+    let gifDist = startDist;
 
     const finalizeGifBytes = (bytes) => {
       if (state.gifCancel) return;
@@ -8276,12 +8308,8 @@ export function initOrigamiStudio() {
       gifTarget.x += (fb.center.x - gifTarget.x) * 0.28;
       gifTarget.y += (fb.center.y - gifTarget.y) * 0.28;
       gifTarget.z += (fb.center.z - gifTarget.z) * 0.28;
-      if (state.mode === 'free') {
-        const targetD = idealDistanceForRadius(fb.radius) * (item.dist / Math.max(0.1, baseDist));
-        gifDist += (targetD - gifDist) * 0.24;
-      } else {
-        gifDist = item.dist;
-      }
+      const fitD = state.mode === 'free' ? idealDistanceForRadius(fb.radius) : libraryDistanceAt(item.pos) * state.userZoomScale;
+      gifDist += (fitD * (item.dist / Math.max(0.1, baseDist)) - gifDist) * 0.24;
       renderOrigami3D(offCtx, gw, gh, frameData, {
         camera: { yaw: item.yaw, pitch: item.pitch, distance: gifDist, target: { ...gifTarget } },
         frontColor: state.frontColor,
@@ -8369,7 +8397,7 @@ export function initOrigamiStudio() {
       gifTarget.x = initBounds.center.x;
       gifTarget.y = initBounds.center.y;
       gifTarget.z = initBounds.center.z;
-      gifDist = state.mode === 'free' ? idealDistanceForRadius(initBounds.radius) : baseDist;
+      gifDist = startDist;
     }
 
     // Main-thread fallback (e.g. strict CSP / sandbox blocking Blob Workers)
@@ -8444,7 +8472,7 @@ export function initOrigamiStudio() {
     const baseDist = state.camera.distance;
     const initBounds = computePaperBounds(evaluateAtPos(0).faces);
     const vidTarget = { x: initBounds.center.x, y: initBounds.center.y, z: initBounds.center.z };
-    let vidDist = state.mode === 'free' ? idealDistanceForRadius(initBounds.radius) : baseDist;
+    let vidDist = state.mode === 'free' ? idealDistanceForRadius(initBounds.radius) : libraryDistanceAt(0) * state.userZoomScale;
     const totalAnimSteps = Math.max(1, totalSteps);
     const startTs = performance.now();
 
@@ -8489,12 +8517,8 @@ export function initOrigamiStudio() {
       vidTarget.x += (fb.center.x - vidTarget.x) * 0.28;
       vidTarget.y += (fb.center.y - vidTarget.y) * 0.28;
       vidTarget.z += (fb.center.z - vidTarget.z) * 0.28;
-      if (state.mode === 'free') {
-        const targetD = idealDistanceForRadius(fb.radius) * (dist / Math.max(0.1, baseDist));
-        vidDist += (targetD - vidDist) * 0.24;
-      } else {
-        vidDist = dist;
-      }
+      const fitD = state.mode === 'free' ? idealDistanceForRadius(fb.radius) : libraryDistanceAt(pos) * state.userZoomScale;
+      vidDist += (fitD * (dist / Math.max(0.1, baseDist)) - vidDist) * 0.24;
 
       renderOrigami3D(vCtx, vw, vh, frameData, {
         camera: { yaw, pitch, distance: vidDist, target: { ...vidTarget } },
@@ -8655,32 +8679,31 @@ export function initOrigamiStudio() {
   }
 
   // Camera presets (always re-center & auto-frame the current paper!)
-  function applyCameraPreset(yaw, pitch, fallbackDist, presetKey = '') {
+  function applyCameraPreset(yaw, pitch, presetKey = '') {
     state.autoOrbit = false;
     state.activeCamPreset = presetKey;
     state.userZoomScale = 1.0;
     const bounds = getCurrentPaperBounds();
-    const dist = state.mode === 'free' ? idealDistanceForRadius(bounds.radius) : fallbackDist;
-    state.targetCamera = { yaw, pitch, distance: dist, target: bounds.center };
+    state.targetCamera = { yaw, pitch, distance: comfortableDistance(bounds), target: bounds.center };
     syncCamButtons();
   }
   function resetCameraView(notify = false) {
     if (state.mode === 'free') {
       const home = getFreeHomeView();
-      applyCameraPreset(home.yaw, home.pitch, 4.4, 'front');
+      applyCameraPreset(home.yaw, home.pitch, 'front');
     } else {
       const m = getActiveModel();
-      const c = m.defaultCamera || { yaw: 0.52, pitch: 0.38, distance: 4.7 };
-      applyCameraPreset(c.yaw, c.pitch, c.distance, '3d');
+      const c = m.defaultCamera || { yaw: 0.52, pitch: 0.38 };
+      applyCameraPreset(c.yaw, c.pitch, '3d');
     }
     if (notify) showToast(t('toastCamReset'), 1400);
   }
-  $('cam-3d').addEventListener('click', () => applyCameraPreset(0.52, 0.38, 4.7, '3d'));
+  $('cam-3d').addEventListener('click', () => applyCameraPreset(0.52, 0.38, '3d'));
   const deskPitchOr = (pitch) => (state.mode === 'free' && isHandMode() ? HAND_HOME_PITCH : pitch);
-  $('cam-front').addEventListener('click', () => applyCameraPreset(0.0, deskPitchOr(0.02), 4.4, 'front'));
-  if ($('cam-back')) $('cam-back').addEventListener('click', () => applyCameraPreset(Math.PI, deskPitchOr(0.04), 4.4, 'back'));
-  $('cam-side').addEventListener('click', () => applyCameraPreset(1.48, 0.22, 4.7, 'side'));
-  $('cam-top').addEventListener('click', () => applyCameraPreset(0.0, 1.32, 4.8, 'top'));
+  $('cam-front').addEventListener('click', () => applyCameraPreset(0.0, deskPitchOr(0.02), 'front'));
+  if ($('cam-back')) $('cam-back').addEventListener('click', () => applyCameraPreset(Math.PI, deskPitchOr(0.04), 'back'));
+  $('cam-side').addEventListener('click', () => applyCameraPreset(1.48, 0.22, 'side'));
+  $('cam-top').addEventListener('click', () => applyCameraPreset(0.0, 1.32, 'top'));
   $('cam-spin').addEventListener('click', () => { state.autoOrbit = !state.autoOrbit; syncCamButtons(); });
 
   // Playback controls
@@ -9346,5 +9369,13 @@ export function initOrigamiStudio() {
   } else {
     selectLibraryModel('model-crane', true);
   }
+  // The step card grows with its text: the quick actions below it follow (mobile)
+  if (typeof ResizeObserver !== 'undefined' && $('work-card')) {
+    const card = $('work-card'), stage = card.closest('.canvas-stage');
+    const place = () => stage.style.setProperty('--work-card-bottom', `${Math.round(card.getBoundingClientRect().bottom - stage.getBoundingClientRect().top)}px`);
+    new ResizeObserver(place).observe(card);
+    place();
+  }
+
   requestAnimationFrame(tick);
 }

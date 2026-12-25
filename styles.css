@@ -2461,8 +2461,8 @@ details.panel-fold > summary:hover { background: var(--background, #faf6f0); }
 details.panel-fold > summary > span:first-child { flex: 1; }
 details.panel-fold > summary .fold-summary { margin-left: 0; }
 @media (max-width: 768px) {
-  /* Quick actions sit under the step card instead of over it */
-  .quick-rail { top: 92px; }
+  /* Quick actions sit under the step card instead of over it, however tall the card is */
+  .quick-rail { top: calc(var(--work-card-bottom, 84px) + 8px); }
 }
 
 /* ---- Advanced Origami Skills Grid, Precision Scale & Floating Context Bar ---- */
@@ -2781,12 +2781,7 @@ details.panel-fold > summary .fold-summary { margin-left: 0; }
     height: 14px;
   }
   .quick-rail {
-    top: 50px;
     right: 10px;
-  }
-  /* When step row appears in Free Fold on mobile, drop quick-rail slightly below work-card */
-  .viewport-hud-top:has(#hud-step-row[style*="flex"]) + .quick-rail {
-    top: 74px;
   }
   /* In Free Fold on mobile, keep timeline dock as a steady single-row step-pill strip */
   .timeline-dock.free-mode .timeline-controls {

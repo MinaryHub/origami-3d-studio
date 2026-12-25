@@ -2,6 +2,7 @@ import fs from 'fs';
 import { ORIGAMI_CATALOG } from '../src/kinematicModels.js';
 import { compilePlanarTimeline, compactLayers, computeSnapPoints, computeAngleBisectorTargets, getScaleTicks, analyzeLineFoldSides, compilePlanarStep, createInitialPaper, estimateBendRadius, bendTipOffset, paperAreaBySide, suggestGrabLayer, analyzeGrabPoint, findUnfoldTargetForUV,
   findHeldFace, reachPinchedPaper, limitFoldReach, sheetsLiftedWith, paperPassesThroughItself, stackOrderBroken } from '../src/planarEngine.js';
+import { localizeModel } from '../src/i18n.js';
 import { GifEncoder, buildGifWorkerSource } from '../src/gifEncoder.js';
 import { analyzeCreasePatternKawasaki, buildFoldFileObject, parseFoldFileText, hitTestCrease2D } from '../src/origamiAnalysis.js';
 import { dist, polyNormal, dot, sub, cross, buildCamera, worldToCamera, projectPoint } from '../src/math3d.js';
@@ -82,86 +83,119 @@ for (const item of ORIGAMI_CATALOG) {
   console.log(`  [OK] ${item.id.padEnd(18)} (${isKinematic ? 'kinematic' : 'planar   '}) · ${stepCount} steps · max ${totalFacesMax} faces`);
 }
 
-console.log('\n=== 2. Verifying Rigid-Origami Isometric Edge Lengths ===');
-// Squash Fold isometric check: |O - T|, |O - CR|, |M - CR|, |T - CR| constant across all t in [0,1]
-const squash = ORIGAMI_CATALOG.find(m => m.id === 'tech-squash');
-const sqLengths0 = (() => {
-  const f = squash.evaluate(2, 0).faces;
-  // baseTriR = [O, M, CR], topTriR = [O, CR, T]
-  const [O, M, CR] = f[1].pts;
-  const T = f[3].pts[2];
-  return [dist(O, M), dist(O, CR), dist(M, CR), dist(O, T), dist(CR, T)];
-})();
-for (const t of [0.1, 0.35, 0.5, 0.75, 0.99, 1.0]) {
-  const f = squash.evaluate(2, t).faces;
-  const [O, M, CR] = f[1].pts;
-  const T = f[3].pts[2];
-  const cur = [dist(O, M), dist(O, CR), dist(M, CR), dist(O, T), dist(CR, T)];
-  for (let i = 0; i < cur.length; i++) {
-    assert(Math.abs(cur[i] - sqLengths0[i]) < 1e-5, `Squash Fold edge ${i} isometric at t=${t}: ${cur[i]} vs ${sqLengths0[i]}`);
+console.log('\n=== 2. Every Library Demo Is Foldable with Real Paper, at Every Moment ===');
+{
+  const spotKey = (q) => `${Math.round(q.u * 2e4)},${Math.round(q.v * 2e4)}`;
+  const spotsOf = (faces) => {
+    const spots = new Map();
+    for (const f of faces) {
+      f.uvs.forEach((q, i) => {
+        const k = spotKey(q);
+        if (!spots.has(k)) spots.set(k, []);
+        spots.get(k).push(f.pts[i]);
+      });
+    }
+    return spots;
+  };
+  let moments = 0;
+  for (const m of ORIGAMI_CATALOG) {
+    const w = m.paper?.width || 2, h = m.paper?.height || 2;
+    const tl = m.evaluate ? null : compilePlanarTimeline(m.paper, m.steps);
+    // Only two motions bend panels on the way: the sides of the balloon and nothing else by more than 0.5 %
+    let longest = 0, shortest = 0, tear = 0, jump = 0, area = 0, through = '', prev = null;
+    m.steps.forEach((step, i) => {
+      if (tl) assert(!tl.compiledSteps[i].blocked, `2: ${m.id} step ${i + 1} is a fold the engine allows (${tl.compiledSteps[i].blocked})`);
+      for (let k = 0; k <= 12; k++) {
+        const { faces } = tl ? tl.evaluate(i, k / 12, { progress: k / 12, bend: false }) : m.evaluate(i, k / 12);
+        moments++;
+        let total = 0;
+        for (const f of faces) {
+          let doubled = 0;
+          f.uvs.forEach((p, x) => {
+            const y = (x + 1) % f.uvs.length, q = f.uvs[y];
+            const change = dist(f.pts[x], f.pts[y]) - Math.hypot(w * (p.u - q.u), h * (p.v - q.v));
+            longest = Math.max(longest, change);
+            shortest = Math.max(shortest, -change);
+            doubled += p.u * q.v - q.u * p.v;
+          });
+          total += Math.abs(doubled) / 2;
+        }
+        area = Math.max(area, Math.abs(total - 1));
+        const spots = spotsOf(faces);
+        for (const at of spots.values()) for (const p of at) tear = Math.max(tear, dist(p, at[0]));
+        if (k === 0 && prev) {
+          for (const [key, at] of spots) if (prev.has(key)) jump = Math.max(jump, dist(at[0], prev.get(key)[0]));
+        }
+        if (k === 12) prev = spots;
+        if (paperPassesThroughItself(faces)) through ||= `step ${i + 1} at ${(k / 12).toFixed(2)}`;
+      }
+    });
+    assert(longest < 0.006, `2: ${m.id} never stretches the paper (${longest.toFixed(4)})`);
+    assert(shortest < (m.id === 'tech-inflate' ? 0.04 : 0.006), `2: ${m.id} never shrinks the paper (${shortest.toFixed(4)})`);
+    assert(area < 1e-3, `2: ${m.id} always shows the whole sheet (${area.toFixed(5)})`);
+    assert(tear < 0.02, `2: ${m.id} never tears (${tear.toFixed(4)})`);
+    assert(jump < 0.02, `2: ${m.id} starts every step where the last one ended (${jump.toFixed(4)})`);
+    assert(!through, `2: ${m.id} never passes through itself (${through})`);
+    if (tl) assert(!stackOrderBroken(tl.finalState.faces), `2: ${m.id} ends in a stack real paper can have`);
+    const en = localizeModel(m, 'en').displaySteps, ko = localizeModel(m, 'ko').displaySteps;
+    assert(en.length === m.steps.length && en.every(q => q.displayLabel && q.displayDesc && !/[가-힣]/.test(q.displayLabel + q.displayTech + q.displayDesc)),
+      `2: ${m.id} has an English text for each of its ${m.steps.length} steps`);
+    assert(ko.every(q => /[가-힣]/.test(q.displayLabel) && q.displayDesc), `2: ${m.id} has a Korean text for each step`);
   }
-}
-console.log('  [OK] Squash Fold 3D kinematics: 100% isometric (error < 1e-5)');
+  console.log(`  [OK] ${ORIGAMI_CATALOG.length} demos, ${moments} moments: no stretch, tear, jump or paper through paper`);
 
-// Petal Fold isometric check: center triangle & side kite triangles stay rigid across t in [0,1]
-const petal = ORIGAMI_CATALOG.find(m => m.id === 'tech-petal');
-const pf0 = petal.evaluate(2, 0).faces;
-// faces: [back, topTri, centerPetal(KL,Bm,KR), rightWing(KR,Bm,Rm), leftWing(KL,Lm,Bm)]
-const pfLens0 = [
-  dist(pf0[2].pts[0], pf0[2].pts[1]),
-  dist(pf0[2].pts[1], pf0[2].pts[2]),
-  dist(pf0[3].pts[0], pf0[3].pts[2]),
-  dist(pf0[3].pts[1], pf0[3].pts[2]),
-];
-for (const t of [0.2, 0.5, 0.8, 1.0]) {
-  const pf = petal.evaluate(2, t).faces;
-  const cur = [
-    dist(pf[2].pts[0], pf[2].pts[1]),
-    dist(pf[2].pts[1], pf[2].pts[2]),
-    dist(pf[3].pts[0], pf[3].pts[2]),
-    dist(pf[3].pts[1], pf[3].pts[2]),
-  ];
-  for (let i = 0; i < cur.length; i++) {
-    assert(Math.abs(cur[i] - pfLens0[i]) < 1e-5, `Petal Fold edge ${i} isometric at t=${t}: ${cur[i]} vs ${pfLens0[i]}`);
+  // The base folds start from the sheet as it lies: turned, turned over or creased
+  const lay = (...steps) => steps.reduce((st, q) => compilePlanarStep(st, q).endState, createInitialPaper(2, 2, 0));
+  for (const type of ['preliminaryBase', 'waterbombBase']) {
+    for (const [name, st] of [
+      ['as it is', createInitialPaper(2, 2, 0)], ['on its corner', createInitialPaper(2, 2, 45)],
+      ['turned over', lay({ type: 'flip', axis: 'y' })], ['turned 90°', lay({ type: 'rotate', angleDeg: 90 })],
+      ['creased', lay({ type: 'precrease', p1: [-1, 0.2], p2: [1, -0.3], side: 1 })],
+    ]) {
+      const c = compilePlanarStep(st, { type });
+      const from = spotsOf(st.faces), to = spotsOf(c.evaluate(0, { progress: 0, bend: false }).faces);
+      const off = Math.max(...[...from].filter(([k]) => to.has(k)).map(([k, at]) => dist(at[0], to.get(k)[0])));
+      assert(!c.blocked && off < 1e-6, `2: ${type} starts from a sheet ${name} (moves ${off.toFixed(4)} at once)`);
+      const shows = (f) => Math.sign(polyNormal(f.pts).z * polyNormal(f.uvs.map(q => ({ x: q.u, y: q.v, z: 0 }))).z);
+      const top = c.endState.faces.reduce((a, f) => (f.layer > a.layer ? f : a));
+      assert(shows(top) === shows(st.faces[0]), `2: ${type} keeps the same colour outside for a sheet ${name}`);
+    }
   }
-}
-console.log('  [OK] Petal Fold 3D kinematics: 100% isometric (error < 1e-5)');
 
-// Miura-ori isometric check: ALL 16 parallelograms keep exact constant side lengths a=0.56, b=0.56 across full collapse!
-const miura = ORIGAMI_CATALOG.find(m => m.id === 'tech-miura');
-for (const [s, t] of [[1, 0], [1, 0.5], [1, 1], [2, 0.5], [2, 1]]) {
-  const mf = miura.evaluate(s, t).faces;
-  assert(mf.length === 16, `Miura-ori has 16 parallelograms at s=${s} t=${t}`);
-  for (const f of mf) {
-    const [p0, p1, p2, p3] = f.pts;
-    assert(Math.abs(dist(p0, p1) - 0.56) < 1e-5, `Miura edge a isometric: ${dist(p0, p1)}`);
-    assert(Math.abs(dist(p1, p2) - 0.56) < 1e-5, `Miura edge b isometric: ${dist(p1, p2)}`);
-    assert(Math.abs(dist(p2, p3) - 0.56) < 1e-5, `Miura edge c isometric: ${dist(p2, p3)}`);
-    assert(Math.abs(dist(p3, p0) - 0.56) < 1e-5, `Miura edge d isometric: ${dist(p3, p0)}`);
+  // A crease made beforehand marks the line; it must not turn the fold into another one
+  const book = lay({ type: 'valley', p1: [0, -1], p2: [0, 1], side: -1, angleDeg: 180 });
+  const reverse = (st, type, p1, p2, tap) => {
+    const side = (tap[0] - p1[0]) * -(p2[1] - p1[1]) + (tap[1] - p1[1]) * (p2[0] - p1[0]) > 0 ? 1 : -1;
+    return compilePlanarStep(st, { type, foldDir: 'valley', p1, p2, side, angleDeg: 180, layerScope: 'all', seedPoint: [...tap, 0] });
+  };
+  const creased = (p1, p2) => compilePlanarStep(book, { type: 'precrease', p1, p2, side: 1 }).endState;
+  const outer = (c) => c.evaluate(0.4, { progress: 0.4, bend: false }).faces
+    .map((f, i) => ({ moving: !!f.moving, layer: Math.abs(c.endState.faces[i].layer) }));
+  const [a1, a2] = [[-0.6, 1.1], [0.1, 0.1]], [b1, b2] = [[-1, 0.2], [0.1, 0.65]], tap = [-0.05, 0.9];
+  for (const st of [book, creased(a1, a2)]) {
+    const c = reverse(st, 'insideReverse', a1, a2, tap), o = outer(c);
+    assert(!c.blocked && Math.max(...o.filter(f => f.moving).map(f => f.layer)) < Math.min(...o.filter(f => !f.moving).map(f => f.layer)),
+      '2: an inside reverse fold puts the tip between the two sides');
   }
-}
-console.log('  [OK] Miura-ori 4x4 Tessellation: ALL 64 edges 100% rigid isometric (error < 1e-5)');
+  for (const st of [book, creased(b1, b2)]) {
+    assert(reverse(st, 'insideReverse', b1, b2, tap).blocked === 'pocketSmall', '2: the tip cannot go out through the closed spine');
+    const c = reverse(st, 'outsideReverse', b1, b2, tap), o = outer(c);
+    assert(!c.blocked && Math.min(...o.filter(f => f.moving).map(f => f.layer)) > Math.max(...o.filter(f => !f.moving).map(f => f.layer)),
+      '2: an outside reverse fold wraps the tip around both sides');
+  }
+  const sheet = lay({ type: 'precrease', p1: [-1, 1], p2: [1, -1], side: 1 }, { type: 'precrease', p1: [0, 0], p2: [1, 1], side: 1 });
+  assert(!compilePlanarStep(sheet, { type: 'rabbitEar', p1: [-1, 1], p2: [1, -1], side: 1, angleDeg: 180, layerScope: 'all', seedPoint: [0.5, 0.5, 0] }).blocked,
+    '2: a rabbit ear can be folded on a corner that already has creases');
 
-// Open Sink apex slant-edge isometric check across full inversion t in [0, 1]
-const openSink = ORIGAMI_CATALOG.find(m => m.id === 'tech-open-sink');
-const os0 = openSink.evaluate(2, 0).faces[1].pts; // [P0, P1, O]
-const osEdge0 = dist(os0[0], os0[2]);
-for (const t of [0.15, 0.4, 0.5, 0.75, 1.0]) {
-  const os = openSink.evaluate(2, t).faces[1].pts;
-  assert(Math.abs(dist(os[0], os[2]) - osEdge0) < 1e-5, `Open Sink slant edge isometric at t=${t}`);
+  // Water bomb: the flat hexagon becomes a cube
+  const bomb = ORIGAMI_CATALOG.find(m => m.id === 'tech-inflate');
+  const ball = compilePlanarTimeline(bomb.paper, bomb.steps).finalState.faces.flatMap(f => f.pts);
+  for (const k of ['x', 'y', 'z']) {
+    const span = Math.max(...ball.map(p => p[k])) - Math.min(...ball.map(p => p[k]));
+    assert(Math.abs(span - 0.5) < 0.01, `2: the blown-up water bomb is a cube (${k} ${span.toFixed(3)})`);
+  }
+  console.log('  [OK] Bases start from any lie of the sheet; creased lines fold the same way; the water bomb becomes a cube');
 }
-console.log('  [OK] Open Sink 3D apex inversion: 100% isometric (error < 1e-5)');
-
-// Outside Reverse Fold rigid tip wrapping check
-const outRev = ORIGAMI_CATALOG.find(m => m.id === 'tech-outside-reverse');
-const or0 = outRev.evaluate(1, 0).faces[3].pts; // [S, TipF, H0]
-const orLen0 = [dist(or0[0], or0[1]), dist(or0[1], or0[2])];
-for (const [s, t] of [[1, 0.5], [1, 1], [2, 0.5], [2, 1]]) {
-  const cur = outRev.evaluate(s, t).faces[3].pts;
-  assert(Math.abs(dist(cur[0], cur[1]) - orLen0[0]) < 1e-4, `Outside Reverse S-Tip rigid at s=${s} t=${t}`);
-  assert(Math.abs(dist(cur[1], cur[2]) - orLen0[1]) < 1e-4, `Outside Reverse Tip-H0 rigid at s=${s} t=${t}`);
-}
-console.log('  [OK] Outside Reverse Fold 3D wrap: 100% isometric (error < 1e-4)');
 
 console.log('\n=== 3. Verifying Free Fold Studio Engine & Snap Points ===');
 const freeSteps = [
@@ -208,6 +242,68 @@ fs.writeFileSync(new URL('./sample_verify.gif', import.meta.url), gifBytes);
 assert(gifBytes[0] === 0x47 && gifBytes[1] === 0x49 && gifBytes[2] === 0x46, 'GIF89a magic bytes');
 assert(gifBytes[gifBytes.length - 1] === 0x3b, 'GIF trailer 0x3B');
 console.log(`  [OK] Encoded ${numFrames}-frame ${W}x${H} GIF (${gifBytes.length} bytes) in ${dt}ms`);
+{
+  // Played back, the GIF shows what was drawn: also pale paper on a pale table, and no trace where it has been
+  const play = (bytes) => {
+    const u16 = (k) => bytes[k] | (bytes[k + 1] << 8), w = u16(6), h = u16(8);
+    const screen = new Uint8Array(w * h * 3), frames = [];
+    let at = 13, clear = -1;
+    const skipBlocks = () => { while (bytes[at]) at += bytes[at] + 1; at++; };
+    while (bytes[at] !== 0x3b) {
+      if (bytes[at] === 0x21) {
+        if (bytes[at + 1] === 0xf9) clear = bytes[at + 3] & 1 ? bytes[at + 6] : -1;
+        at += 2;
+        skipBlocks();
+        continue;
+      }
+      const [x0, y0, fw, fh] = [u16(at + 1), u16(at + 3), u16(at + 5), u16(at + 7)], palette = bytes.subarray(at + 10, at + 778);
+      at += 779; // descriptor, colours, code size (8)
+      const data = [];
+      while (bytes[at]) { data.push(...bytes.subarray(at + 1, at + 1 + bytes[at])); at += bytes[at] + 1; }
+      at++;
+      let table = [], size = 9, bit = 0, last = null;
+      const out = [], reset = () => { table = Array.from({ length: 258 }, (_, k) => [k]); size = 9; last = null; };
+      for (;;) {
+        let code = 0;
+        for (let k = 0; k < size; k++, bit++) code |= ((data[bit >> 3] >> (bit & 7)) & 1) << k;
+        if (code === 256) { reset(); continue; }
+        if (code === 257 || bit > data.length * 8) break;
+        const entry = code < table.length ? table[code] : [...last, last[0]];
+        out.push(...entry);
+        if (last && table.length < 4096) table.push([...last, entry[0]]);
+        if (table.length === 1 << size && size < 12) size++;
+        last = entry;
+      }
+      out.forEach((c, k) => {
+        if (c === clear) return;
+        const o = ((y0 + Math.floor(k / fw)) * w + x0 + (k % fw)) * 3;
+        for (let q = 0; q < 3; q++) screen[o + q] = palette[c * 3 + q];
+      });
+      assert(out.length === fw * fh, `4: a frame holds all its pixels (${out.length} of ${fw * fh})`);
+      frames.push(screen.slice());
+    }
+    return frames;
+  };
+  const sheet = new GifEncoder(W, H, 0), drawn = [];
+  for (let f = 0; f < 8; f++) {
+    const rgba = new Uint8ClampedArray(W * H * 4);
+    for (let i = 0; i < W * H; i++) {
+      const x = i % W, y = Math.floor(i / W), on = x > 20 + f * 8 && x < 60 + f * 8 && y > 30 && y < 90;
+      const c = on ? [240, 236, 226] : [246 - y / 12, 240 - y / 12, 231 - y / 10];
+      rgba.set([...c, 255], i * 4);
+    }
+    drawn.push(rgba);
+    sheet.addFrame(rgba, 60);
+  }
+  sheet.addFrame(drawn[7], 60); // nothing moves
+  const shown = play(sheet.finish());
+  assert(shown.length === 9, `4: every frame is there (${shown.length})`);
+  let worst = 0;
+  drawn.forEach((rgba, f) => {
+    for (let i = 0; i < W * H; i++) for (let q = 0; q < 3; q++) worst = Math.max(worst, Math.abs(rgba[i * 4 + q] - shown[f][i * 3 + q]));
+  });
+  assert(worst <= 3, `4: the GIF shows the colours that were drawn (worst difference ${worst})`);
+}
 
 console.log('\n=== 5. Verifying Unfold Engine (unfoldLast, unfoldAll, flip+unfold, topUnfoldHint) ===');
 {
@@ -1825,6 +1921,70 @@ console.log('\n=== 28. Camera-Angle Depth Sort Stability & Zero Layer Inversions
     checkDepthStability(id, fd);
   }
 
+  // Wherever two sheets overlap on screen, the nearer one is painted last, during the folds too
+  const paintedWrong = (faces, yaw, pitch) => {
+    const W = 800, H = 600, N = 24, { ctx, drawn } = makeRecordingCtx();
+    renderOrigami3D(ctx, W, H, { faces, creases: [] }, {
+      camera: { yaw, pitch, distance: 4.6, target: { x: 0, y: 0, z: 0 } },
+      showGuides: false, isDark: true, flapShadows: false, paperTexture: false,
+    });
+    const cam = buildCamera(yaw, pitch, 4.6, { x: 0, y: 0, z: 0 }), thick = computeLayerThick(faces);
+    const focal = (H / 2) / Math.tan(19 * Math.PI / 180);
+    const seen = faces.map((f) => {
+      const up = f.up || { x: 0, y: 0, z: 1 };
+      const at = (off) => f.pts.map(p => worldToCamera({ x: p.x + up.x * off, y: p.y + up.y * off, z: (p.z || 0) + up.z * off }, cam));
+      const plane = (pts) => {
+        const n = polyNormal(pts), d = dot(n, pts[0]);
+        return (x, y) => d / dot(n, { x: (x - W / 2) / focal, y: (H / 2 - y) / focal, z: 1 });
+      };
+      const lifted = at((f.layer || 0) * thick), scr = lifted.map(p => projectPoint(p, W, H));
+      const area = scr.reduce((a, p, k) => { const q = scr[(k + 1) % scr.length]; return a + p.x * q.y - q.x * p.y; }, 0) / 2;
+      return { scr, cent: centroid2D(scr), thin: Math.abs(area) < 1, depth: plane(lifted), real: plane(at(0)), order: -1 };
+    });
+    drawn.forEach((poly, d) => {
+      const c = centroid2D(poly);
+      const e = seen.find(q => q.order < 0 && q.scr.length === poly.length && Math.hypot(q.cent.x - c.x, q.cent.y - c.y) < 0.01);
+      if (e) e.order = d;
+    });
+    const covers = (pts, x, y) => {
+      let sign = 0;
+      for (let k = 0; k < pts.length; k++) {
+        const a = pts[k], b = pts[(k + 1) % pts.length], len = Math.hypot(b.x - a.x, b.y - a.y);
+        const c = (b.x - a.x) * (y - a.y) - (b.y - a.y) * (x - a.x);
+        if (len < 1e-6) continue;
+        if (Math.abs(c) < 0.6 * len || (sign && Math.sign(c) !== sign)) return false;
+        sign = Math.sign(c);
+      }
+      return true;
+    };
+    const xs = seen.flatMap(e => e.scr.map(p => p.x)), ys = seen.flatMap(e => e.scr.map(p => p.y));
+    const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+    let wrong = 0, total = 0;
+    for (let i = 0; i < N * N; i++) {
+      const x = x0 + (x1 - x0) * (i % N + 0.5) / N, y = y0 + (y1 - y0) * (Math.floor(i / N) + 0.5) / N;
+      const here = seen.filter(e => !e.thin && e.order >= 0 && covers(e.scr, x, y));
+      if (!here.length) continue;
+      total++;
+      const near = here.reduce((a, b) => (b.depth(x, y) < a.depth(x, y) ? b : a)), top = here.reduce((a, b) => (b.order > a.order ? b : a));
+      if (top.depth(x, y) - near.depth(x, y) > 5e-4 && top.real(x, y) - near.real(x, y) > -5e-4) wrong++;
+    }
+    return total ? wrong / total : 0;
+  };
+  for (const m of ORIGAMI_CATALOG) {
+    const tl = m.evaluate ? null : compilePlanarTimeline(m.paper, m.steps);
+    // (the four pleats of a twist each lie over the next one, all the way round: no order is fully right)
+    const allowed = m.id === 'tech-twist' ? 0.06 : 0.04;
+    m.steps.forEach((_, i) => {
+      for (const p of [0.35, 0.7, 1]) {
+        const faces = (tl ? tl.evaluate(i, p, { progress: p, bend: false }) : m.evaluate(i, p)).faces;
+        for (const [yaw, pitch] of [[0.5, 0.4], [-0.6, 0.3], [2.6, 0.3]]) {
+          const wrong = paintedWrong(faces, yaw, pitch);
+          assert(wrong <= allowed, `28: ${m.id} step ${i + 1} at ${p}, yaw ${yaw}: the nearer sheet is painted on top (${(wrong * 100).toFixed(1)}% wrong)`);
+        }
+      }
+    });
+  }
+
   // Tilted flap over multi-layer flat Blintz stack (matches user's bug report geometry)
   const tlBlintzTilted = compilePlanarTimeline({ width: 2, height: 2 }, [
     { type: 'valley', p1: [0, 1], p2: [1, 0], side: 1, angleDeg: 180 },
@@ -1960,7 +2120,7 @@ console.log('\n=== 29. Paper Boat & Paper Crane Complete Free-Fold Techniques (v
   assert(revRight.evaluate(1).faces.filter(f => f.moving).length === 2, '29c: with seedPoint on right branch, only right branch moves (2 faces)');
   assert(revRight.endState.faces.some(f => f.pts.some(p => p.x < -0.5 && p.y < -0.7 && Math.abs(p.z || 0) < 1e-3)), '29c: left branch remains flat and untouched');
 
-  // 29d. Complete 10-step Traditional Paper Boat (model-boat)
+  // 29d. Complete Traditional Paper Boat (model-boat)
   const boatModel = ORIGAMI_CATALOG.find(m => m.id === 'model-boat');
   assert(!!boatModel, '29d: model-boat registered in ORIGAMI_CATALOG');
   const tlBoat = compilePlanarTimeline(boatModel.paper, boatModel.steps);
@@ -1969,7 +2129,7 @@ console.log('\n=== 29. Paper Boat & Paper Crane Complete Free-Fold Techniques (v
     assert(!st.blocked, `29d: model-boat step ${i} (${boatModel.steps[i].type}) unblocked`);
     assert(Math.abs(uvAreaTotal(st.endState.faces) - 1.0) < 1e-4, `29d: model-boat step ${i} preserves UV area 1.0`);
   }
-  for (const poIdx of [5, 8]) {
+  for (const poIdx of boatModel.steps.flatMap((q, i) => (q.type === 'pocketOpen' ? [i] : []))) {
     for (const t of [0, 0.25, 0.5, 0.75, 1.0]) {
       const err = maxEdgeErr(tlBoat.compiledSteps[poIdx].evaluate(t).faces, boatModel.paper.width, boatModel.paper.height);
       assert(err < 1e-4, `29d: model-boat pocketOpen step ${poIdx} t=${t} rigid isometric (err=${err.toFixed(6)})`);
@@ -1979,7 +2139,8 @@ console.log('\n=== 29. Paper Boat & Paper Crane Complete Free-Fold Techniques (v
   assert(Math.max(...boatZs) - Math.min(...boatZs) > 0.65, `29d: model-boat hull opens wide in 3D (zSpan=${(Math.max(...boatZs) - Math.min(...boatZs)).toFixed(3)})`);
   const centerZs = tlBoat.finalState.faces.flatMap(f => f.pts.filter(p => Math.abs(p.x) < 0.05).map(p => p.z || 0));
   assert(Math.max(...centerZs) - Math.min(...centerZs) > 0.60, `29d: model-boat hull is widest at center beam (not pinched waist; centerZSpan=${(Math.max(...centerZs) - Math.min(...centerZs)).toFixed(3)})`);
-  const tipZs = tlBoat.finalState.faces.flatMap(f => f.pts.filter(p => Math.abs(p.x) > 0.75).map(p => Math.abs(p.z || 0)));
+  const boatEnd = Math.max(...tlBoat.finalState.faces.flatMap(f => f.pts.map(p => Math.abs(p.x))));
+  const tipZs = tlBoat.finalState.faces.flatMap(f => f.pts.filter(p => Math.abs(p.x) > boatEnd - 0.05).map(p => Math.abs(p.z || 0)));
   assert(tipZs.length > 0 && Math.max(...tipZs) < 1e-3, '29d: model-boat bow and stern taper to crisp points on z=0');
 
   // 29e. shape3d/pocketOpen guard against flat single-layer paper
@@ -1988,22 +2149,12 @@ console.log('\n=== 29. Paper Boat & Paper Crane Complete Free-Fold Techniques (v
   assert(tlFlatPocket.compiledSteps[0].blocked === 'needsMulti', '29e: pocketOpen requires 2+ overlapping layers');
   assert(tlFlatHull.compiledSteps[0].blocked === 'needsMulti', '29e: shape3d requires 2+ overlapping layers');
 
-  // 29f. Paper Crane inextensible wing-pull tension, watertight body-to-wing welding & colored 3D back dome
+  // 29f. The crane stands with both wings out, neck and tail to the sides
   const craneModel = ORIGAMI_CATALOG.find(m => m.id === 'model-crane');
-  const cr0 = craneModel.evaluate(9, 0.0);
-  const cr1 = craneModel.evaluate(9, 1.0);
-  const bXs0 = cr0.faces.slice(0, 4).flatMap(f => f.pts.map(p => p.x));
-  const bZs0 = cr0.faces.slice(0, 4).flatMap(f => f.pts.map(p => p.z));
-  const bXs1 = cr1.faces.slice(0, 4).flatMap(f => f.pts.map(p => p.x));
-  const bZs1 = cr1.faces.slice(0, 4).flatMap(f => f.pts.map(p => p.z));
-  assert((Math.max(...bXs1) - Math.min(...bXs1)) < (Math.max(...bXs0) - Math.min(...bXs0)) - 0.1,
-    '29f: spreading crane wings draws waist inward under inextensible paper tension');
-  assert((Math.max(...bZs1) - Math.min(...bZs1)) > (Math.max(...bZs0) - Math.min(...bZs0)) + 0.5,
-    '29f: spreading crane wings inflates body thickness in +-Z');
-  const domeFaces = cr1.faces.slice(4, 8);
-  assert(domeFaces.every(f => polyNormal(f.pts).y > 0.3), '29f: inflated 3D crane back dome faces upward (colored exterior)');
-  const wingFaces = cr1.faces.slice(-20);
-  assert(wingFaces.every(f => polyNormal(f.pts).y > 0.05), '29f: spread crane wing tops face upward (colored exterior)');
+  const crane = compilePlanarTimeline(craneModel.paper, craneModel.steps).finalState.faces.flatMap(f => f.pts);
+  const reach = (k) => [Math.min(...crane.map(p => p[k])), Math.max(...crane.map(p => p[k]))];
+  assert(reach('z')[0] < -0.6 && reach('z')[1] > 0.6, `29f: one wing to the front, one to the back (${reach('z').map(v => v.toFixed(2))})`);
+  assert(reach('x')[0] < -0.4 && reach('x')[1] > 0.4, `29f: tail and neck reach out to both sides (${reach('x').map(v => v.toFixed(2))})`);
 
   console.log('  [OK] Paper Boat & Paper Crane complete Free-Fold techniques verified');
 }
@@ -2786,6 +2937,7 @@ console.log('\n=== 35. Technique Tools Only Make Shapes Real Paper Can Take ==='
     ['swivel', 'quarter', [0, -1], [0.5, 0], [0.1, -0.2]],
     ['rabbitEar', 'sheet', [0, 1], [1, 0], [0.9, 0.9]],
     ['rabbitEar', 'diagonal', [-1, -0.5], [-0.5, -1], [-0.9, -0.9]],
+    ['rabbitEar', 'square', [-0.6, -0.1], [0.6, -0.1], [0, -0.5], { layerScope: 'top' }],
     ['pleat', 'quarter', [0.5, -1], [0.5, 0], [0.9, -0.5]],
     ['pleat', 'square', [-0.4, -0.2], [0.4, -0.2], [0, -0.5]],
     ['pleat', 'square', [-0.4, -0.2], [0.4, -0.2], [0, -0.5], { layerScope: 'top' }],
@@ -2809,7 +2961,7 @@ console.log('\n=== 35. Technique Tools Only Make Shapes Real Paper Can Take ==='
     ['notPetal', use('petal', 'square', [-0.7, 0], [0.7, 0], [0, -0.4]), 'a petal hinge below the side corners'],
     ['notPetal', use('petal', 'diagonal', [-0.5, 0.5], [-1, 0.5], [-0.95, 0.8]), 'a petal without a pocket'],
     ['notSquash', use('squash', 'waterbomb', [0, 0.5], [0.4142, -0.5], [0.1, -0.4]), 'a squash without a ridge to spread'],
-    ['tear', use('rabbitEar', 'square', [-0.6, -0.1], [0.6, -0.1], [0, -0.5]), 'a rabbit ear of joined sheets'],
+    ['collide', use('rabbitEar', 'square', [-0.6, -0.1], [0.6, -0.1], [0, -0.5], { layerScope: 'all' }), 'a rabbit ear of joined sheets'],
     ['tear', compilePlanarStep(stateOf.diagonal, { type: 'pocketOpen' }), 'opening a triangle that has no pocket'],
     ['notPocket', compilePlanarStep(stateOf.square, { type: 'pocketOpen' }), 'opening a base that has no such pocket'],
     ['notBoat', compilePlanarStep(stateOf.square, { type: 'shape3d', mode: 'boatHull' }), 'pulling a boat out of something else'],
@@ -2895,6 +3047,125 @@ console.log('\n=== 35. Technique Tools Only Make Shapes Real Paper Can Take ==='
     assert(UI_STRINGS.en[key] && UI_STRINGS.ko[key] && UI_STRINGS.en[key] !== UI_STRINGS.ko[key], `35d: "${key}" exists in both languages`);
   }
   console.log(`  [OK] ${natural.length} natural uses fold like real paper, ${refused.length} impossible ones refused, ${Object.values(folded).reduce((a, b) => a + b)} random technique folds clean`);
+}
+
+console.log('\n=== 36. Steps Worked Out Once Give the Same Paper ===');
+{
+  // Every history is folded twice: reusing earlier steps, and from scratch (a mark in each step makes it new)
+  let seed = 4242, mark = 0;
+  const rnd = () => ((seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff);
+  const pick = (list) => list[Math.floor(rnd() * list.length)];
+  const look = (tl) => JSON.stringify([
+    tl.finalState.faces, tl.finalState.creases, tl.activeFoldCount, tl.unfoldHints, tl.wholeUnfoldHints,
+    tl.activeFolds.map(f => [f.foldId, f.isTop, f.canUnfoldAlone, f.movingUVs]),
+    tl.compiledSteps.map((c, k) => [c.blocked, tl.evaluate(k, 0.4, { progress: 0.4, bend: false }).faces]),
+  ], (key, v) => (key === 'mark' ? undefined : typeof v === 'number' ? Math.round(v * 1e7) / 1e7 : v));
+  const newStep = (steps) => {
+    const a = pick([0, 0.25, -0.3, 0.5]), dir = pick([[1, 0], [0, 1], [1, 1], [1, -1]]);
+    const line = { p1: [a * dir[1] - dir[0] * 2, a * dir[0] - dir[1] * 2], p2: [a * dir[1] + dir[0] * 2, a * dir[0] + dir[1] * 2], side: pick([1, -1]) };
+    return pick([
+      () => ({ type: 'valley', ...line, angleDeg: pick([180, 180, 90]) }), () => ({ type: 'mountain', ...line, angleDeg: 180 }),
+      () => ({ type: 'precrease', ...line }), () => ({ type: 'flip', axis: 'y' }), () => ({ type: 'rotate', angleDeg: 45 }),
+      () => ({ type: 'unfoldLast' }), () => ({ type: 'unfoldAll' }), () => ({ type: 'unfoldTarget', targetFoldId: Math.floor(rnd() * (steps.length + 1)) }),
+    ])();
+  };
+  let compared = 0;
+  for (let run = 0; run < 30; run++) {
+    const paper = pick([{ width: 2, height: 2 }, { width: 1.5, height: 2.1 }, { width: 2, height: 2, rotationDeg: 45 }]);
+    let steps = [], undone = [];
+    for (let k = 0; k < 9; k++) {
+      const what = rnd();
+      if (what < 0.2 && steps.length) undone.push(steps.pop());
+      else if (what < 0.35 && undone.length) steps.push(undone.pop());
+      else if (what < 0.45 && steps.length && steps[steps.length - 1].angleDeg) steps[steps.length - 1].angleDeg = pick([60, 120, 180]); // changed in place
+      else if (what < 0.55) steps = JSON.parse(JSON.stringify(steps));
+      else { steps.push(newStep(steps)); undone = []; }
+      const reused = look(compilePlanarTimeline(paper, steps));
+      mark++;
+      const fresh = look(compilePlanarTimeline(paper, steps.map(st => ({ ...st, mark }))));
+      assert(reused === fresh, `36: history ${run}.${k} (${steps.map(st => st.type).join(', ')}): the same paper as folded from scratch`);
+      compared++;
+    }
+  }
+  const bird = ORIGAMI_CATALOG.find(m => m.id === 'model-crane');
+  compilePlanarTimeline(bird.paper, bird.steps);
+  const t0 = performance.now();
+  compilePlanarTimeline(bird.paper, bird.steps);
+  assert(performance.now() - t0 < 60, `36: opening the crane again is instant (${(performance.now() - t0).toFixed(0)} ms)`);
+  console.log(`  [OK] ${compared} histories identical with and without reuse`);
+}
+
+console.log('\n=== 37. No Paper Sticks Out Through a Ridge, Not Even by a Little ===');
+{
+  // Seen from the side at many places along every ridge: what lies between its two halves must stop at
+  // it, and a second ridge at the same place must lie wholly inside or outside it
+  const holds = (f, x, y) => {
+    let sign = 0;
+    return f.pts.every((a, k) => {
+      const b = f.pts[(k + 1) % f.pts.length], l = Math.hypot(b.x - a.x, b.y - a.y);
+      if (l < 1e-6) return true;
+      const c = ((b.x - a.x) * (y - a.y) - (b.y - a.y) * (x - a.x)) / l;
+      if (Math.abs(c) < 1e-3) return false;
+      if (!sign) sign = Math.sign(c);
+      return Math.sign(c) === sign;
+    });
+  };
+  const spotOn = (f, u, v) => { // where a spot on the rim of a sheet lies now
+    for (let k = 0; k < f.uvs.length; k++) {
+      const a = f.uvs[k], n = (k + 1) % f.uvs.length, b = f.uvs[n], l = Math.hypot(b.u - a.u, b.v - a.v);
+      if (l < 1e-6) continue;
+      const t = ((u - a.u) * (b.u - a.u) + (v - a.v) * (b.v - a.v)) / (l * l);
+      if (t < 0 || t > 1 || Math.hypot(a.u + t * (b.u - a.u) - u, a.v + t * (b.v - a.v) - v) > 1e-4) continue;
+      return { x: f.pts[k].x + t * (f.pts[n].x - f.pts[k].x), y: f.pts[k].y + t * (f.pts[n].y - f.pts[k].y) };
+    }
+    return null;
+  };
+  const ridgeTrouble = (faces) => {
+    for (const f of faces) {
+      for (let k = 0; k < f.uvs.length; k++) {
+        const a = f.uvs[k], b = f.uvs[(k + 1) % f.uvs.length], A = f.pts[k], B = f.pts[(k + 1) % f.pts.length];
+        const l = Math.hypot(B.x - A.x, B.y - A.y), n = Math.round(l / 0.005);
+        let run = 0; // at neighbouring places in a row
+        for (let q = 1; q < n; q++) {
+          const t = q / n, x = A.x + t * (B.x - A.x), y = A.y + t * (B.y - A.y), nx = -(B.y - A.y) / l * 0.006, ny = (B.x - A.x) / l * 0.006;
+          const u = a.u + t * (b.u - a.u), v = a.v + t * (b.v - a.v);
+          const mate = faces.find(g => g !== f && spotOn(g, u, v));
+          if (!mate) { run = 0; continue; }
+          const side = holds(f, x + nx, y + ny) ? 1 : -1;
+          if (!holds(f, x + nx * side, y + ny * side) || !holds(mate, x + nx * side, y + ny * side)) { run = 0; continue; } // no ridge here
+          const lo = Math.min(f.layer, mate.layer) + 1e-3, hi = Math.max(f.layer, mate.layer) - 1e-3;
+          run = faces.some(g => g.layer > lo && g.layer < hi && holds(g, x + nx, y + ny) && holds(g, x - nx, y - ny)) ? run + 1 : 0;
+          if (run > 2) return `a sheet runs through at ${x.toFixed(2)}, ${y.toFixed(2)}`;
+        }
+      }
+    }
+    return '';
+  };
+  const fold = (steps) => {
+    let paper = createInitialPaper(2, 2, 0), c = null;
+    for (const st of steps) {
+      c = compilePlanarStep(paper, st);
+      if (!c.blocked) paper = c.endState;
+      assert(!ridgeTrouble(paper.faces), `37: ${steps.map(q => q.type).join(', ')}: ${ridgeTrouble(paper.faces)}`);
+    }
+    return c;
+  };
+  // Corners that used to poke out by 2 % of the sheet
+  fold([{ type: 'waterbombBase' }, { type: 'insideReverse', p1: [-0.758, 0.8679], p2: [-0.1055, -2.0603], side: 1, angleDeg: 180, seedPoint: [-0.741, -0.3784, 0] }]);
+  fold([{ type: 'waterbombBase' }, { type: 'valley', p1: [-0.8783, -0.3783], p2: [0.25, 0.25], side: 1, angleDeg: 180, layerScope: 'top', targetLayer: -0.5, seedPoint: [-0.6528, -0.3976, 0] },
+    { type: 'sink', p1: [-0.752, -0.3486], p2: [-0.858, -0.5], side: 1, angleDeg: 180 }]);
+  assert(!fold([{ type: 'waterbombBase' }, { type: 'insideReverse', p1: [-0.5, 1], p2: [-0.5, -1], side: 1, angleDeg: 180 }]).blocked, '37: a square reverse fold of the same leg still goes in');
+  // The same tools at random places
+  let seed = 4711, tried = 0, made = 0;
+  const rnd = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
+  for (let k = 0; k < 260; k++) {
+    const x = -0.9 + 0.8 * rnd(), tilt = (rnd() - 0.5) * 1.6;
+    const steps = [{ type: 'waterbombBase' }, { type: ['insideReverse', 'outsideReverse', 'sink'][k % 3], p1: [x - tilt, 1], p2: [x + tilt, -1], side: 1, angleDeg: 180 }];
+    tried++;
+    if (!fold(steps).blocked) made++;
+  }
+  assert(made > tried * 0.3, `37: the tools still work at most places (${made} of ${tried})`);
+  console.log(`  [OK] ${made} of ${tried} random reverse folds and sinks go in, none pokes through a ridge`);
 }
 
 console.log(`\nSUMMARY: ${passed} passed, ${failed} failed`);

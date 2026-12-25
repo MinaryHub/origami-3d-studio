@@ -1,6 +1,6 @@
 // ============================================================================
 // gifEncoder.js — Pure-JS Spec-Compliant GIF89a Encoder
-// Features: Fast 5-bit RGB Median-Cut 256-color quantization, O(1) LUT pixel
+// Features: 7-bit RGB Median-Cut 256-color quantization, O(1) LUT pixel
 // mapping, LZW variable-code compression (9..12-bit), NETSCAPE2.0 looping.
 // ============================================================================
 
@@ -43,46 +43,38 @@ class ByteBuffer {
 }
 
 /**
- * Median-Cut quantizer operating on 5-bit RGB histogram (32,768 bins).
- * Returns { palette: Uint8Array(768), lut: Uint8Array(32768) }.
+ * Median-Cut quantizer operating on a 7-bit RGB histogram (2,097,152 bins). Coarser bins melt the
+ * pale back of the paper into a pale background. Palette colours are true averages of the pixels.
+ * Returns { palette: Uint8Array(768), lut: Uint8Array(2097152) }; `work` keeps the big tables between frames.
+ * Pixels marked in `skip` do not count, and the last palette entry stays free for "leave as it was".
  */
-function quantizeFrameRGBA(rgba, width, height) {
-  const hist = new Uint32Array(32768);
+function quantizeFrameRGBA(rgba, width, height, work = {}, skip = null) {
+  if (!work.hist) {
+    work.hist = new Uint32Array(2097152);
+    work.lut = new Uint8Array(2097152);
+    work.used = [];
+  }
+  const { hist, lut, used } = work;
+  for (let i = 0; i < used.length; i++) hist[used[i]] = 0;
+  used.length = 0;
   const pixelCount = width * height;
-  const stride = pixelCount > 200000 ? 2 : 1;
-
-  for (let i = 0; i < pixelCount; i += stride) {
-    const o = i * 4;
-    const r = rgba[o] >> 3;
-    const g = rgba[o + 1] >> 3;
-    const b = rgba[o + 2] >> 3;
-    hist[(r << 10) | (g << 5) | b]++;
+  for (let o = 0, end = pixelCount * 4; o < end; o += 4) {
+    if (skip && skip[o >> 2]) continue;
+    const idx = ((rgba[o] >> 1) << 14) | ((rgba[o + 1] >> 1) << 7) | (rgba[o + 2] >> 1);
+    if (hist[idx]++ === 0) used.push(idx);
   }
 
-  // Collect non-empty bins
-  const bins = [];
-  for (let idx = 0; idx < 32768; idx++) {
-    const count = hist[idx];
-    if (count > 0) {
-      bins.push({
-        idx,
-        r: (idx >> 10) & 31,
-        g: (idx >> 5) & 31,
-        b: idx & 31,
-        count,
-      });
-    }
-  }
+  const bins = used.map(idx => ({ idx, r: (idx >> 14) & 127, g: (idx >> 7) & 127, b: idx & 127, count: hist[idx] }));
 
   if (bins.length === 0) {
     return {
       palette: new Uint8Array(768),
-      lut: new Uint8Array(32768),
+      lut,
     };
   }
 
   const makeBox = (list) => {
-    let rMin = 31, rMax = 0, gMin = 31, gMax = 0, bMin = 31, bMax = 0;
+    let rMin = 127, rMax = 0, gMin = 127, gMax = 0, bMin = 127, bMax = 0;
     let total = 0;
     for (let i = 0; i < list.length; i++) {
       const c = list[i];
@@ -109,7 +101,7 @@ function quantizeFrameRGBA(rgba, width, height) {
   };
 
   const boxes = [makeBox(bins)];
-  const maxColors = 256;
+  const maxColors = 255;
 
   while (boxes.length < maxColors) {
     let bestIdx = -1;
@@ -150,62 +142,21 @@ function quantizeFrameRGBA(rgba, width, height) {
     boxes.push(makeBox(right));
   }
 
-  const palette = new Uint8Array(768);
-  const lut = new Uint8Array(32768);
-  const palR = new Int32Array(boxes.length);
-  const palG = new Int32Array(boxes.length);
-  const palB = new Int32Array(boxes.length);
-
   for (let i = 0; i < boxes.length; i++) {
-    const list = boxes[i].list;
-    let sr = 0, sg = 0, sb = 0, tot = 0;
-    for (let j = 0; j < list.length; j++) {
-      const c = list[j];
-      sr += ((c.r << 3) | (c.r >> 2)) * c.count;
-      sg += ((c.g << 3) | (c.g >> 2)) * c.count;
-      sb += ((c.b << 3) | (c.b >> 2)) * c.count;
-      tot += c.count;
-      lut[c.idx] = i;
-    }
-    const r = Math.round(sr / tot);
-    const g = Math.round(sg / tot);
-    const b = Math.round(sb / tot);
-    palette[i * 3] = r;
-    palette[i * 3 + 1] = g;
-    palette[i * 3 + 2] = b;
-    palR[i] = r;
-    palG[i] = g;
-    palB[i] = b;
+    for (const c of boxes[i].list) lut[c.idx] = i;
   }
-
-  // If stride > 1, ensure any unvisited bins map to nearest palette entry
-  if (stride > 1) {
-    const numColors = boxes.length;
-    for (let i = 0; i < pixelCount; i++) {
-      const o = i * 4;
-      const r5 = rgba[o] >> 3;
-      const g5 = rgba[o + 1] >> 3;
-      const b5 = rgba[o + 2] >> 3;
-      const idx = (r5 << 10) | (g5 << 5) | b5;
-      if (hist[idx] === 0) {
-        const r8 = (r5 << 3) | (r5 >> 2);
-        const g8 = (g5 << 3) | (g5 >> 2);
-        const b8 = (b5 << 3) | (b5 >> 2);
-        let bestD = 1e9, bestC = 0;
-        for (let c = 0; c < numColors; c++) {
-          const dr = r8 - palR[c];
-          const dg = g8 - palG[c];
-          const db = b8 - palB[c];
-          const d = dr * dr + dg * dg + db * db;
-          if (d < bestD) {
-            bestD = d;
-            bestC = c;
-          }
-        }
-        lut[idx] = bestC;
-        hist[idx] = 1;
-      }
-    }
+  const sums = new Float64Array(boxes.length * 4);
+  for (let o = 0, end = pixelCount * 4; o < end; o += 4) {
+    if (skip && skip[o >> 2]) continue;
+    const k = lut[((rgba[o] >> 1) << 14) | ((rgba[o + 1] >> 1) << 7) | (rgba[o + 2] >> 1)] * 4;
+    sums[k] += rgba[o];
+    sums[k + 1] += rgba[o + 1];
+    sums[k + 2] += rgba[o + 2];
+    sums[k + 3]++;
+  }
+  const palette = new Uint8Array(768);
+  for (let i = 0; i < boxes.length; i++) {
+    for (let c = 0; c < 3; c++) palette[i * 3 + c] = Math.round(sums[i * 4 + c] / sums[i * 4 + 3]);
   }
 
   return { palette, lut };
@@ -324,6 +275,10 @@ export class GifEncoder {
     this.started = false;
     this.frameCount = 0;
     this.indicesBuf = new Uint8Array(width * height);
+    this.tables = {};
+    this.skipBuf = new Uint8Array(width * height);
+    this.source = null; // pixels of the frame before, as given
+    this.shown = new Uint8Array(width * height * 3); // and as the GIF shows them
   }
 
   _writeHeader() {
@@ -358,14 +313,44 @@ export class GifEncoder {
   addFrame(rgba, delayMs = 60) {
     if (!this.started) this._writeHeader();
     const o = this.out;
-    const { palette, lut } = quantizeFrameRGBA(rgba, this.width, this.height);
+    const { width, height, skipBuf: skip } = this;
+    const pixelCount = width * height;
 
-    const pixelCount = this.width * this.height;
-    const indices = this.indicesBuf;
-    for (let i = 0; i < pixelCount; i++) {
-      const off = i * 4;
-      const key = ((rgba[off] >> 3) << 10) | ((rgba[off + 1] >> 3) << 5) | (rgba[off + 2] >> 3);
-      indices[i] = lut[key];
+    // Only what changed since the frame before is stored; the rest is left as it was
+    const now = new Uint32Array(rgba.slice(0, pixelCount * 4).buffer);
+    const before = this.source, shown = this.shown;
+    let x0 = width, x1 = -1, y0 = height, y1 = -1;
+    for (let y = 0, i = 0; y < height; y++) {
+      for (let x = 0; x < width; x++, i++) {
+        // What is on screen may stay if it is close enough. (Unchanged pixels get more leeway, but not
+        // so much that a pale trace stays where the paper has been.)
+        const o4 = i * 4, o3 = i * 3;
+        const off = before ? Math.max(Math.abs(shown[o3] - rgba[o4]), Math.abs(shown[o3 + 1] - rgba[o4 + 1]), Math.abs(shown[o3 + 2] - rgba[o4 + 2])) : 255;
+        skip[i] = off <= (before && before[i] === now[i] ? 2 : 1) ? 1 : 0;
+        if (skip[i]) continue;
+        if (x < x0) x0 = x;
+        if (x > x1) x1 = x;
+        if (y < y0) y0 = y;
+        y1 = y;
+      }
+    }
+    if (x1 < 0) { x0 = x1 = y0 = y1 = 0; }
+    this.source = now;
+
+    const { palette, lut } = quantizeFrameRGBA(rgba, width, height, this.tables, skip);
+    const LEAVE = 255;
+    const w = x1 - x0 + 1, h = y1 - y0 + 1;
+    const indices = this.indicesBuf.subarray(0, w * h);
+    for (let y = y0, k = 0; y <= y1; y++) {
+      for (let i = y * width + x0, end = i + w; i < end; i++, k++) {
+        const off = i * 4;
+        if (skip[i]) { indices[k] = LEAVE; continue; }
+        const c = lut[((rgba[off] >> 1) << 14) | ((rgba[off + 1] >> 1) << 7) | (rgba[off + 2] >> 1)];
+        indices[k] = c;
+        shown[i * 3] = palette[c * 3];
+        shown[i * 3 + 1] = palette[c * 3 + 1];
+        shown[i * 3 + 2] = palette[c * 3 + 2];
+      }
     }
 
     // Graphic Control Extension
@@ -373,17 +358,17 @@ export class GifEncoder {
     o.writeByte(0x21);
     o.writeByte(0xf9);
     o.writeByte(4);    // Block size
-    o.writeByte(0x04); // Disposal method 1 (do not dispose)
+    o.writeByte(0x05); // Disposal method 1 (do not dispose), transparent index in use
     o.writeShortLE(delayCs);
-    o.writeByte(0);    // Transparent color index (unused)
+    o.writeByte(LEAVE); // Transparent color index
     o.writeByte(0);    // Block terminator
 
     // Image Descriptor
     o.writeByte(0x2c);
-    o.writeShortLE(0);
-    o.writeShortLE(0);
-    o.writeShortLE(this.width);
-    o.writeShortLE(this.height);
+    o.writeShortLE(x0);
+    o.writeShortLE(y0);
+    o.writeShortLE(w);
+    o.writeShortLE(h);
     o.writeByte(0x87); // Local Color Table present (size = 2^(7+1) = 256)
 
     // Local Color Table (256 * 3 bytes)

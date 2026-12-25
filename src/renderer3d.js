@@ -797,6 +797,14 @@ function sortFacesBackToFront(items, view = null) {
   const adj = Array.from({ length: n }, () => []);
   const indeg = new Int32Array(n);
 
+  // Ridges and paper edges must never decide the order of the sheets: they are slotted in afterwards
+  const ridgeEdges = [];
+  const before = (a, b) => {
+    if (items[a].isSpine || items[b].isSpine) { ridgeEdges.push([a, b]); return; }
+    adj[a].push(b);
+    indeg[b]++;
+  };
+
   const planeSide = (pts, planeOrig, planeN) => {
     let pos = 0, neg = 0;
     for (let k = 0; k < pts.length; k++) {
@@ -810,10 +818,20 @@ function sortFacesBackToFront(items, view = null) {
     return 2; // straddling
   };
 
+  const stackTol = Math.max(0.022, view?.stackTol || 0.022);
+  const mainSide = (pts, planeOrig, planeN) => {
+    let over = 0, under = 0;
+    for (const p of pts) {
+      const d = dot(sub(p, planeOrig), planeN);
+      over = Math.max(over, d);
+      under = Math.max(under, -d);
+    }
+    return Math.min(over, under) < stackTol && Math.min(over, under) < 0.25 * Math.max(over, under) ? (over > under ? 1 : -1) : 0;
+  };
+
   // Plane clusters: faces lying in (almost) the same plane — e.g. every layer of a flat-folded
   // model — are ordered purely by layer, exactly what the pairwise rule below would decide for
   // each overlapping pair. Chaining them by layer replaces O(n²) overlap tests with O(n).
-  const stackTol = Math.max(0.022, view?.stackTol || 0.022);
   const clusterTol = Math.max(0.012, stackTol * 0.72);
   const clusterOf = new Int32Array(n).fill(-1);
   const clusters = [];
@@ -833,11 +851,15 @@ function sortFacesBackToFront(items, view = null) {
     clusters[found].members.push(i);
   }
 
-  const softEdges = [];
+  // A chain also orders sheets that do not overlap, which can contradict what lies between them in a
+  // model standing up in 3D: only very thick flat stacks are worth that
+  const chained = (k) => clusters.length === 1 || clusters[k].members.length > 260;
+
+  const softEdges = [], unmet = [];
   const processPair = (i, j) => {
     const A = items[i];
     const B = items[j];
-    if (clusterOf[i] >= 0 && clusterOf[i] === clusterOf[j]) return; // handled by the layer chain
+    if (clusterOf[i] >= 0 && clusterOf[i] === clusterOf[j] && chained(clusterOf[i])) return; // handled by the layer chain
     // Fast 2D screen bounding-box rejection
     if (A.maxX <= B.minX + 0.3 || B.maxX <= A.minX + 0.3 ||
         A.maxY <= B.minY + 0.3 || B.maxY <= A.minY + 0.3) {
@@ -854,14 +876,14 @@ function sortFacesBackToFront(items, view = null) {
     if (A.isSpine || B.isSpine) {
       const nA = A.hostCamNormal || A.camNormal;
       const nB = B.hostCamNormal || B.camNormal;
-      if (Math.abs(dot(nA, nB)) > 0.96) {
+      if (Math.abs(dot(nA, nB)) > 0.99999) {
         const planeDist = Math.abs(dot(sub(A.camCenter, B.camCenter), nB));
         if (planeDist < stackTol) {
           const kA = A.orderKey ?? A.layerKey;
           const kB = B.orderKey ?? B.layerKey;
           if (Math.abs(kA - kB) > 1e-4) {
-            if (kA < kB) { adj[i].push(j); indeg[j]++; }
-            else { adj[j].push(i); indeg[i]++; }
+            if (kA < kB) { before(i, j); }
+            else { before(j, i); }
           }
           return;
         }
@@ -869,38 +891,59 @@ function sortFacesBackToFront(items, view = null) {
       // Different tilted planes: fall through to standard plane/depth test below
     }
 
-    // Parallel stacked paper sheets -> order strictly by layerKey (immune to large-vs-small avgZ distortion!)
-    if (!A.isSpine && !B.isSpine && Math.abs(dot(A.camNormal, B.camNormal)) > 0.992) {
-      const planeDist = Math.abs(dot(sub(A.camCenter, B.camCenter), B.camNormal));
-      if (planeDist < stackTol && Math.abs(A.layerKey - B.layerKey) > 1e-4) {
-        if (A.layerKey < B.layerKey) { adj[i].push(j); indeg[j]++; }
-        else { adj[j].push(i); indeg[i]++; }
+    // Two sheets: ordered by where the folded paper really is, without the spacing layers are drawn
+    // apart with (it makes hinged sheets dip through each other). Sheets in contact go by layer.
+    const sheets = !A.isSpine && !B.isSpine;
+    let apart = false;
+    if (sheets) {
+      const gap = Math.abs(dot(sub(A.foldPts[0], B.foldPts[0]), B.foldNormal));
+      const touching = Math.abs(dot(A.foldNormal, B.foldNormal)) > 0.99999 && gap < 1e-3;
+      // +1: B lies in front of A (toward the camera), -1: behind it, 2: on both sides
+      const byA = touching ? 0 : planeSide(B.foldPts, A.foldPts[0], A.foldNormal);
+      const byB = touching ? 0 : -planeSide(A.foldPts, B.foldPts[0], B.foldNormal);
+      if (byA === 0 && byB === 0) {
+        if (A.layerKey < B.layerKey) before(i, j);
+        else if (B.layerKey < A.layerKey) before(j, i);
         return;
+      }
+      // (+1 against -1: an open V whose two sides only overlap by the spacing at the ridge)
+      apart = byA * byB === -1;
+      if (!apart) {
+        const order = Math.abs(byA) === 1 ? byA : Math.abs(byB) === 1 ? byB : 0;
+        if (order > 0) { before(i, j); return; }
+        if (order < 0) { before(j, i); return; }
       }
     }
 
     // Fast depth interval separation (cam Z: larger = farther)
-    if (A.minZ > B.maxZ + 1e-4) {
-      adj[i].push(j); indeg[j]++; return;
+    if (!apart && A.minZ > B.maxZ + 1e-4) {
+      before(i, j); return;
     }
-    if (B.minZ > A.maxZ + 1e-4) {
-      adj[j].push(i); indeg[i]++; return;
+    if (!apart && B.minZ > A.maxZ + 1e-4) {
+      before(j, i); return;
     }
 
-    // Plane test in camera space
-    const aVsB = planeSide(A.camPts, B.camCenter, B.camNormal);
-    if (aVsB === -1) { adj[i].push(j); indeg[j]++; return; }
-    if (aVsB === 1) { adj[j].push(i); indeg[i]++; return; }
+    if (sheets) {
+      // Sheets that nick each other a little: the side nearly all of a sheet is on decides
+      const lean = mainSide(A.foldPts, B.foldPts[0], B.foldNormal) - mainSide(B.foldPts, A.foldPts[0], A.foldNormal);
+      if (lean < 0) { before(i, j); return; }
+      if (lean > 0) { before(j, i); return; }
+    } else {
+      // Plane test in camera space
+      const aVsB = planeSide(A.camPts, B.camCenter, B.camNormal);
+      if (aVsB === -1) { before(i, j); return; }
+      if (aVsB === 1) { before(j, i); return; }
 
-    const bVsA = planeSide(B.camPts, A.camCenter, A.camNormal);
-    if (bVsA === 1) { adj[i].push(j); indeg[j]++; return; }
-    if (bVsA === -1) { adj[j].push(i); indeg[i]++; return; }
+      const bVsA = planeSide(B.camPts, A.camCenter, A.camNormal);
+      if (bVsA === 1) { before(i, j); return; }
+      if (bVsA === -1) { before(j, i); return; }
 
-    // Coplanar fallback -> sort by signed layerKey
-    if (aVsB === 0 || bVsA === 0) {
-      if (A.layerKey < B.layerKey) { adj[i].push(j); indeg[j]++; }
-      else if (B.layerKey < A.layerKey) { adj[j].push(i); indeg[i]++; }
-      return;
+      // Coplanar fallback -> sort by signed layerKey
+      if (aVsB === 0 || bVsA === 0) {
+        if (A.layerKey < B.layerKey) { before(i, j); }
+        else if (B.layerKey < A.layerKey) { before(j, i); }
+        return;
+      }
     }
 
     // Both straddle each other's plane (they cross, or are skewed): decide by actual depth
@@ -921,15 +964,16 @@ function sortFacesBackToFront(items, view = null) {
         const za = depthOn(A), zb = depthOn(B);
         if (za !== null && zb !== null && Math.abs(za - zb) > 1e-5) {
           // Soft: only applied later if it does not contradict the exact constraints
-          if (za > zb) softEdges.push([i, j]); // A farther -> draw A first
-          else softEdges.push([j, i]);
+          if (za > zb) softEdges.push([i, j, apart]); // A farther -> draw A first
+          else softEdges.push([j, i, apart]);
         }
       }
     }
   };
 
-  for (const cl of clusters) {
-    if (cl.members.length < 2) continue;
+  for (let k = 0; k < clusters.length; k++) {
+    const cl = clusters[k];
+    if (cl.members.length < 2 || !chained(k)) continue;
     const m = cl.members.slice().sort((a, b) => (items[a].layerKey - items[b].layerKey) || (a - b));
     // One chain in layer order (faces within one layer never overlap, so any order among them is fine)
     for (let k = 1; k < m.length; k++) {
@@ -991,75 +1035,150 @@ function sortFacesBackToFront(items, view = null) {
     };
     const limit = Math.min(softEdges.length, 600);
     for (let e = 0; e < limit; e++) {
-      const [a, b] = softEdges[e];
-      if (!reaches(b, a, e)) { adj[a].push(b); indeg[b]++; }
+      const [a, b, onlySpacing] = softEdges[e];
+      if (items[a].isSpine || items[b].isSpine || !reaches(b, a, e)) before(a, b);
+      else if (!onlySpacing) unmet.push([a, b]);
     }
   }
 
   // Kahn's topological sort: among ready nodes (indeg === 0), prefer lowest layerKey
   // so coplanar stacked paper layers stay contiguous for unified flap shadows,
   // while preserving avgZ descending order within the same layer. (Binary heap.)
-  const before = (a, b) => {
+  const lower = (a, b) => {
     const la = items[a].layerKey, lb = items[b].layerKey;
     if (Math.abs(la - lb) > 0.05) return la < lb;
     return a < b;
   };
-  const heap = [];
-  const push = (v) => {
-    heap.push(v);
-    let k = heap.length - 1;
-    while (k > 0) {
-      const p = (k - 1) >> 1;
-      if (!before(heap[k], heap[p])) break;
-      [heap[k], heap[p]] = [heap[p], heap[k]];
-      k = p;
-    }
-  };
-  const pop = () => {
-    const top = heap[0];
-    const last = heap.pop();
-    if (heap.length > 0) {
-      heap[0] = last;
-      let k = 0;
-      for (;;) {
-        const l = 2 * k + 1, r = l + 1;
-        let m = k;
-        if (l < heap.length && before(heap[l], heap[m])) m = l;
-        if (r < heap.length && before(heap[r], heap[m])) m = r;
-        if (m === k) break;
-        [heap[k], heap[m]] = [heap[m], heap[k]];
-        k = m;
+  const topoSort = (nodes) => {
+    const heap = [];
+    const push = (v) => {
+      heap.push(v);
+      let k = heap.length - 1;
+      while (k > 0) {
+        const p = (k - 1) >> 1;
+        if (!lower(heap[k], heap[p])) break;
+        [heap[k], heap[p]] = [heap[p], heap[k]];
+        k = p;
+      }
+    };
+    const pop = () => {
+      const top = heap[0];
+      const last = heap.pop();
+      if (heap.length > 0) {
+        heap[0] = last;
+        let k = 0;
+        for (;;) {
+          const l = 2 * k + 1, r = l + 1;
+          let m = k;
+          if (l < heap.length && lower(heap[l], heap[m])) m = l;
+          if (r < heap.length && lower(heap[r], heap[m])) m = r;
+          if (m === k) break;
+          [heap[k], heap[m]] = [heap[m], heap[k]];
+          k = m;
+        }
+      }
+      return top;
+    };
+    const visited = new Uint8Array(n);
+    for (const v of nodes) if (indeg[v] === 0) push(v);
+    const order = [];
+    while (order.length < nodes.length) {
+      let pick = -1;
+      while (heap.length > 0) {
+        const c = pop();
+        if (!visited[c]) { pick = c; break; }
+      }
+      if (pick === -1) {
+        // Cycle: break it at the node with the fewest unresolved predecessors
+        let bestDeg = Infinity;
+        for (const v of nodes) {
+          if (!visited[v] && indeg[v] < bestDeg) { bestDeg = indeg[v]; pick = v; }
+        }
+      }
+      visited[pick] = 1;
+      order.push(pick);
+      for (const nb of adj[pick]) {
+        indeg[nb]--;
+        if (indeg[nb] === 0 && !visited[nb]) push(nb);
       }
     }
-    return top;
+    return order;
   };
-  const visited = new Uint8Array(n);
-  for (let i = 0; i < n; i++) if (indeg[i] === 0) push(i);
-  const result = [];
-  while (result.length < n) {
-    let pick = -1;
-    while (heap.length > 0) {
-      const c = pop();
-      if (!visited[c]) { pick = c; break; }
-    }
-    if (pick === -1) {
-      // Cycle: break it at the node with the fewest unresolved predecessors
-      let bestDeg = Infinity;
-      for (let i = 0; i < n; i++) {
-        if (!visited[i] && indeg[i] < bestDeg) { bestDeg = indeg[i]; pick = i; }
-      }
-    }
-    visited[pick] = 1;
-    result.push(items[pick]);
-    const neighbors = adj[pick];
-    for (let k = 0; k < neighbors.length; k++) {
-      const nb = neighbors[k];
-      indeg[nb]--;
-      if (indeg[nb] === 0 && !visited[nb]) push(nb);
-    }
-  }
 
-  return result;
+  const sheets = [], ridges = [];
+  for (let i = 0; i < n; i++) (items[i].isSpine ? ridges : sheets).push(i);
+  const sheetOrder = topoSort(sheets);
+  const place = new Int32Array(n);
+  sheetOrder.forEach((v, k) => { place[v] = k; });
+  for (const a of sheets) for (const b of adj[a]) if (place[a] > place[b]) unmet.push([a, b]);
+  const patches = view && unmet.length ? repaintPatches(items, sheetOrder, unmet, view) : [];
+  if (ridges.length === 0) return Object.assign(sheetOrder.map(i => items[i]), { patches });
+
+  // Every ridge goes right on top of the last sheet it lies on, but behind the first sheet that hides it
+  const after = new Int32Array(n).fill(-1), until = new Int32Array(n).fill(sheets.length);
+  for (const [a, b] of ridgeEdges) {
+    if (items[a].isSpine && items[b].isSpine) { adj[a].push(b); indeg[b]++; }
+    else if (items[a].isSpine) until[a] = Math.min(until[a], place[b]);
+    else after[b] = Math.max(after[b], place[a]);
+  }
+  const slots = Array.from({ length: sheets.length + 1 }, () => []);
+  for (const r of topoSort(ridges)) {
+    slots[(after[r] < 0 && until[r] < sheets.length ? until[r] - 1 : Math.min(after[r], until[r] - 1)) + 1].push(items[r]);
+  }
+  const result = [...slots[0]];
+  sheetOrder.forEach((v, k) => { result.push(items[v], ...slots[k + 1]); });
+  return Object.assign(result, { patches });
+}
+
+/**
+ * Sheets can cover each other all the way round (the pleats of a twist): then no single order is right.
+ * Each overlap painted the wrong way is returned as a small region with the sheets in it, back to front.
+ */
+function repaintPatches(items, sheets, unmet, view) {
+  const area = (pts) => Math.abs(pts.reduce((sum, a, k) => { const b = pts[(k + 1) % pts.length]; return sum + a.x * b.y - b.x * a.y; }, 0)) / 2;
+  const focal = (Math.min(view.width, view.height) * 0.5) / Math.tan((38 * Math.PI) / 360);
+  const depth = (it, x, y) => {
+    const den = dot(it.foldNormal, { x: (x - view.width * 0.5) / focal, y: (view.height * 0.5 - y) / focal, z: 1 });
+    return Math.abs(den) < 1e-9 ? it.camCenter.z : dot(it.foldNormal, it.foldPts[0]) / den;
+  };
+  const covers = (pts, part) => {
+    const turn = pts.reduce((sum, a, k) => { const b = pts[(k + 1) % pts.length]; return sum + a.x * b.y - b.x * a.y; }, 0) < 0 ? -1 : 1;
+    return part.every(c => pts.every((a, k) => {
+      const b = pts[(k + 1) % pts.length];
+      return turn * ((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)) >= -0.4 * Math.hypot(b.x - a.x, b.y - a.y);
+    }));
+  };
+  const showing = (list) => list.filter((p, k) => !list.slice(k + 1).some(q => covers(q.it.scrPts, p.part)));
+  const patches = [];
+  for (const [a, b] of unmet.slice(0, 40)) {
+    const region = clipConvex2D(items[a].scrPts, items[b].scrPts);
+    if (region.length < 3 || area(region) < 4) continue;
+    const inside = [];
+    for (const k of sheets) {
+      const part = clipConvex2D(region, items[k].scrPts);
+      if (part.length >= 3 && area(part) > 0.5) inside.push({ it: items[k], part });
+    }
+    if (inside.length > 60) continue;
+    // Nearest last, judged where the two sheets meet inside the region
+    const nearer = (p, q) => {
+      const common = clipConvex2D(p.part, q.part);
+      if (common.length < 3 || area(common) < 0.5) return 0;
+      const x = common.reduce((sum, c) => sum + c.x, 0) / common.length, y = common.reduce((sum, c) => sum + c.y, 0) / common.length;
+      const gap = depth(q.it, x, y) - depth(p.it, x, y);
+      return Math.abs(gap) > 3.5e-4 ? gap : p.it.layerKey - q.it.layerKey;
+    };
+    const order = [];
+    const left = inside.slice();
+    while (left.length) {
+      const k = Math.max(0, left.findIndex(p => left.every(q => q === p || nearer(p, q) <= 0)));
+      order.push(left.splice(k, 1)[0]);
+    }
+    // Only what shows gets repainted, and only if it did not show already
+    const right = showing(order), painted = showing(inside);
+    if (right.length === painted.length && right.every((p, k) => p === painted[k])) continue;
+    patches.push({ region, items: right.map(p => p.it) });
+  }
+  return patches;
 }
 
 /**
@@ -1545,6 +1664,11 @@ export function renderOrigami3D(ctx, width, height, frameData, options = {}) {
       camN = scale(camN, -1);
     }
 
+    // Where the paper really is, without the drawing offset
+    const foldPts = off ? f.pts.map(p => worldToCamera(v3(p.x, p.y, p.z || 0), cam)) : camPts;
+    const foldN = polyNormal(foldPts);
+    const foldNormal = dot(foldN, foldPts[0]) > 0 ? scale(foldN, -1) : foldN;
+
     // Stacking key = how far this layer is actually lifted TOWARD THE CAMERA by its
     // thickness offset (layer * up, projected on the face normal facing the camera).
     const nCam = frontFacing ? normal : scale(normal, -1);
@@ -1575,6 +1699,8 @@ export function renderOrigami3D(ctx, width, height, frameData, options = {}) {
       camFacingWorldNormal: nCam,
       scrPts,
       camPts,
+      foldPts,
+      foldNormal,
       camCenter,
       camNormal: camN,
       minX, maxX, minY, maxY,
@@ -2268,306 +2394,317 @@ export function renderOrigami3D(ctx, width, height, frameData, options = {}) {
     }
     ctx.restore();
   } else {
-    let idx = 0;
-    while (idx < drawSeq.length) {
-      const first = drawSeq[idx];
-      if (first.isShadowMarker) {
-        if (showShadow) drawFlapShadow();
-        idx++;
-        continue;
-      }
-      if (first.isSpine) {
-        ctx.beginPath();
-        tracePoly(first.scrPts);
-        ctx.fillStyle = first.shaded.fill;
-        ctx.fill();
-        ctx.strokeStyle = first.shaded.fill;
-        ctx.lineWidth = 0.25;
-        ctx.stroke();
-        idx++;
-        continue;
-      }
-
-      // Group contiguous coplanar faces on the same layer into ONE flap island
-      const firstLayerBin = Math.round(first.layerKey * 10);
-      let end = idx + 1;
-      while (end < drawSeq.length) {
-        const nxt = drawSeq[end];
-        if (nxt.isSpine || nxt.isShadowMarker) break;
-        if (Math.round(nxt.layerKey * 10) !== firstLayerBin) break;
-        if (nxt.frontFacing !== first.frontFacing) break;
-        if (dot(nxt.worldNormal, first.worldNormal) < 0.985) break;
-        end++;
-      }
-
-      // Pass 4a: Unified inter-flap contact shadow (zero shadow across internal flat creases!)
-      //          Lifted flaps get a projected table shadow instead, and smoothly bent
-      //          strips never cast one onto their own neighbouring strips.
-      const isRaised = first.layerKey > minPaperLayerKey + 0.05;
-      const tilt = 1 - Math.abs(first.worldNormal.z);
-      const isTilted = tilt > 0.04;
-      const isLiftedGroup = !!liftedSet && liftedSet.has(first);
-      let groupArea = 0;
-      if (heavyModel) {
-        for (let r = idx; r < end; r++) groupArea += (drawSeq[r].maxX - drawSeq[r].minX) * (drawSeq[r].maxY - drawSeq[r].minY);
-      }
-      if (showShadow && (isRaised || isTilted) && !first.isBendStrip && !isLiftedGroup && (!heavyModel || groupArea > 120)) {
-        ctx.save();
-        ctx.beginPath();
-        for (let r = idx; r < end; r++) tracePoly(drawSeq[r].scrPts);
-        // Stacked flaps never lie perfectly flat on real paper: a soft contact shadow
-        // plus a tighter occlusion line under the free edges sells the layer thickness.
-        const dprS = Math.abs(typeof ctx.getTransform === 'function' ? ctx.getTransform().a : 1) || 1;
-        const stackLift = Math.min(2.2, Math.max(0, (first.layerKey - minPaperLayerKey) * 0.14));
-        ctx.shadowColor = isDark
-          ? (isTilted ? 'rgba(0, 0, 0, 0.45)' : 'rgba(0, 0, 0, 0.40)')
-          : (isTilted ? 'rgba(42, 28, 16, 0.22)' : 'rgba(42, 28, 16, 0.22)');
-        ctx.shadowBlur = heavyModel ? 0 : (isTilted ? (4.4 + tilt * 6.4) : (4.8 + stackLift * 1.4)) * dprS;
-        if (heavyModel) ctx.shadowColor = isDark ? 'rgba(0, 0, 0, 0.30)' : 'rgba(42, 28, 16, 0.13)';
-        ctx.shadowOffsetX = (isTilted ? (1.3 + tilt * 2.6) : (1.1 + stackLift * 0.65)) * dprS;
-        ctx.shadowOffsetY = (isTilted ? (1.9 + tilt * 3.6) : (1.7 + stackLift * 0.85)) * dprS;
-        ctx.fillStyle = first.shaded.fill;
-        ctx.fill();
-        if (!isTilted && !heavyModel) {
-          ctx.shadowColor = isDark ? 'rgba(0, 0, 0, 0.45)' : 'rgba(42, 28, 16, 0.20)';
-          ctx.shadowBlur = 1.4 * dprS;
-          ctx.shadowOffsetX = 0.5 * dprS;
-          ctx.shadowOffsetY = 0.8 * dprS;
+    const paintSheets = (drawSeq) => {
+      let idx = 0;
+      while (idx < drawSeq.length) {
+        const first = drawSeq[idx];
+        if (first.isShadowMarker) {
+          if (showShadow) drawFlapShadow();
+          idx++;
+          continue;
         }
-        ctx.fillStyle = first.shaded.fill;
-        ctx.fill();
-        ctx.restore();
-      }
-
-      // Pass 4b: Subtle satin key-light paper fill + decorative motif + washi fibre texture + seam seal
-      for (let r = idx; r < end; r++) {
-        const it = drawSeq[r];
-        ctx.beginPath();
-        tracePoly(it.scrPts);
-        const spanW = it.maxX - it.minX;
-        const spanH = it.maxY - it.minY;
-        if (!it.isBendStrip && (spanW > 10 || spanH > 10)) {
-          const grad = ctx.createLinearGradient(it.minX, it.minY, it.maxX, it.maxY);
-          grad.addColorStop(0, it.shaded.fillLight);
-          grad.addColorStop(0.52, it.shaded.fill);
-          grad.addColorStop(1, it.shaded.fillDark);
-          ctx.fillStyle = grad;
-        } else {
-          ctx.fillStyle = it.shaded.fill;
+        if (first.isSpine) {
+          ctx.beginPath();
+          tracePoly(first.scrPts);
+          ctx.fillStyle = first.shaded.fill;
+          ctx.fill();
+          ctx.strokeStyle = first.shaded.fill;
+          ctx.lineWidth = 0.25;
+          ctx.stroke();
+          idx++;
+          continue;
         }
-        ctx.fill();
-        // Micro same-color seal eliminates Canvas 2D anti-aliasing seams between coplanar triangles
-        ctx.strokeStyle = it.shaded.fill;
-        ctx.lineWidth = it.isBendStrip ? 0.9 : 0.55;
-        ctx.stroke();
 
-        const activeCustomTex = it.frontFacing ? customFrontTex : customBackTex;
-        const activeCustomPat = it.frontFacing ? customFrontPat : customBackPat;
-        if (activeCustomPat && activeCustomTex && MatrixCtor && (spanW > 3 || spanH > 3)) {
-          const cw = activeCustomTex.width || activeCustomTex.naturalWidth || 512;
-          const ch = activeCustomTex.height || activeCustomTex.naturalHeight || 512;
-          const im = faceImageMatrix(it.origFace, it.scrPts, cw, ch, !it.frontFacing);
-          if (im) {
-            try {
-              activeCustomPat.setTransform(new MatrixCtor([im.a, im.b, im.c, im.d, im.e, im.f]));
-              ctx.save();
-              ctx.fillStyle = activeCustomPat;
-              ctx.fill();
-              // Subtle 3D diffuse lighting overlay so folds stay sculpted over photo paper
-              const lit = it.shaded.intensity ?? 1;
-              if (lit < 0.99) {
-                const shadeA = Math.min(0.46, Math.max(0, (1 - lit) * 0.62));
-                ctx.fillStyle = `rgba(28, 20, 16, ${shadeA.toFixed(3)})`;
+        // Group contiguous coplanar faces on the same layer into ONE flap island
+        const firstLayerBin = Math.round(first.layerKey * 10);
+        let end = idx + 1;
+        while (end < drawSeq.length) {
+          const nxt = drawSeq[end];
+          if (nxt.isSpine || nxt.isShadowMarker) break;
+          if (Math.round(nxt.layerKey * 10) !== firstLayerBin) break;
+          if (nxt.frontFacing !== first.frontFacing) break;
+          if (dot(nxt.worldNormal, first.worldNormal) < 0.985) break;
+          end++;
+        }
+
+        // Pass 4a: Unified inter-flap contact shadow (zero shadow across internal flat creases!)
+        //          Lifted flaps get a projected table shadow instead, and smoothly bent
+        //          strips never cast one onto their own neighbouring strips.
+        const isRaised = first.layerKey > minPaperLayerKey + 0.05;
+        const tilt = 1 - Math.abs(first.worldNormal.z);
+        const isTilted = tilt > 0.04;
+        const isLiftedGroup = !!liftedSet && liftedSet.has(first);
+        let groupArea = 0;
+        if (heavyModel) {
+          for (let r = idx; r < end; r++) groupArea += (drawSeq[r].maxX - drawSeq[r].minX) * (drawSeq[r].maxY - drawSeq[r].minY);
+        }
+        if (showShadow && (isRaised || isTilted) && !first.isBendStrip && !isLiftedGroup && (!heavyModel || groupArea > 120)) {
+          ctx.save();
+          ctx.beginPath();
+          for (let r = idx; r < end; r++) tracePoly(drawSeq[r].scrPts);
+          // Stacked flaps never lie perfectly flat on real paper: a soft contact shadow
+          // plus a tighter occlusion line under the free edges sells the layer thickness.
+          const dprS = Math.abs(typeof ctx.getTransform === 'function' ? ctx.getTransform().a : 1) || 1;
+          const stackLift = Math.min(2.2, Math.max(0, (first.layerKey - minPaperLayerKey) * 0.14));
+          ctx.shadowColor = isDark
+            ? (isTilted ? 'rgba(0, 0, 0, 0.45)' : 'rgba(0, 0, 0, 0.40)')
+            : (isTilted ? 'rgba(42, 28, 16, 0.22)' : 'rgba(42, 28, 16, 0.22)');
+          ctx.shadowBlur = heavyModel ? 0 : (isTilted ? (4.4 + tilt * 6.4) : (4.8 + stackLift * 1.4)) * dprS;
+          if (heavyModel) ctx.shadowColor = isDark ? 'rgba(0, 0, 0, 0.30)' : 'rgba(42, 28, 16, 0.13)';
+          ctx.shadowOffsetX = (isTilted ? (1.3 + tilt * 2.6) : (1.1 + stackLift * 0.65)) * dprS;
+          ctx.shadowOffsetY = (isTilted ? (1.9 + tilt * 3.6) : (1.7 + stackLift * 0.85)) * dprS;
+          ctx.fillStyle = first.shaded.fill;
+          ctx.fill();
+          if (!isTilted && !heavyModel) {
+            ctx.shadowColor = isDark ? 'rgba(0, 0, 0, 0.45)' : 'rgba(42, 28, 16, 0.20)';
+            ctx.shadowBlur = 1.4 * dprS;
+            ctx.shadowOffsetX = 0.5 * dprS;
+            ctx.shadowOffsetY = 0.8 * dprS;
+          }
+          ctx.fillStyle = first.shaded.fill;
+          ctx.fill();
+          ctx.restore();
+        }
+
+        // Pass 4b: Subtle satin key-light paper fill + decorative motif + washi fibre texture + seam seal
+        for (let r = idx; r < end; r++) {
+          const it = drawSeq[r];
+          ctx.beginPath();
+          tracePoly(it.scrPts);
+          const spanW = it.maxX - it.minX;
+          const spanH = it.maxY - it.minY;
+          if (!it.isBendStrip && (spanW > 10 || spanH > 10)) {
+            const grad = ctx.createLinearGradient(it.minX, it.minY, it.maxX, it.maxY);
+            grad.addColorStop(0, it.shaded.fillLight);
+            grad.addColorStop(0.52, it.shaded.fill);
+            grad.addColorStop(1, it.shaded.fillDark);
+            ctx.fillStyle = grad;
+          } else {
+            ctx.fillStyle = it.shaded.fill;
+          }
+          ctx.fill();
+          // Micro same-color seal eliminates Canvas 2D anti-aliasing seams between coplanar triangles
+          ctx.strokeStyle = it.shaded.fill;
+          ctx.lineWidth = it.isBendStrip ? 0.9 : 0.55;
+          ctx.stroke();
+
+          const activeCustomTex = it.frontFacing ? customFrontTex : customBackTex;
+          const activeCustomPat = it.frontFacing ? customFrontPat : customBackPat;
+          if (activeCustomPat && activeCustomTex && MatrixCtor && (spanW > 3 || spanH > 3)) {
+            const cw = activeCustomTex.width || activeCustomTex.naturalWidth || 512;
+            const ch = activeCustomTex.height || activeCustomTex.naturalHeight || 512;
+            const im = faceImageMatrix(it.origFace, it.scrPts, cw, ch, !it.frontFacing);
+            if (im) {
+              try {
+                activeCustomPat.setTransform(new MatrixCtor([im.a, im.b, im.c, im.d, im.e, im.f]));
+                ctx.save();
+                ctx.fillStyle = activeCustomPat;
                 ctx.fill();
-              } else if (lit > 1.02) {
-                const hlA = Math.min(0.24, Math.max(0, (lit - 1) * 0.55));
-                ctx.fillStyle = `rgba(255, 252, 246, ${hlA.toFixed(3)})`;
+                // Subtle 3D diffuse lighting overlay so folds stay sculpted over photo paper
+                const lit = it.shaded.intensity ?? 1;
+                if (lit < 0.99) {
+                  const shadeA = Math.min(0.46, Math.max(0, (1 - lit) * 0.62));
+                  ctx.fillStyle = `rgba(28, 20, 16, ${shadeA.toFixed(3)})`;
+                  ctx.fill();
+                } else if (lit > 1.02) {
+                  const hlA = Math.min(0.24, Math.max(0, (lit - 1) * 0.55));
+                  ctx.fillStyle = `rgba(255, 252, 246, ${hlA.toFixed(3)})`;
+                  ctx.fill();
+                }
+                ctx.restore();
+              } catch { /* ignore */ }
+            }
+          } else if (motifPattern && it.frontFacing && MatrixCtor && (spanW > 3 || spanH > 3)) {
+            // Decorative craft paper motif (applied to front colored side so back white side stays clean!)
+            const mm = faceTextureMatrixWithScale(it.origFace, it.scrPts, motifScale);
+            if (mm) {
+              try {
+                motifPattern.setTransform(new MatrixCtor([mm.a, mm.b, mm.c, mm.d, mm.e, mm.f]));
+                ctx.save();
+                ctx.globalAlpha = 0.92;
+                ctx.fillStyle = motifPattern;
                 ctx.fill();
+                ctx.restore();
+              } catch { /* ignore */ }
+            }
+          }
+
+          if (paperPattern && MatrixCtor && !heavyModel && (spanW > 3 || spanH > 3)) {
+            const m = faceTextureMatrix(it.origFace, it.scrPts);
+            if (m) {
+              try {
+                paperPattern.setTransform(new MatrixCtor([m.a, m.b, m.c, m.d, m.e, m.f]));
+                ctx.save();
+                ctx.globalCompositeOperation = 'soft-light';
+                ctx.globalAlpha = it.frontFacing ? 0.9 : 0.75;
+                ctx.fillStyle = paperPattern;
+                ctx.fill();
+                ctx.restore();
+              } catch {
+                // Pattern transforms unsupported: plain satin paper is fine
               }
-              ctx.restore();
-            } catch { /* ignore */ }
-          }
-        } else if (motifPattern && it.frontFacing && MatrixCtor && (spanW > 3 || spanH > 3)) {
-          // Decorative craft paper motif (applied to front colored side so back white side stays clean!)
-          const mm = faceTextureMatrixWithScale(it.origFace, it.scrPts, motifScale);
-          if (mm) {
-            try {
-              motifPattern.setTransform(new MatrixCtor([mm.a, mm.b, mm.c, mm.d, mm.e, mm.f]));
-              ctx.save();
-              ctx.globalAlpha = 0.92;
-              ctx.fillStyle = motifPattern;
-              ctx.fill();
-              ctx.restore();
-            } catch { /* ignore */ }
-          }
-        }
-
-        if (paperPattern && MatrixCtor && !heavyModel && (spanW > 3 || spanH > 3)) {
-          const m = faceTextureMatrix(it.origFace, it.scrPts);
-          if (m) {
-            try {
-              paperPattern.setTransform(new MatrixCtor([m.a, m.b, m.c, m.d, m.e, m.f]));
-              ctx.save();
-              ctx.globalCompositeOperation = 'soft-light';
-              ctx.globalAlpha = it.frontFacing ? 0.9 : 0.75;
-              ctx.fillStyle = paperPattern;
-              ctx.fill();
-              ctx.restore();
-            } catch {
-              // Pattern transforms unsupported: plain satin paper is fine
             }
           }
         }
-      }
 
-      // Pass 4b': Subtle micro-radius light roll-off along folded ridges only
-      if (paperMaterial) {
-        for (let r = idx; r < end; r++) {
-          drawPaperEdgeShading(drawSeq[r]);
-        }
-      }
-
-      // Pass 4c: Physically distinct fine edge strokes (embossed crease vs natural cut edge vs open fold hinge)
-      let hasCrease = false, hasBorder = false, hasFold = false;
-      ctx.beginPath();
-      for (let r = idx; r < end; r++) {
-        const it = drawSeq[r];
-        const pts = it.scrPts;
-        const kinds = it.edgeKinds;
-        for (let e = 0; e < pts.length; e++) {
-          const k = kinds[e];
-          if (k === 'crease') {
-            hasCrease = true;
-            const a = pts[e], b = pts[(e + 1) % pts.length];
-            ctx.moveTo(a.x, a.y);
-            ctx.lineTo(b.x, b.y);
-          } else if (k === 'border') {
-            hasBorder = true;
-          } else if (k === 'fold') {
-            hasFold = true;
+        // Pass 4b': Subtle micro-radius light roll-off along folded ridges only
+        if (paperMaterial) {
+          for (let r = idx; r < end; r++) {
+            drawPaperEdgeShading(drawSeq[r]);
           }
         }
-      }
-      if (hasCrease) {
-        // Pressed-in crease memory: soft dark groove + a light lip offset toward the light
-        ctx.strokeStyle = first.shaded.creaseStroke;
-        ctx.lineWidth = 0.85;
-        ctx.stroke();
-        if (paperMaterial) {
-          ctx.save();
-          ctx.translate(lightOffX, lightOffY);
-          ctx.strokeStyle = isDark ? 'rgba(255,255,255,0.07)' : 'rgba(255,252,245,0.30)';
-          ctx.lineWidth = 0.65;
-          ctx.stroke();
-          ctx.restore();
-        }
-      }
 
-      if (hasBorder) {
-        const openLipEdges = [];
-        const checkOpenLips = (paperMaterial || showShadow) && isRaised && !heavyModel;
+        // Pass 4c: Physically distinct fine edge strokes (embossed crease vs natural cut edge vs open fold hinge)
+        let hasCrease = false, hasBorder = false, hasFold = false;
         ctx.beginPath();
         for (let r = idx; r < end; r++) {
           const it = drawSeq[r];
           const pts = it.scrPts;
           const kinds = it.edgeKinds;
-          let cx = 0, cy = 0;
-          if (checkOpenLips) {
-            for (let k = 0; k < pts.length; k++) { cx += pts[k].x; cy += pts[k].y; }
-            cx /= pts.length; cy /= pts.length;
-          }
           for (let e = 0; e < pts.length; e++) {
-            if (kinds[e] === 'border') {
+            const k = kinds[e];
+            if (k === 'crease') {
+              hasCrease = true;
               const a = pts[e], b = pts[(e + 1) % pts.length];
               ctx.moveTo(a.x, a.y);
               ctx.lineTo(b.x, b.y);
-              if (checkOpenLips) {
-                const ex = b.x - a.x, ey = b.y - a.y;
-                const el = Math.hypot(ex, ey);
-                if (el >= 6) {
-                  let outX = -ey / el, outY = ex / el;
-                  const mx = (a.x + b.x) * 0.5, my = (a.y + b.y) * 0.5;
-                  if ((mx - cx) * outX + (my - cy) * outY < 0) { outX = -outX; outY = -outY; }
-                  // Test if a lower paper layer lies immediately underneath this open cut edge
-                  const probeInX = mx - outX * 1.4, probeInY = my - outY * 1.4;
-                  const probeOutX = mx + outX * 1.8, probeOutY = my + outY * 1.8;
-                  let hasLowerUnder = false;
-                  for (let pi = 0; pi < paperItems.length; pi++) {
-                    const low = paperItems[pi];
-                    if (low.layerKey >= it.layerKey - 0.12) continue;
-                    if (probeInX >= low.minX - 2 && probeInX <= low.maxX + 2 &&
-                        probeInY >= low.minY - 2 && probeInY <= low.maxY + 2 &&
-                        (pointInScrPoly(probeInX, probeInY, low.scrPts) || pointInScrPoly(probeOutX, probeOutY, low.scrPts))) {
-                      hasLowerUnder = true;
-                      break;
+            } else if (k === 'border') {
+              hasBorder = true;
+            } else if (k === 'fold') {
+              hasFold = true;
+            }
+          }
+        }
+        if (hasCrease) {
+          // Pressed-in crease memory: soft dark groove + a light lip offset toward the light
+          ctx.strokeStyle = first.shaded.creaseStroke;
+          ctx.lineWidth = 0.85;
+          ctx.stroke();
+          if (paperMaterial) {
+            ctx.save();
+            ctx.translate(lightOffX, lightOffY);
+            ctx.strokeStyle = isDark ? 'rgba(255,255,255,0.07)' : 'rgba(255,252,245,0.30)';
+            ctx.lineWidth = 0.65;
+            ctx.stroke();
+            ctx.restore();
+          }
+        }
+
+        if (hasBorder) {
+          const openLipEdges = [];
+          const checkOpenLips = (paperMaterial || showShadow) && isRaised && !heavyModel;
+          ctx.beginPath();
+          for (let r = idx; r < end; r++) {
+            const it = drawSeq[r];
+            const pts = it.scrPts;
+            const kinds = it.edgeKinds;
+            let cx = 0, cy = 0;
+            if (checkOpenLips) {
+              for (let k = 0; k < pts.length; k++) { cx += pts[k].x; cy += pts[k].y; }
+              cx /= pts.length; cy /= pts.length;
+            }
+            for (let e = 0; e < pts.length; e++) {
+              if (kinds[e] === 'border') {
+                const a = pts[e], b = pts[(e + 1) % pts.length];
+                ctx.moveTo(a.x, a.y);
+                ctx.lineTo(b.x, b.y);
+                if (checkOpenLips) {
+                  const ex = b.x - a.x, ey = b.y - a.y;
+                  const el = Math.hypot(ex, ey);
+                  if (el >= 6) {
+                    let outX = -ey / el, outY = ex / el;
+                    const mx = (a.x + b.x) * 0.5, my = (a.y + b.y) * 0.5;
+                    if ((mx - cx) * outX + (my - cy) * outY < 0) { outX = -outX; outY = -outY; }
+                    // Test if a lower paper layer lies immediately underneath this open cut edge
+                    const probeInX = mx - outX * 1.4, probeInY = my - outY * 1.4;
+                    const probeOutX = mx + outX * 1.8, probeOutY = my + outY * 1.8;
+                    let hasLowerUnder = false;
+                    for (let pi = 0; pi < paperItems.length; pi++) {
+                      const low = paperItems[pi];
+                      if (low.layerKey >= it.layerKey - 0.12) continue;
+                      if (probeInX >= low.minX - 2 && probeInX <= low.maxX + 2 &&
+                          probeInY >= low.minY - 2 && probeInY <= low.maxY + 2 &&
+                          (pointInScrPoly(probeInX, probeInY, low.scrPts) || pointInScrPoly(probeOutX, probeOutY, low.scrPts))) {
+                        hasLowerUnder = true;
+                        break;
+                      }
                     }
+                    if (hasLowerUnder) openLipEdges.push({ a, b, outX, outY });
                   }
-                  if (hasLowerUnder) openLipEdges.push({ a, b, outX, outY });
                 }
               }
             }
           }
-        }
-        ctx.strokeStyle = first.shaded.borderStroke;
-        ctx.lineWidth = 0.45;
-        ctx.stroke();
-
-        // Open stacked-sheet Contact AO + crisp paper-core cut rim (distinguishes open flaps from smooth folded spines!)
-        if (openLipEdges.length > 0) {
-          const thickMul = activeMaterial.thicknessMul || 1.0;
-          ctx.save();
-          ctx.lineCap = 'round';
-          // 1. Warm dark inter-sheet separation shadow slightly outside/below the open cut lip
-          ctx.beginPath();
-          for (let k = 0; k < openLipEdges.length; k++) {
-            const { a, b, outX, outY } = openLipEdges[k];
-            const ox = outX * 1.05 * thickMul, oy = outY * 1.05 * thickMul;
-            ctx.moveTo(a.x + ox, a.y + oy);
-            ctx.lineTo(b.x + ox, b.y + oy);
-          }
-          ctx.strokeStyle = isDark ? 'rgba(0, 0, 0, 0.44)' : 'rgba(38, 22, 12, 0.23)';
-          ctx.lineWidth = 1.65 * thickMul;
+          ctx.strokeStyle = first.shaded.borderStroke;
+          ctx.lineWidth = 0.45;
           ctx.stroke();
 
-          // 2. Crisp paper-core cut-edge highlight right along the top sheet's open edge
-          ctx.beginPath();
-          for (let k = 0; k < openLipEdges.length; k++) {
-            const { a, b, outX, outY } = openLipEdges[k];
-            const ox = -outX * 0.35, oy = -outY * 0.35;
-            ctx.moveTo(a.x + ox, a.y + oy);
-            ctx.lineTo(b.x + ox, b.y + oy);
+          // Open stacked-sheet Contact AO + crisp paper-core cut rim (distinguishes open flaps from smooth folded spines!)
+          if (openLipEdges.length > 0) {
+            const thickMul = activeMaterial.thicknessMul || 1.0;
+            ctx.save();
+            ctx.lineCap = 'round';
+            // 1. Warm dark inter-sheet separation shadow slightly outside/below the open cut lip
+            ctx.beginPath();
+            for (let k = 0; k < openLipEdges.length; k++) {
+              const { a, b, outX, outY } = openLipEdges[k];
+              const ox = outX * 1.05 * thickMul, oy = outY * 1.05 * thickMul;
+              ctx.moveTo(a.x + ox, a.y + oy);
+              ctx.lineTo(b.x + ox, b.y + oy);
+            }
+            ctx.strokeStyle = isDark ? 'rgba(0, 0, 0, 0.44)' : 'rgba(38, 22, 12, 0.23)';
+            ctx.lineWidth = 1.65 * thickMul;
+            ctx.stroke();
+
+            // 2. Crisp paper-core cut-edge highlight right along the top sheet's open edge
+            ctx.beginPath();
+            for (let k = 0; k < openLipEdges.length; k++) {
+              const { a, b, outX, outY } = openLipEdges[k];
+              const ox = -outX * 0.35, oy = -outY * 0.35;
+              ctx.moveTo(a.x + ox, a.y + oy);
+              ctx.lineTo(b.x + ox, b.y + oy);
+            }
+            ctx.strokeStyle = isDark ? 'rgba(255, 250, 240, 0.20)' : 'rgba(255, 253, 247, 0.62)';
+            ctx.lineWidth = 0.95;
+            ctx.stroke();
+            ctx.restore();
           }
-          ctx.strokeStyle = isDark ? 'rgba(255, 250, 240, 0.20)' : 'rgba(255, 253, 247, 0.62)';
-          ctx.lineWidth = 0.95;
+        }
+
+        if (hasFold) {
+          ctx.save();
+          ctx.beginPath();
+          for (let r = idx; r < end; r++) {
+            const it = drawSeq[r];
+            const pts = it.scrPts;
+            const kinds = it.edgeKinds;
+            for (let e = 0; e < pts.length; e++) {
+              if (kinds[e] === 'fold') {
+                if (it.hasCurvedSpine && it.hasCurvedSpine[e]) continue;
+                const a = pts[e], b = pts[(e + 1) % pts.length];
+                ctx.moveTo(a.x, a.y);
+                ctx.lineTo(b.x, b.y);
+              }
+            }
+          }
+          ctx.globalAlpha = 0.48;
+          ctx.strokeStyle = first.shaded.foldStroke;
+          ctx.lineWidth = 0.6;
           ctx.stroke();
           ctx.restore();
         }
-      }
 
-      if (hasFold) {
-        ctx.save();
-        ctx.beginPath();
-        for (let r = idx; r < end; r++) {
-          const it = drawSeq[r];
-          const pts = it.scrPts;
-          const kinds = it.edgeKinds;
-          for (let e = 0; e < pts.length; e++) {
-            if (kinds[e] === 'fold') {
-              if (it.hasCurvedSpine && it.hasCurvedSpine[e]) continue;
-              const a = pts[e], b = pts[(e + 1) % pts.length];
-              ctx.moveTo(a.x, a.y);
-              ctx.lineTo(b.x, b.y);
-            }
-          }
-        }
-        ctx.globalAlpha = 0.48;
-        ctx.strokeStyle = first.shaded.foldStroke;
-        ctx.lineWidth = 0.6;
-        ctx.stroke();
-        ctx.restore();
+        idx = end;
       }
-
-      idx = end;
+    };
+    paintSheets(drawSeq);
+    for (const { region, items } of sorted.patches || []) {
+      ctx.save();
+      ctx.beginPath();
+      tracePoly(region);
+      ctx.clip();
+      paintSheets(items);
+      ctx.restore();
     }
   }
 
