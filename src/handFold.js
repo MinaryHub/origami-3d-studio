@@ -273,7 +273,7 @@ export function closestOnHandPath(scr, x, y, prevT = 0, window = 0.3) {
 /**
  * Where the hand holds the swinging flap. A quick hand (or a slow screen) can cover most of
  * the arc between two samples, so when nothing nearby fits, the whole arc is searched.
- * `off` is how far the pull points away from the route, in degrees.
+ * `off` is how far the pull points away from the route, in degrees; `held` the spot on the arc.
  */
 export function trackHandSwing(scr, x, y, startX, startY, prevT, homeT, reach) {
   let hit = closestOnHandPath(scr, x, y, prevT, 0.36);
@@ -285,16 +285,16 @@ export function trackHandSwing(scr, x, y, startX, startY, prevT, homeT, reach) {
     const f = Math.max(0, Math.min(1, t)) * (scr.length - 1), i = Math.min(scr.length - 2, Math.floor(f));
     return { x: scr[i].x + (scr[i + 1].x - scr[i].x) * (f - i), y: scr[i].y + (scr[i + 1].y - scr[i].y) * (f - i) };
   };
-  const home = at(homeT);
+  const home = at(homeT), held = at(hit.t);
   let off = 180;
   const aims = [scr[0], scr[scr.length - 1]];
   // Well along the arc, the arc itself is the direction to compare with
-  if (hit.distPx < reach) aims.push(at(hit.t));
+  if (hit.distPx < reach) aims.push(held);
   for (const aim of aims) {
     const ex = aim.x - home.x, ey = aim.y - home.y;
     if (Math.hypot(ex, ey) > 18) off = Math.min(off, handAngleBetween(x - startX, y - startY, ex, ey));
   }
-  return { t: hit.t, distPx: hit.distPx, off };
+  return { t: hit.t, distPx: hit.distPx, off, held };
 }
 
 /**
@@ -972,9 +972,9 @@ export function snapStandingAngle(deg) {
   return Math.max(15, Math.min(165, Math.round(deg / 5) * 5));
 }
 
-/** Which part of its way has a flap gone over by now (0..1), opening from `startDeg` or being laid flat? */
-export function shareOfSwing(deg, startDeg) {
-  const span = deg <= startDeg ? startDeg : 180 - startDeg;
+/** Which part of its way has a flap gone over by now (0..1), opening from `startDeg` or going down (to `maxDeg`)? */
+export function shareOfSwing(deg, startDeg, maxDeg = 180) {
+  const span = deg <= startDeg ? startDeg : maxDeg - startDeg;
   return span > 1 ? Math.abs(deg - startDeg) / span : 0;
 }
 
@@ -994,13 +994,14 @@ export function carriesOver(share, far = share) {
  * Final fold angle after the hand lets go (0 = open, 180 = flat folded).
  * Pausing before letting go leaves the flap standing there; a moving hand carries it the rest of
  * the way it was going. `far`: which part of its way it had been over already (see trackCarry).
+ * `maxDeg`: how far it can go, if other paper stands in its way: then it comes to lean on that.
  */
-export function resolveHingeRelease({ deg, startDeg, held, far }) {
+export function resolveHingeRelease({ deg, startDeg, held, far, maxDeg = 180 }) {
   if (deg <= 12) return 0;
   if (deg >= 168) return 180;
-  if (held) return snapStandingAngle(deg);
-  if (!carriesOver(shareOfSwing(deg, startDeg), far)) return startDeg;
-  return deg <= startDeg ? 0 : 180;
+  if (held) return Math.min(maxDeg, snapStandingAngle(deg));
+  if (!carriesOver(shareOfSwing(deg, startDeg, maxDeg), far)) return startDeg;
+  return deg <= startDeg ? 0 : maxDeg;
 }
 
 // ---------------------------------------------------------------------------

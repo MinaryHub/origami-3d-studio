@@ -2603,6 +2603,10 @@ console.log('\n=== 33. Fold by Hand: Pinch, Align, Swing, Rub, Turn & Carry-Alon
   assert(resolveHingeRelease({ deg: 60, startDeg: 180, held: false }) === 0, '33c: past the turning point it falls open');
   assert(resolveHingeRelease({ deg: 150, startDeg: 180, held: false }) === 180, '33c: a half-hearted pull falls back');
   assert(resolveHingeRelease({ deg: 160, startDeg: 90, held: false }) === 180, '33c: a standing flap can be pushed flat');
+  // Other paper stands in its way: pushed on, it goes as far as that and leans there
+  assert(resolveHingeRelease({ deg: 130, startDeg: 45, held: false, maxDeg: 135 }) === 135 && resolveHingeRelease({ deg: 133, startDeg: 45, held: true, maxDeg: 132 }) === 132, '33c: a flap cannot go past what stands in its way');
+  assert(resolveHingeRelease({ deg: 60, startDeg: 45, held: false, maxDeg: 135 }) === 45 && resolveHingeRelease({ deg: 18, startDeg: 45, held: false, maxDeg: 135 }) === 0, '33c: a little push falls back, and it can be opened');
+  assert(Math.abs(shareOfSwing(90, 45, 135) - 0.5) < 1e-9 && shareOfSwing(45, 45, 45) === 0, '33c: its way ends there');
   const letGo = (startDeg, ...degs) => {
     const carry = {};
     for (const deg of degs) trackCarry(carry, shareOfSwing(deg, startDeg));
@@ -4157,6 +4161,9 @@ console.log('\n=== 44. A Whole Crane by Hand, Without a Tool ===');
   const bookSteps = [halfUp(1, 90), halfUp(-1, 90)], layDown = (targetFoldId) => ({ type: 'stand', targetFoldId, angleDeg: 180 });
   assert([0, 1].every(k => lastOf([...bookSteps, layDown(k)]).blocked === 'collide'), '44k: neither of them can be laid down through the other');
   assert([0, 1].every(k => !lastOf([...bookSteps, { type: 'unfoldTarget', targetFoldId: k }]).blocked), '44k: but each can be opened');
+  const swings = (...steps) => work(steps).unfoldHints.map(q => q.swing.maxDeg).sort((a, b) => a - b).join();
+  assert(swings(halfUp(1, 45), halfUp(-1, 45)) === '135,135' && swings(halfUp(1, 60), halfUp(-1, 90)) === '90,120' && swings(...bookSteps) === '90,90', '44k: a flap goes on as far as the one that stands in its way');
+  assert(swings(halfUp(1, 45)) === '180', '44k: or all the way, if there is none');
 
   // 44l. An older fold is opened after other paper has moved: it comes to lie on the side it comes from, never in the middle of a sheet
   const across1 = (x, side, type, layerScope, targetLayer, seedPoint) => ({ type, p1: [x, -4], p2: [x, 4], side, angleDeg: 180, layerScope, targetLayer, seedPoint });

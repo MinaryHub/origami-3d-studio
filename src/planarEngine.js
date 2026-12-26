@@ -5803,9 +5803,18 @@ function flapSwing(curState, entry, subFoldIdx) {
     return frameAt((k * maxDeg) / 180, opts);
   };
   if (deg < 165) {
-    // Is there anything in the way of laying it down?
-    const down = (t, opts) => frameAt((deg + (180 - deg) * (opts?.progress ?? t)) / 180, opts);
-    if (foldCollides(down) || cannotLieLike(down(1, { progress: 1, bend: false }).faces, curState.faces)) maxDeg = deg;
+    // Is there anything in the way of laying it down? Then it goes as far as that, and leans on it
+    const to = (d) => (t, opts) => frameAt((deg + (d - deg) * (opts?.progress ?? t)) / 180, opts);
+    const cannotEndAt = (d) => cannotLieLike(to(d)(1, { progress: 1, bend: false }).faces, curState.faces);
+    if (foldCollides(to(180))) {
+      let past = 160;
+      for (maxDeg = foldCollides(to(past)) ? deg : past; past - maxDeg > 1;) {
+        const mid = Math.round((maxDeg + past) / 2);
+        if (foldCollides(to(mid))) past = mid;
+        else maxDeg = mid;
+      }
+      if (cannotEndAt(maxDeg)) maxDeg = deg;
+    } else if (cannotEndAt(180)) maxDeg = deg;
   }
   return { evaluate, deg, maxDeg };
 }

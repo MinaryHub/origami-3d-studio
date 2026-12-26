@@ -3274,6 +3274,7 @@ export function initOrigamiStudio() {
       const base = info.index > 0 ? steps[info.index - 1].endState : state.compiledPlanar.initState;
       const full = compilePlanarStep(base, { ...info.step, angleDeg: 180 });
       if (!full.blocked) { compiled = full; maxDeg = 180; }
+      else if (hint.swing?.maxDeg > maxDeg) { compiled = hint.swing; maxDeg = compiled.maxDeg; }
     }
     return hingeAt(uv, compiled, maxDeg, info.deg);
   }
@@ -3816,7 +3817,10 @@ export function initOrigamiStudio() {
     const hit = trackHandSwing(scr, sx, sy, dragStartX, dragStartY, state.dragHingeActive ? hg.arcT : hg.t0, hg.t0, reach);
     const home = scr[Math.round(hg.t0 * (scr.length - 1))];
     // (a sheet picked by its number is meant to be folded, unless it is clearly pulled open)
-    const pull = readFlapPull({ home, ends: state.dragPicked ? [scr[0]] : [scr[0], scr[scr.length - 1]], startX: dragStartX, startY: dragStartY, x: sx, y: sy, was: state.dragHingeActive });
+    const ends = state.dragPicked ? [scr[0]] : [scr[0], scr[scr.length - 1]];
+    // A flap that stands can be taken along through the air as well, whichever way that looks from here
+    if (hg.startDeg > 12 && hg.startDeg < 168 && hit.distPx < reach) ends.push(hit.held);
+    const pull = readFlapPull({ home, ends, startX: dragStartX, startY: dragStartY, x: sx, y: sy, was: state.dragHingeActive });
     state.dragPullSure &&= pull.sure;
     // Once the flap is clearly swinging it stays on its crease, until the hand has opened it or
     // goes where that crease cannot take the paper: then the same pull goes on as a new fold
@@ -3830,10 +3834,10 @@ export function initOrigamiStudio() {
     const at = hg.maxDeg === 180 ? swingUnderHand(scr, sx, sy, hit.t) : hit.t;
     if (state.dragMotion === 'swing') {
       const deg = at * hg.maxDeg;
-      const path = hg.maxDeg < 180 ? scr : scr.slice(0, Math.max(2, Math.ceil(hg.t0 * (scr.length - 1)) + 1));
+      const path = scr.slice(0, Math.max(2, Math.ceil(hg.t0 * (scr.length - 1)) + 1));
       const from = hg.startDeg >= 168 ? { x: dragStartX, y: dragStartY } : null;
       const go = trackFlapOpening(hg.opening ||= {}, { scr: deg > hg.startDeg ? scr : path, x: sx, y: sy, deg, now, reach, drift: isEyeMoving(), from });
-      if (go === 'aside') { foldAsItLies(); return false; }
+      if (go === 'aside' || (go === 'away' && isOnStandingFlap(sx, sy, w, h))) { foldAsItLies(); return false; }
       const step = go && (hg.hint?.step || getLastEditableFoldStep()?.step);
       if (step && foldOnFromOpened(go, makeUnfoldStep(step, hg.hint), hg.hint || state.compiledPlanar.topUnfoldHint, deg, sx, sy, w, h)) return true;
     }
@@ -3846,11 +3850,21 @@ export function initOrigamiStudio() {
     hg.t = at;
     const opens = at * hg.maxDeg <= hg.startDeg;
     if (hg.carry?.opens !== opens) hg.carry = { opens };
-    trackCarry(hg.carry, shareOfSwing(at * hg.maxDeg, hg.startDeg));
+    trackCarry(hg.carry, shareOfSwing(at * hg.maxDeg, hg.startDeg, hg.maxDeg));
     // (the eye stays where it is until the flap really goes over)
     if (state.dragMotion === 'swing' && hg.t < Math.min(hg.t0, 0.58)) makeRoomFor(hg.compiled.evaluate(0, { progress: 0, bend: false }).faces, sx, sy, w, h);
     showHingePose();
     return true;
+  }
+
+  /** Is this on the standing flap that the hand has taken, the way it stood then? Its tip is folded there. */
+  function isOnStandingFlap(sx, sy, w, h) {
+    const { dragHinge: hg, dragPickedFaceUV: uv } = state, { faces } = state.compiledPlanar.finalState;
+    const own = hg.startDeg > 12 && hg.startDeg < 168 && uv && faces[findHeldFace(faces, [uv.u, uv.v])];
+    if (!own) return false;
+    const n = polyNormal(own.pts), at = polyCentroid(own.pts);
+    return faces.some(f => Math.abs(dot(n, polyNormal(f.pts))) > 0.999 && Math.abs(dot(n, sub(polyCentroid(f.pts), at))) < 0.01
+      && pointInPoly2D(sx, sy, f.pts.map(p => projectPoint(worldToCamera(p, lastCam), w, h))));
   }
 
   /** The hand only seemed to open the flap: from here on it folds the paper as it lies. */
@@ -4270,7 +4284,9 @@ export function initOrigamiStudio() {
     const hg = state.dragHinge;
     const deg = hg.t * hg.maxDeg;
     const shown = state.dragHingeHeld ? snapStandingAngle(deg) : deg;
-    const atRest = deg <= 12 ? 'open' : deg >= 168 ? 'flat' : '';
+    // (other paper may stand in the way of laying it flat: there it stops)
+    const leans = hg.maxDeg < 180 && hg.maxDeg > hg.startDeg && hg.t > 0.985;
+    const atRest = deg <= 12 ? 'open' : deg >= 168 ? 'flat' : leans ? 'stop' : '';
     if (atRest && state.lastSnapId !== `hinge-${atRest}`) {
       state.lastSnapId = `hinge-${atRest}`;
       if (Math.abs(deg - hg.startDeg) > 20) { triggerHaptic(8); paperAudio.snapTick(); }
@@ -4289,8 +4305,8 @@ export function initOrigamiStudio() {
     state.dragProgress = Math.max(0, Math.min(1, shown / hg.maxDeg));
     state.dragUnfoldGhost = hg.path.samples[0].p;
     state.dragCurrent = hg.path.samples[Math.round(hg.t * (hg.path.samples.length - 1))].p;
-    state.dragSnapLabel = atRest === 'open'
-      ? t('unfoldSnapOrigin')
+    state.dragSnapLabel = atRest === 'open' ? t('unfoldSnapOrigin')
+      : leans ? t('foldStopLabel')
       : state.dragHingeHeld ? t('handStandLabel', Math.round(shown)) : `${Math.round(shown)}°`;
   }
 
@@ -5390,7 +5406,7 @@ export function initOrigamiStudio() {
   function releaseHingeSwing() {
     const hg = state.dragHinge;
     const from = state.dragProgress;
-    const target = resolveHingeRelease({ deg: hg.t * hg.maxDeg, startDeg: hg.startDeg, held: state.dragHingeHeld, far: hg.carry?.far });
+    const target = resolveHingeRelease({ deg: hg.t * hg.maxDeg, startDeg: hg.startDeg, held: state.dragHingeHeld, far: hg.carry?.far, maxDeg: hg.maxDeg });
     const step = hg.hint?.step || getLastEditableFoldStep()?.step;
     paperAudio.stopRustle();
     keepReopened();
