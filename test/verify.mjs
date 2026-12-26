@@ -4182,5 +4182,66 @@ console.log('\n=== 44. A Whole Crane by Hand, Without a Tool ===');
   console.log(`  [OK] ${crane.compiledSteps.length} steps from a blank sheet to a crane, each one as a hand would do it`);
 }
 
+console.log('\n=== 45. Standing Paper Keeps Its Order ===');
+{
+  const Z = { x: 0, y: 0, z: 1 }, paper = { width: 2, height: 2 };
+  const across = (x, side, more = {}) => ({ type: 'valley', p1: [x, -4], p2: [x, 4], side, angleDeg: 180, layerScope: 'all', ...more });
+  const level = (y, side, more = {}) => ({ type: 'valley', p1: [-4, y], p2: [4, y], side, angleDeg: 180, layerScope: 'all', ...more });
+  /** On which side of sheet `b`, seen from its own front, does sheet `a` lie? 0: on the very same place */
+  const sideOf = (a, b) => {
+    const [up, other] = [a.up || Z, b.up || Z], at = (dot(up, other) < 0 ? -1 : 1) * a.layer - b.layer;
+    return Math.abs(at) < 1e-3 ? 0 : Math.sign(at) * Math.sign(dot(other, polyNormal(b.pts)));
+  };
+  const pairsOf = (faces) => faces.flatMap((a, i) => faces.slice(i + 1).filter(b => sheetsOverlap(a.pts, b.pts)).map(b => [a, b]));
+  const inside = ({ u, v }, uvs) => { let side = 0; return uvs.every((p, i) => { const q = uvs[(i + 1) % uvs.length], c = (q.u - p.u) * (v - p.v) - (q.v - p.v) * (u - p.u); if (Math.abs(c) < 1e-9) return true; side ||= Math.sign(c); return Math.sign(c) === side; }); };
+  const middle = (f) => f.uvs.reduce((m, q) => ({ u: m.u + q.u / f.uvs.length, v: m.v + q.v / f.uvs.length }), { u: 0, v: 0 });
+  /** Pairs of sheets that lay on one another before and still do, but the other way round (or in the same place) */
+  const mixedUp = (before, after) => pairsOf(after).filter(([a, b]) => {
+    const [p, q] = [a, b].map(f => before.find(o => inside(middle(f), o.uvs)));
+    return p !== q && sheetsOverlap(p.pts, q.pts) && sideOf(p, q) !== sideOf(a, b);
+  });
+
+  // 45a. Two halves stand back to back: folded on together, every sheet still has a place of its own
+  const book = { type: 'multiFold', angleDeg: 90, folds: [1, -1].map(side => ({ ...across(0, side, { angleDeg: 90 }), foldType: 'valley' })) };
+  for (const type of ['valley', 'mountain']) {
+    for (const angleDeg of [180, 90]) {
+      const { compiledSteps, finalState: { faces } } = compilePlanarTimeline(paper, [book, level(0.5, 1, { type, angleDeg })]);
+      const pairs = pairsOf(faces);
+      assert(compiledSteps.every(c => !c.blocked) && pairs.length >= 2 && pairs.every(([a, b]) => sideOf(a, b)), `45a: no two sheets in the same place (${type} ${angleDeg})`);
+      const gone = pairsOf(faces.filter((_, i) => compiledSteps[1].evaluate(1, { progress: 1, bend: false }).faces[i].moving));
+      assert(gone.length && gone.every(([a, b]) => sideOf(a, b) === sideOf(...[a, b].map(f => compiledSteps[0].endState.faces.find(o => inside(middle(f), o.uvs))))), `45a: those that went together lie as before (${type} ${angleDeg})`);
+    }
+  }
+  const twice = compilePlanarTimeline(paper, [book, level(-0.5, -1, { type: 'mountain', layerScope: 'bottom' }), level(0.5, 1)]);
+  assert(pairsOf(twice.finalState.faces).every(([a, b]) => sideOf(a, b)), '45a: nor when only one of them was folded before');
+
+  // 45b. What stands on a flap goes along with it as it is
+  const standing = (faces) => faces.filter(f => Math.abs(polyNormal(f.pts).z) < 0.9);
+  for (const angleDeg of [90, 60, 130]) {
+    const upright = compilePlanarTimeline(paper, [across(-0.5, 1), level(0.5, 1), { type: 'stand', targetFoldId: 1, angleDeg }]);
+    const over = compilePlanarStep(upright.finalState, level(-0.5, 1, { type: 'mountain', p1: [-4, -1.1], p2: [4, 0.1] })), [was, now] = [upright.finalState, over.endState].map(q => standing(q.faces));
+    assert(upright.compiledSteps.every(c => !c.blocked) && !over.blocked, `45b: the part it stands on folds back (${angleDeg})`);
+    assert(now.length > 1 && now.every(f => Math.abs(dot(f.up, polyNormal(f.pts))) > 0.99), `45b: the flap still counts its layers at right angles to itself (${angleDeg})`);
+    assert(pairsOf(now).length > 0 && !mixedUp(was, now).length, `45b: its two plies stay the way they were (${angleDeg})`);
+  }
+
+  // 45c. The top sheet of a corner stands, then those below it are raised to it: they lie behind
+  const corner = (more) => ({ type: 'valley', p1: [-3, -1.6], p2: [1.6, 3], side: 1, angleDeg: 90, layerScope: 'all', ...more });
+  const { compiledSteps: raised } = compilePlanarTimeline(paper, [across(0, -1), level(0, -1), corner({ layerScope: 'top', targetLayer: 1.5, seedPoint: [-0.9, 0.9] }), corner()]);
+  const near = raised[3].evaluate(0.95, { progress: 0.95, bend: false }).faces, all = raised[3].endState.faces;
+  const lower = all.filter((_, i) => near[i].moving), [upper] = all.filter((f, i) => !near[i].moving && f.pts.some(p => (p.z || 0) > 0.1));
+  assert(raised.every(c => !c.blocked) && lower.length === 3 && upper && lower.every(f => sheetsOverlap(f.pts, upper.pts)), `45c: all four stand (${lower.length})`);
+  assert(lower.every(f => dot(f.up, upper.up) > 0.99 && f.layer < upper.layer - 0.5), `45c: the lower ones come to stand behind the upper one (${lower.map(f => f.layer)}, ${upper.layer})`);
+
+  // 45d. A paper airplane: the corners folded in stay on top of the wings when those are spread
+  const plane = ORIGAMI_CATALOG.find(m => m.id === 'model-airplane');
+  const { compiledSteps } = compilePlanarTimeline(plane.paper || paper, plane.steps), flat = compiledSteps[4].endState.faces, wings = compiledSteps.at(-1).endState.faces;
+  assert(wings.every(f => Math.abs(dot(f.up, polyNormal(f.pts))) > 0.99), '45d: every sheet counts its layers at right angles to itself');
+  assert(pairsOf(wings).length > 10 && !mixedUp(flat, wings).length, `45d: no sheet of the wings has changed places (${mixedUp(flat, wings).length})`);
+  const seenFromAbove = wings.filter(f => polyNormal(f.pts).z < -0.9 && !wings.some(q => q !== f && sheetsOverlap(q.pts, f.pts) && (dot(q.up, f.up) < 0 ? -1 : 1) * q.layer * f.up.z > f.layer * f.up.z));
+  assert(seenFromAbove.length >= 2, `45d: their white side shows on both wings (${seenFromAbove.length})`);
+  console.log('  [OK] Sheets that stand, lean or go along with a flap lie as real paper would');
+}
+
 console.log(`\nSUMMARY: ${passed} passed, ${failed} failed`);
 if (failed > 0) process.exit(1);

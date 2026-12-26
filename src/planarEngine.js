@@ -162,25 +162,37 @@ function compactStacks(faces, leaning) {
   }
 
   // Partition faces into parallel plane clusters (keeps tilted partial-angle stacks independent!)
-  const clusters = [];
-  const faceMeta = faces.map((f, idx) => {
-    const n = planeUp(polyNormal(f.pts));
-    const c = polyCentroid(f.pts);
-    let clIdx = -1;
-    for (let k = 0; k < clusters.length; k++) {
-      const cl = clusters[k];
-      if (dot(cl.n, n) > 0.996 && Math.abs(dot(cl.n, sub(c, cl.c))) < 0.015) { clIdx = k; break; }
+  const planes = [];
+  faces.forEach((f, idx) => {
+    const n = planeUp(polyNormal(f.pts)), c = polyCentroid(f.pts);
+    let cl = planes.find(q => dot(q.n, n) > 0.9999 && Math.abs(dot(q.n, sub(c, q.c))) < 2e-3);
+    if (!cl) {
+      const axX = norm(cross(n, Math.abs(n.x) < 0.9 ? v3(1, 0, 0) : v3(0, 1, 0)));
+      planes.push(cl = { n, c, axX, axY: norm(cross(n, axX)), members: [] });
     }
-    if (clIdx === -1) {
-      const ref = Math.abs(n.x) < 0.9 ? v3(1, 0, 0) : v3(0, 1, 0);
-      const axX = norm(cross(n, ref));
-      const axY = norm(cross(n, axX));
-      clusters.push({ n, c, axX, axY, members: [] });
-      clIdx = clusters.length - 1;
-    }
-    clusters[clIdx].members.push(idx);
-    return { clIdx, c, layer: f.layer };
+    cl.members.push(idx);
   });
+  // Sheets that lie on one another without being quite parallel make one stack as well. Two wings
+  // spread to either side, at nearly the same tilt, do not.
+  const lieTogether = (a, b) => a.members.some(i => b.members.some((j) => {
+    const A = faces[i].pts, B = faces[j].pts;
+    if (Math.abs(dot(a.n, sub(polyCentroid(B), polyCentroid(A)))) > 0.015) return false;
+    const flat = (pts) => pts.map(p => ({ x: dot(p, a.axX), y: dot(p, a.axY) }));
+    return poly2DOverlapStrict(flat(A), flat(B));
+  }));
+  const clusters = [];
+  for (const q of planes) {
+    const own = clusters.filter(cl => cl.planes.some(o => dot(o.n, q.n) > 0.996 && lieTogether(o, q)));
+    const into = own[0] || q;
+    if (into === q) clusters.push(Object.assign(q, { planes: [{ ...q }] }));
+    else {
+      for (const o of [...own.slice(1), { planes: [q], members: q.members }]) {
+        into.planes.push(...o.planes);
+        into.members = into.members.concat(o.members);
+      }
+      for (const o of own.slice(1)) clusters.splice(clusters.indexOf(o), 1);
+    }
+  }
 
   // For each plane cluster, compress layers locally via overlap DAG longest-path ranking
   const qPt = (p) => `${Math.round(p.x * 200)},${Math.round(p.y * 200)},${Math.round((p.z || 0) * 200)}`;
@@ -272,9 +284,10 @@ function compactStacks(faces, leaning) {
 
 /**
  * Sheets that have just come to stand against others go to the side they came from. `evaluate` is the
- * fold that brought them there, `faces` its end; their layers are changed.
+ * fold that brought them there, `faces` its end; their layers are changed. (A flap that opens finds its
+ * old place among the sheets that count the way it does, it need not be `raised` to them.)
  */
-function leanAgainst(faces, evaluate) {
+function leanAgainst(faces, evaluate, raised = true) {
   if (faces.every(f => upOf(f).z > 0.999)) return;
   const [near, end] = [0.97, 1].map(k => evaluate(k, { progress: k, bend: false }).faces);
   if (near.length !== faces.length || end.length !== faces.length) return;
@@ -283,11 +296,15 @@ function leanAgainst(faces, evaluate) {
     const own = faces.map((_, i) => i).filter(i => flap[i] === k);
     for (const i of own) {
       for (let j = 0; j < faces.length; j++) {
-        const m = faces[i], st = faces[j];
-        if (flap[j] >= k || dot(upOf(m), upOf(st)) > -0.9 || !sheetsOverlap(m.pts, st.pts)) continue;
+        const m = faces[i], st = faces[j], alike = dot(upOf(m), upOf(st));
+        if (flap[j] >= k || Math.abs(alike) < 0.9) continue;
+        // (one pressed flat on the other has its place already)
+        if (alike > 0 && (!raised || dot(upOf(near[i]), upOf(m)) > 1 - 1e-7)) continue;
+        if (!sheetsOverlap(m.pts, st.pts)) continue;
         const h = dot(sub(polyCentroid(near[i].pts), polyCentroid(near[j].pts)), upOf(st));
         if (Math.abs(h) < 1e-4) continue;
-        const by = h > 0 ? Math.min(0, -1 - st.layer - m.layer) : Math.max(0, 1 - st.layer - m.layer);
+        const way = Math.sign(alike), at = way * m.layer;
+        const by = way * (h > 0 ? Math.max(0, st.layer + 1 - at) : Math.min(0, st.layer - 1 - at));
         const n = polyNormal(m.pts), c = polyCentroid(m.pts), up = upOf(m);
         for (const q of by ? own : []) {
           const f = faces[q];
@@ -1961,6 +1978,7 @@ function resolveFoldHinge(faces, eligible, p1, planeNormal, axis, side, seedPoin
     axis: dL,
     rdir,
     planeN: Nf,
+    up: upN,
     sign: sgn,
     isFamily,
     // Everything that moves turns rigidly about the one crease line
@@ -1968,6 +1986,16 @@ function resolveFoldHinge(faces, eligible, p1, planeNormal, axis, side, seedPoin
       return { origin, axis: dL };
     },
   };
+}
+
+/**
+ * Sheets folded up from either side lie back to back, and each counts its layers its own way. While a
+ * fold turns a stack over, all of it counts like the creased sheet does: 1 for a sheet that does so
+ * anyway, -1 for one that counts the other way, 0 for one that is not in the creased plane at all.
+ */
+function countLike(hinge) {
+  const up = hinge?.up || Z_UP;
+  return (f) => (!(hinge ? hinge.isFamily(f) : Math.abs(polyNormal(f.pts).z) > 0.999) ? 0 : dot(upOf(f), up) < 0 ? -1 : 1);
 }
 
 // ---------------------------------------------------------------------------
@@ -3169,6 +3197,7 @@ function compilePlanarStepRaw(baseState, step) {
         angleDeg,
         radialDir: hingeInfo ? hingeInfo.rdir : scale(planeNormal, side),
         planeN: hingeInfo ? hingeInfo.planeN : Z_UP,
+        wayOf: countLike(hingeInfo),
       });
 
       const nextWork = [];
@@ -3207,8 +3236,12 @@ function compilePlanarStepRaw(baseState, step) {
       if (!hingeInfo) markAxles(workFaces.filter(f => f.foldIdx === fi), p1, axis);
     });
 
-    const maxAll = Math.max(...workFaces.map(f => f.layer), 0);
-    const minAll = Math.min(...workFaces.map(f => f.layer), 0);
+    const isUneven = !baseState.faces.every(f => upOf(f).z > 0.999), ways = new Map();
+    for (const info of foldInfos) {
+      const own = workFaces.map(f => [f, isUneven ? info.wayOf(f) : 1]), at = own.map(([f, way]) => (way || 1) * f.layer);
+      Object.assign(info, { max: Math.max(...at, 0), min: Math.min(...at, 0) });
+      for (const [f, way] of own) if (foldInfos[f.foldIdx] === info) ways.set(f, way);
+    }
 
     // Per-face bend frames (each sub-fold bends around its own hinge)
     const mfMoving = workFaces.filter(f => f.foldIdx !== -1);
@@ -3246,18 +3279,14 @@ function compilePlanarStepRaw(baseState, step) {
           continue;
         }
         const info = foldInfos[f.foldIdx], part = parts[f.foldIdx], bend = bends[f.foldIdx];
-        const under = turns[f.foldIdx].rank * (maxAll - minAll + 1);
+        const { max, min } = info, under = turns[f.foldIdx].rank * (max - min + 1), way = ways.get(f), at = (way || 1) * f.layer;
         const ang = info.targetAngle * part;
         let layer = f.layer;
-        const restacked = !isPrecrease && part > 0.51 && info.angleDeg >= 165;
-        if (restacked) {
-          layer = info.fType === 'valley'
-            ? maxAll + 1 + (maxAll - f.layer) + under
-            : minAll - 1 - (f.layer - minAll) - under;
-        }
+        const restacked = !isPrecrease && part > 0.51 && info.angleDeg >= 165 && way !== 0;
+        if (restacked) layer = way * (info.fType === 'valley' ? max + 1 + (max - at) + under : min - 1 - (at - min) - under);
         const hOrigin = f.hingeOrigin || info.origin;
         const hAxis = f.hingeAxis || info.axis;
-        const innerRank = under + (info.fType === 'valley' ? Math.max(0, maxAll - f.layer) : Math.max(0, f.layer - minAll));
+        const innerRank = under + (info.fType === 'valley' ? Math.max(0, max - at) : Math.max(0, at - min));
         let creepShift = rotCreep(f, hAxis, ang);
         if (restacked && innerRank > 0) {
           const pullMag = Math.min(0.012, innerRank * 0.0022);
@@ -5158,11 +5187,14 @@ function compilePlanarStepRaw(baseState, step) {
   }
 
   if (!hingeInfo) markAxles(moveFaces, p1, axis);
-  const allLayers = [...stayFaces, ...moveFaces].map(f => f.layer);
+  const isUneven = moveFaces.length > 0 && !baseState.faces.every(f => upOf(f).z > 0.999), wayOf = countLike(hingeInfo);
+  const ways = moveFaces.map(f => (isUneven ? wayOf(f) : 1));
+  const stayLayers = stayFaces.map(f => (isUneven ? wayOf(f) || 1 : 1) * f.layer), moveLayers = moveFaces.map((f, i) => (ways[i] || 1) * f.layer);
+  const allLayers = [...stayLayers, ...moveLayers];
   const maxAll = allLayers.length ? Math.max(...allLayers) : 0;
   const minAll = allLayers.length ? Math.min(...allLayers) : 0;
-  const moveMax = moveFaces.length ? Math.max(...moveFaces.map(f => f.layer)) : 0;
-  const moveMin = moveFaces.length ? Math.min(...moveFaces.map(f => f.layer)) : 0;
+  const moveMax = moveLayers.length ? Math.max(...moveLayers) : 0;
+  const moveMin = moveLayers.length ? Math.min(...moveLayers) : 0;
 
   // For single-layer folds ('top'|'bottom'), detect any untouched stationary sheet directly
   // behind/above the moving flap so tucking a flap backward lands inside the pocket between
@@ -5170,9 +5202,9 @@ function compilePlanarStepRaw(baseState, step) {
   let belowMax = -Infinity;
   let aboveMin = Infinity;
   if (layerScope !== 'all' && moveFaces.length > 0) {
-    for (const sf of stayFaces) {
-      if (sf.layer < moveMin - 0.05 && sf.layer > belowMax) belowMax = sf.layer;
-      if (sf.layer > moveMax + 0.05 && sf.layer < aboveMin) aboveMin = sf.layer;
+    for (const at of stayLayers) {
+      if (at < moveMin - 0.05 && at > belowMax) belowMax = at;
+      if (at > moveMax + 0.05 && at < aboveMin) aboveMin = at;
     }
   }
 
@@ -5211,31 +5243,33 @@ function compilePlanarStepRaw(baseState, step) {
     const bend = resolveBend(opts, foldProgress, absTargetAngle, bendPrep, stayFaces.length + moveFaces.length, moveFaces.length, paperHalf, stackDepth);
     const thicknessMul = (opts && opts.physics) ? getPaperMaterial(opts.materialId).thicknessMul : 1;
     for (let mi = 0; mi < moveFaces.length; mi++) {
-      const f = moveFaces[mi];
+      const f = moveFaces[mi], at = moveLayers[mi];
       let layer = f.layer;
-      const restacked = !isPrecrease && foldProgress > 0.51 && angleDeg >= 165;
+      // (paper standing on the flap just goes along with it)
+      const restacked = !isPrecrease && foldProgress > 0.51 && angleDeg >= 165 && ways[mi] !== 0;
       if (restacked) {
         if (foldType === 'valley') {
           if (isInwardSingle && Number.isFinite(aboveMin)) {
             const span = Math.max(1, moveMax - moveMin + 1);
-            const frac = (moveMax - f.layer + 1) / (span + 1);
+            const frac = (moveMax - at + 1) / (span + 1);
             layer = moveMax + (aboveMin - moveMax) * frac;
           } else {
-            layer = maxAll + 1 + (moveMax - f.layer);
+            layer = maxAll + 1 + (moveMax - at);
           }
         } else {
           if (isInwardSingle && Number.isFinite(belowMax)) {
             const span = Math.max(1, moveMax - moveMin + 1);
-            const frac = (f.layer - moveMin + 1) / (span + 1);
+            const frac = (at - moveMin + 1) / (span + 1);
             layer = moveMin - (moveMin - belowMax) * frac;
           } else {
-            layer = minAll - 1 - (f.layer - moveMin);
+            layer = minAll - 1 - (at - moveMin);
           }
         }
+        layer *= ways[mi];
       }
       const hOrigin = f.hingeOrigin || p1;
       const hAxis = f.hingeAxis || axis;
-      const innerRank = foldType === 'valley' ? Math.max(0, maxAll - f.layer) : Math.max(0, f.layer - minAll);
+      const innerRank = foldType === 'valley' ? Math.max(0, maxAll - at) : Math.max(0, at - minAll);
       let creepShift = rotCreep(f, hAxis, ang);
       if (restacked && innerRank > 0 && moveFaces.length >= 2) {
         const pullMag = Math.min(0.012, innerRank * 0.0022 * thicknessMul);
@@ -5656,7 +5690,7 @@ function applyRigidOpsToFrame(frame, ops) {
   };
 }
 
-function buildEndStateFromFaces(faces, baseState, evaluate = null) {
+function buildEndStateFromFaces(faces, baseState, evaluate = null, raised = false) {
   const endState = {
     faces: faces.map(f => ({
       pts: f.pts.map(p => ({
@@ -5675,7 +5709,7 @@ function buildEndStateFromFaces(faces, baseState, evaluate = null) {
     height: baseState.height,
     rotationDeg: baseState.rotationDeg,
   };
-  if (evaluate) leanAgainst(endState.faces, evaluate);
+  if (evaluate) leanAgainst(endState.faces, evaluate, raised);
   compactLayers(endState.faces);
   return endState;
 }
@@ -5834,7 +5868,7 @@ function compileStand(curState, entry, subFoldIdx, toDeg) {
     return swing.evaluate(t, { ...opts, progress: (deg + (toDeg - deg) * k) / swing.maxDeg });
   };
   const frame = isolateFlap(curState, entry, subFoldIdx, compiled, toDeg)(1, { bend: false });
-  const endState = buildEndStateFromFaces(frame.faces, curState, evaluate);
+  const endState = buildEndStateFromFaces(frame.faces, curState, evaluate, toDeg < 165);
   const blocked = toDeg > swing.maxDeg + 0.5 || foldCollides(evaluate) || cannotLieLike(endState.faces, curState.faces) ? 'collide' : '';
   return { evaluate, endState, blocked, turned, entryCompiled: compiled };
 }
