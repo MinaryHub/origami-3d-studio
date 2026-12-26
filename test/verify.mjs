@@ -1,7 +1,7 @@
 import fs from 'fs';
 import { ORIGAMI_CATALOG } from '../src/kinematicModels.js';
 import { compilePlanarTimeline, compactLayers, computeSnapPoints, computeAngleBisectorTargets, getScaleTicks, analyzeLineFoldSides, compilePlanarStep, createInitialPaper, estimateBendRadius, bendTipOffset, paperAreaBySide, suggestGrabLayer, analyzeGrabPoint, findUnfoldTargetForUV,
-  findHeldFace, reachPinchedPaper, limitFoldReach, sheetsLiftedWith, paperPassesThroughItself, coversStandingFlap, stackOrderBroken, listSheetsAt, sheetAndCovers } from '../src/planarEngine.js';
+  findHeldFace, reachPinchedPaper, limitFoldReach, sheetsLiftedWith, paperPassesThroughItself, coversStandingFlap, stackOrderBroken, listSheetsAt, sheetAndCovers, withoutStep, sheetsOverlap, isFlatPaper } from '../src/planarEngine.js';
 import { localizeModel } from '../src/i18n.js';
 import { GifEncoder, buildGifWorkerSource } from '../src/gifEncoder.js';
 import { analyzeCreasePatternKawasaki, buildFoldFileObject, parseFoldFileText, hitTestCrease2D } from '../src/origamiAnalysis.js';
@@ -3815,6 +3815,103 @@ console.log('\n=== 42. Flaps Left Standing, and Undoing All the Way ===');
   const plain = { type: 'valley' }, shifted = { type: 'valley', was: { type: 'valley', was: { type: 'valley' } } };
   assert(undoDepth([]) === 0 && undoDepth([plain, plain]) === 2 && undoDepth([plain, shifted]) === 4, '42c: a fold shifted twice takes three times to undo');
   console.log('  [OK] Flaps left standing keep clear of each other, and undoing finds its way back');
+}
+
+console.log('\n=== 43. Any Flap Can Be Left Standing ===');
+{
+  const near = (a, b, tol = 1e-6) => Math.abs(a - b) <= tol;
+  const paper = { width: 2, height: 2 };
+  const across = (x, side, more = {}) => ({ type: 'valley', p1: [x, -1.2], p2: [x, 1.2], side, angleDeg: 180, layerScope: 'all', ...more });
+  const level = (y, side, more = {}) => ({ type: 'valley', p1: [-1.2, y], p2: [1.2, y], side, angleDeg: 180, layerScope: 'all', ...more });
+  const doors = { type: 'multiFold', folds: [across(-0.5, 1), across(0.5, -1)].map(({ type, ...f }) => ({ ...f, foldType: type })) };
+  const stand = (targetFoldId, angleDeg, targetSubFoldIdx) => ({ type: 'stand', targetFoldId, angleDeg, ...(targetSubFoldIdx === undefined ? {} : { targetSubFoldIdx }) });
+  const work = (...steps) => compilePlanarTimeline(paper, steps);
+  const areaOf = (faces) => faces.reduce((sum, f) => sum + Math.abs(f.uvs.reduce((m, p, i) => { const q = f.uvs[(i + 1) % f.uvs.length]; return m + p.u * q.v - q.u * p.v; }, 0)) / 2, 0);
+  /** Highest point of the paper on the left (-1) or right (1) half */
+  const top = (faces, half) => Math.max(...faces.flatMap(f => f.pts).filter(p => p.x * half > 0.01).map(p => p.z || 0));
+  /** Every sheet has a place of its own, nothing runs through anything */
+  const isSound = (faces) => near(areaOf(faces), 1, 1e-6) && !paperPassesThroughItself(faces) && !stackOrderBroken(faces)
+    && !faces.some((f, i) => faces.some((g, j) => j > i && Math.abs(f.layer - g.layer) < 1e-3 && sheetsOverlap(f.pts, g.pts)));
+  const isSoundThroughout = (tl) => tl.compiledSteps.every(c => [0, 0.2, 0.4, 0.6, 0.8, 1].every(e => {
+    const { faces } = c.evaluate(e, { progress: e, bend: false });
+    return near(areaOf(faces), 1, 1e-6) && !paperPassesThroughItself(faces);
+  }) && isSound(c.endState.faces));
+
+  // 43a. One door of a cupboard stands up, the other one stays shut, and then the other way round
+  const oneUp = work(doors, stand(0, 90, 0)), both = work(doors, stand(0, 90, 0), stand(0, 60, 1));
+  assert(near(top(oneUp.finalState.faces, -1), 0.5, 1e-3) && near(top(oneUp.finalState.faces, 1), 0, 1e-3), '43a: only the flap in the hand stands up');
+  assert(near(top(both.finalState.faces, -1), 0.5, 1e-3) && near(top(both.finalState.faces, 1), 0.5 * Math.sin(Math.PI / 3), 1e-3), '43a: each flap has an angle of its own');
+  assert(both.unfoldHints.map(h => Math.round(h.swing.deg)).join() === '90,60', `43a: and each of them can be taken again (${both.unfoldHints.map(h => h.swing?.deg).join()})`);
+  assert(isSoundThroughout(both), '43a: nothing tears or gets caught on the way');
+
+  // 43b. Laid down again it is as before, opened it lies flat
+  const again = work(doors, stand(0, 90, 0), stand(0, 180, 0));
+  assert(isFlatPaper(again.finalState.faces) && isSoundThroughout(again) && again.unfoldHints.length === 2, '43b: laid down again');
+  const opened = work(doors, stand(0, 90, 0), stand(0, 60, 1), { type: 'unfoldAll' });
+  assert(isFlatPaper(opened.finalState.faces) && isSoundThroughout(opened) && near(Math.max(...opened.finalState.faces.flatMap(f => f.pts.map(p => Math.abs(p.x)))), 1), '43b: all opened: the flat sheet');
+  assert(isFlatPaper(work(doors, stand(0, 90, 0), { type: 'unfoldTarget', targetFoldId: 0, targetSubFoldIdx: 0 }).finalState.faces), '43b: a standing flap opens');
+
+  // 43c. A flap of an older fold stands as well, as long as nothing holds it down
+  const older = work(across(-0.5, 1), across(0.5, -1), stand(0, 90));
+  assert(!older.compiledSteps[2].blocked && near(top(older.finalState.faces, -1), 0.5, 1e-3) && isSoundThroughout(older), '43c: an older flap stands up');
+  const held = work(across(-0.5, 1), level(0.5, 1));
+  assert(held.unfoldHints.every(h => h.foldId !== 0), '43c: under another fold it is not offered');
+  for (const step of [stand(0, 90), { type: 'unfoldTarget', targetFoldId: 0 }]) {
+    assert(work(across(-0.5, 1), level(0.5, 1), step).compiledSteps[2].blocked === 'collide', `43c: and it is refused (${step.type})`);
+  }
+
+  // 43d. Turned over later on, the flap still moves where it was at the time
+  const turned = work(across(-0.5, 1), stand(0, 90), { type: 'flip', axis: 'y' });
+  assert(isSoundThroughout(turned), '43d: watched again after the paper was turned over');
+
+  // 43e. The line a flap stands on can be folded again: the flap does not get lost
+  for (const step of [across(0.5, 1), across(0.5, -1), { ...across(0.5, 1), type: 'precrease' }, across(0.5, 1, { layerScope: 'top', targetLayer: 0, seedPoint: [0, 0] }), { ...across(0.5, 1), type: 'pleat', offset: 0.2 }]) {
+    const c = work(across(0.5, 1, { angleDeg: 90 }), step).compiledSteps[1];
+    assert([0, 0.3, 0.6, 1].every(e => near(areaOf(c.evaluate(e, { progress: e, bend: false }).faces), 1)) && near(areaOf(c.endState.faces), 1), `43e: all of the paper is still there (${step.type}, ${step.side})`);
+  }
+
+  // 43f. A step taken out of the middle takes along what cannot be folded without it, and nothing else
+  const steps = [across(-0.5, 1), level(0.5, 1), { type: 'unfoldTarget', targetFoldId: 1 }, stand(0, 90), { type: 'flip', axis: 'y' }];
+  const cut = withoutStep(paper, steps, 2);
+  assert(cut.dropped === 1 && cut.steps.map(q => q.type).join() === 'valley,valley,flip', `43f: the flap is held down again, so it cannot stand (${cut.steps.map(q => q.type).join()})`);
+  const first = withoutStep(paper, [level(0.5, 1), ...steps.slice(0, 1), stand(1, 60)], 0);
+  assert(first.dropped === 0 && first.steps.length === 2 && first.steps[1].targetFoldId === 0, '43f: what still works stays, and knows its flap');
+  assert(withoutStep(paper, [doors, stand(0, 90, 1), stand(0, 60, 0)], 0).steps.length === 0, '43f: without the fold there is no flap to stand up');
+
+  // 43g. A pleat that is left standing needs the space above it
+  const stack = work({ type: 'valley', p1: [0, -1.2], p2: [0, 1.2], side: 1, angleDeg: 180, layerScope: 'all' }).finalState;
+  const lowest = Math.min(...stack.faces.map(f => f.layer)), mid = stack.faces.reduce((m, f) => m + f.pts.reduce((a, p) => a + p.x, 0) / f.pts.length, 0) / stack.faces.length;
+  const pleat = (angleDeg, foldDir) => compilePlanarStep(stack, { type: 'pleat', foldDir, p1: [mid - 1.2, 0.2], p2: [mid + 1.2, 0.2], side: 1, angleDeg, offset: 0.25, layerScope: 'bottom', targetLayer: lowest, seedPoint: [mid, 0.6] });
+  const up = pleat(90, 'valley');
+  assert(up.blocked || !coversStandingFlap(up.endState.faces), '43g: the lowest sheet cannot stand up through those above it');
+
+  // 43h. A rabbit ear closes evenly, however the corner is cut
+  let jump = 0;
+  for (const a of [0.6, 1, 1.5]) {
+    for (const b of [0.6, 1, 1.5]) {
+      const c = compilePlanarStep(createInitialPaper(2, 2, 0), { type: 'rabbitEar', foldDir: 'mountain', p1: [-1, 1 - a], p2: [-1 + b, 1], side: 1, angleDeg: 180, layerScope: 'top', seedPoint: [-0.95, 0.95] });
+      assert(!c.blocked, `43h: folds (${a}, ${b})`);
+      for (let k = 0, before = null; k <= 40; k++) {
+        const { faces } = c.evaluate(k / 40, { progress: k / 40, bend: false });
+        if (before) faces.forEach((f, i) => f.pts.forEach((p, v) => { jump = Math.max(jump, dist(p, before[i].pts[v])); }));
+        before = faces;
+      }
+    }
+  }
+  assert(jump < 0.15, `43h: no sheet leaps on the way (${jump.toFixed(2)})`);
+
+  // 43i. Where two flaps meet edge to edge, the finger takes the one it is on
+  const W = 900, H = 650, view = { yaw: 0, pitch: HAND_HOME_PITCH, distance: 6.6, target: { x: 0, y: 0, z: 0 } };
+  const cupboard = work(doors).finalState;
+  const drawn = renderOrigami3D(makeMockCtx(W, H), W, H, { creases: [], guides: [], ...cupboard }, { camera: view, desk: { half: 1.6, alpha: 1 } });
+  const middle = projectPoint(worldToCamera({ x: 0, y: 0.3, z: 0 }, drawn), W, H);
+  for (const dx of [-9, -4, -1.5, 1.5, 4, 9]) {
+    const g = findPaperEdgeGrab(drawn.paperItems, middle.x + dx, middle.y, 18, drawn);
+    const flap = g && cupboard.faces.find(f => f.pts.every((p, i) => near(dist(p, g.face.pts[i] || p), 0, 0.05)) && f.layer === g.layer);
+    const half = flap && Math.sign(flap.pts.reduce((m, p) => m + p.x, 0));
+    assert(half === Math.sign(dx), `43i: ${dx} px beside the seam the flap under the finger is taken (${half})`);
+  }
+  console.log('  [OK] Flaps stand where the hand leaves them, and steps taken out leave possible paper');
 }
 
 console.log(`\nSUMMARY: ${passed} passed, ${failed} failed`);

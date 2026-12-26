@@ -6,7 +6,7 @@
 // ============================================================================
 
 import { buildCamera, focalPixels, turnFlat, v3, add, sub, scale, dot, cross, norm, polyNormal, polyCentroid, polyArea3D, screenToPlane, worldToCamera, projectPoint, splitPolygonByPlane } from './math3d.js';
-import { BEND_FACE_BUDGET, compilePlanarTimeline, compilePlanarStep, computeSnapPoints, computeAngleBisectorTargets, getScaleTicks, analyzeLineFoldSides, createInitialPaper, paperAreaBySide, findHeldFace, reachPinchedPaper, foldsAsFarAs, sheetsLiftedWith, isFlatPaper, analyzeGrabPoint, suggestGrabLayer, listSheetsAt, sheetAndCovers, sheetsOverlap, findUnfoldTargetForUV, uvPolyCentroid } from './planarEngine.js';
+import { BEND_FACE_BUDGET, compilePlanarTimeline, compilePlanarStep, computeSnapPoints, computeAngleBisectorTargets, getScaleTicks, analyzeLineFoldSides, createInitialPaper, paperAreaBySide, findHeldFace, reachPinchedPaper, foldsAsFarAs, sheetsLiftedWith, isFlatPaper, analyzeGrabPoint, suggestGrabLayer, listSheetsAt, sheetAndCovers, sheetsOverlap, findUnfoldTargetForUV, uvPolyCentroid, withoutStep } from './planarEngine.js';
 import { ORIGAMI_CATALOG, PAPER_PRESETS } from './kinematicModels.js';
 import { renderOrigami3D, sheetsOverlap2D, drawDragBadge, renderCreasePattern2D, computeLayerThick, isScreenPointOccluded, pick3DCreaseAtPoint, PAPER_PATTERNS } from './renderer3d.js';
 import { GifEncoder, createGifWorker } from './gifEncoder.js';
@@ -2102,21 +2102,8 @@ export function initOrigamiStudio() {
     putPaperDown();
     if (state.mode !== 'free') return;
     if (idx < 0 || idx >= state.freeSteps.length) return;
-    const surviving = [];
-    const origIndices = [];
-    for (let i = 0; i < state.freeSteps.length; i++) {
-      if (i === idx) continue;
-      const st = state.freeSteps[i];
-      if (st && Number.isInteger(st.targetFoldId)) {
-        if (st.targetFoldId === idx) continue;
-        const mapped = origIndices.indexOf(st.targetFoldId);
-        if (mapped < 0) continue;
-        surviving.push({ ...st, targetFoldId: mapped });
-      } else {
-        surviving.push(st);
-      }
-      origIndices.push(i);
-    }
+    // (`was` is about where a step stood in the whole work, and Undo brings that back)
+    const { steps: surviving, dropped } = withoutStep(state.freePaper, state.freeSteps.map(({ was, ...step }) => step), idx);
     setWorkAside(surviving);
     state.freeSteps = surviving;
     state.freeRedo = [];
@@ -2126,6 +2113,7 @@ export function initOrigamiStudio() {
     state.playing = false;
     saveFreeDraft();
     syncUI();
+    if (dropped) showToast(t('toastStepsGoneToo', dropped), 3600);
   }
 
   /**

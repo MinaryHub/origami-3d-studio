@@ -634,6 +634,24 @@ function selectLayerEligible(faces, movingSide, planeOrigin, planeNormal, layerS
 // up in the gap next to themselves, so only rule 1 applies to them.
 // ---------------------------------------------------------------------------
 
+/** Mark which sheets of a flap turn about lines of their own, for the collision check. */
+function markAxles(flap, p1, axis) {
+  const lines = [], line = (f) => {
+    const o = f.hingeOrigin || p1, a = f.hingeAxis || axis;
+    const k = lines.findIndex((q) => { const c = cross(sub(o, q.o), q.a); return Math.hypot(c.x, c.y, c.z) < 1e-3 && Math.abs(dot(a, q.a)) > 1 - 1e-6; });
+    return k < 0 ? lines.push({ o, a }) - 1 : k;
+  };
+  const axles = flap.map(line);
+  if (lines.length > 1) flap.forEach((f, i) => { f.axle = axles[i]; });
+}
+
+/** A sheet cut along the crease. One that stands upright right on the crease stays whole and where it is. */
+function cutSheet(f, origin, normal, movingSide = 1) {
+  const cut = splitPolygonByPlane(f.pts, f.uvs, origin, normal);
+  if (!cut.pos && !cut.neg) cut[movingSide > 0 ? 'neg' : 'pos'] = { pts: f.pts, uvs: f.uvs };
+  return cut;
+}
+
 /** Part of a convex face lying strictly on the moving side of the crease plane (XY). */
 function movingSidePart(face, planeOrigin, planeNormal, movingSide) {
   const n = scale(planeNormal, movingSide);
@@ -1328,7 +1346,7 @@ function joinFlatPanels(faces) {
     while (queue.length) {
       const f = faces[queue.pop()];
       for (const j of [...left]) {
-        if (Math.abs(faces[j].layer - f.layer) > 0.25) continue;
+        if (Math.abs(faces[j].layer - f.layer) > 0.25 || Math.abs(dot(polyNormal(faces[j].pts), polyNormal(f.pts))) < 0.9995) continue;
         let joined = false;
         forEachUVSeam(f, faces[j], () => { joined = true; });
         if (!joined) continue;
@@ -2243,7 +2261,7 @@ function foldCollides(evaluate) {
   const swing = [], lying = new Map();
   const lay = (pts) => lying.get(pts) || lying.set(pts, pieceOf(pts)).get(pts);
   const at = (k) => swing[k] || (swing[k] = poseOf(evaluate, k / SWING_STEPS)
-    .map(f => ({ moving: !!f.moving, piece: f.moving ? pieceOf(f.pts) : lay(f.pts) })));
+    .map(f => ({ moving: !!f.moving, piece: f.moving ? pieceOf(f.pts) : lay(f.pts), flap: f.subFoldIdx, axle: f.axle })));
   // Sheets that already ran through each other before this fold are not its fault
   const crossedBefore = (m, st) => {
     const a = at(0)[m], b = at(0)[st];
@@ -2259,6 +2277,14 @@ function foldCollides(evaluate) {
     for (const m of moving) {
       for (const st of still) {
         if (piecesCross(sheets[m].piece, sheets[st].piece) && !crossedBefore(m, st)) return true;
+      }
+    }
+    // Sheets of one flap that turn about lines at different heights can also get into each other's way
+    const swung = ofKind(true).filter(i => sheets[i].axle !== undefined);
+    for (const m of swung) {
+      for (const q of swung) {
+        if (q > m && sheets[q].axle !== sheets[m].axle && sheets[q].flap === sheets[m].flap
+          && boxesMeet(sheets[m].piece.box, sheets[q].piece.box) && piecesCross(sheets[m].piece, sheets[q].piece) && !crossedBefore(m, q)) return true;
       }
     }
   }
@@ -2352,6 +2378,7 @@ function finishTechnique(baseState, move, addedCreases, { plans = [{}], settle =
   else if (!isFlatPaper(baseState.faces) && foldCollides(evaluate)) blocked = 'collide';
   else if ((checkSwing ? [1, 0.5, 0.15, 0.3, 0.7, 0.88] : [1]).some(p => paperPassesThroughItself(evaluate(p, { progress: p, bend: false }).faces))
     && !paperPassesThroughItself(baseState.faces)) blocked = 'collide';
+  else if (!isFlatPaper(endState.faces) && coversStandingFlap(endState.faces) && !coversStandingFlap(baseState.faces)) blocked = 'collide';
   return { evaluate, endState, physicsNote: '', blocked };
 }
 
@@ -2376,7 +2403,7 @@ function flatSheets(faces) {
 
 /** Split a face along a line through O; `ahead` is the part on the side `n` points to. */
 function cutAlong(f, O, n) {
-  const { pos, neg } = splitPolygonByPlane(f.pts, f.uvs, O, n);
+  const { pos, neg } = cutSheet(f, O, n);
   const keep = (part) => (part && polyArea3D(part.pts) >= 1e-5 ? { ...part, layer: f.layer, up: f.up } : null);
   return { ahead: keep(pos), behind: keep(neg), crease: extractCreaseSegmentUV(pos, neg, O, n) };
 }
@@ -2906,7 +2933,7 @@ function compilePlanarStepRaw(baseState, step) {
         if (hingeInfo && !hingeInfo.isFamily(f)) {
           // Not in the creased plane: goes along whole (or stays) instead of being creased
           const c = polyCentroid(f.pts);
-          if (dot(sub(c, p1), planeNormal) * side > 0) {
+          if (dot(sub(c, p1), planeNormal) * side > 1e-5) {
             const h = hingeInfo.hingeFor(f);
             nextWork.push({ ...f, foldIdx: fi, hingeOrigin: h.origin, hingeAxis: h.axis });
           } else {
@@ -2914,7 +2941,7 @@ function compilePlanarStepRaw(baseState, step) {
           }
           continue;
         }
-        const { pos, neg } = splitPolygonByPlane(f.pts, f.uvs, p1, planeNormal);
+        const { pos, neg } = cutSheet(f, p1, planeNormal, side);
         const seg = extractCreaseSegmentUV(pos, neg, p1, planeNormal);
         if (seg) addedCreases.push({ ...seg, type: fType });
 
@@ -2929,6 +2956,7 @@ function compilePlanarStepRaw(baseState, step) {
         }
       }
       workFaces = nextWork;
+      if (!hingeInfo) markAxles(workFaces.filter(f => f.foldIdx === fi), p1, axis);
     });
 
     const maxAll = Math.max(...workFaces.map(f => f.layer), 0);
@@ -3013,6 +3041,7 @@ function compilePlanarStepRaw(baseState, step) {
           up,
           moving: true,
           subFoldIdx: f.foldIdx,
+          ...(f.axle === undefined ? {} : { axle: f.axle }),
           ...(creepShift ? { creepShift } : {}),
         });
       }
@@ -3156,11 +3185,11 @@ function compilePlanarStepRaw(baseState, step) {
       if (plHinge && !plHinge.isFamily(f)) {
         if (straddlesPlane(f, cut2, planeNormal2)) plBlocked = 'cross';
         const c = polyCentroid(f.pts);
-        const g = dot(sub(c, p1), planeNormal) * side <= 0 ? 0 : (dot(sub(c, cut2), planeNormal2) * side <= 0 ? 1 : 2);
+        const g = dot(sub(c, p1), planeNormal) * side <= 1e-5 ? 0 : (dot(sub(c, cut2), planeNormal2) * side <= 0 ? 1 : 2);
         pieces.push({ pts: f.pts, uvs: f.uvs, layer: f.layer, up: f.up, group: g, home: i });
         continue;
       }
-      const s1 = splitPolygonByPlane(f.pts, f.uvs, p1, planeNormal);
+      const s1 = cutSheet(f, p1, planeNormal, side);
       const seg1 = extractCreaseSegmentUV(s1.pos, s1.neg, p1, planeNormal);
       if (seg1) addedCreases.push({ ...seg1, type: firstType });
 
@@ -3168,7 +3197,7 @@ function compilePlanarStepRaw(baseState, step) {
       const move1 = side > 0 ? s1.pos : s1.neg;
       if (stay1) pieces.push({ ...stay1, layer: f.layer, up: f.up, group: 0, home: i });
       if (move1) {
-        const s2 = splitPolygonByPlane(move1.pts, move1.uvs, cut2, planeNormal2);
+        const s2 = cutSheet(move1, cut2, planeNormal2, side);
         const seg2 = extractCreaseSegmentUV(s2.pos, s2.neg, cut2, planeNormal2);
         if (seg2) addedCreases.push({ ...seg2, type: secondType });
 
@@ -3265,7 +3294,7 @@ function compilePlanarStepRaw(baseState, step) {
         stayFaces.push({ pts: f.pts, uvs: f.uvs, layer: f.layer, up: f.up });
         continue;
       }
-      const { pos, neg } = splitPolygonByPlane(f.pts, f.uvs, p1, planeNormal);
+      const { pos, neg } = cutSheet(f, p1, planeNormal, side);
       const movingPoly = side > 0 ? pos : neg;
       const stayPoly = side > 0 ? neg : pos;
       if (stayPoly) stayFaces.push({ ...stayPoly, layer: f.layer, up: f.up });
@@ -3378,9 +3407,10 @@ function compilePlanarStepRaw(baseState, step) {
           const delta = Math.acos(Math.max(-1, Math.min(1, K / R)));
           const cand1 = ((alpha - delta) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2);
           const cand2 = ((alpha + delta) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2);
-          const d1 = cand1 <= Math.PI + 1e-3 ? Math.abs(cand1 - phiA) : 1e9;
-          const d2 = cand2 <= Math.PI + 1e-3 ? Math.abs(cand2 - phiA) : 1e9;
-          phiB = d1 <= d2 ? Math.min(Math.PI, cand1) : Math.min(Math.PI, cand2);
+          // The four creases can move in two ways: in an ear the one at C goes the same way as those at A and B
+          const upC = rotateAroundAxis(u.upVec, ORIGIN, rA, -phiA);
+          const fit = (phi) => (phi > Math.PI + 1e-3 ? -Infinity : dot(rotateAroundAxis(rD, ORIGIN, rB, phi), upC) - 0.01 * Math.abs(phi - phiA));
+          phiB = Math.min(Math.PI, fit(cand1) >= fit(cand2) ? cand1 : cand2);
         }
         const rDp = rotateAroundAxis(rD, ORIGIN, rB, phiB);
         const Cp = add(u.I, scale(rCp, lenC));
@@ -3491,7 +3521,7 @@ function compilePlanarStepRaw(baseState, step) {
       }
       if (hingeInfo && !hingeInfo.isFamily(f)) {
         const c = polyCentroid(f.pts);
-        if (dot(sub(c, p1), planeNormal) * side > 0) {
+        if (dot(sub(c, p1), planeNormal) * side > 1e-5) {
           const h = hingeInfo.hingeFor(f);
           moveFaces.push({ pts: f.pts, uvs: f.uvs, layer: f.layer, up: f.up, hingeOrigin: h.origin, hingeAxis: h.axis, homeIdx: -1 });
         } else {
@@ -3501,7 +3531,7 @@ function compilePlanarStepRaw(baseState, step) {
         }
         continue;
       }
-      const { pos, neg } = splitPolygonByPlane(f.pts, f.uvs, p1, planeNormal);
+      const { pos, neg } = cutSheet(f, p1, planeNormal, side);
       const seg = extractCreaseSegmentUV(pos, neg, p1, planeNormal);
       if (seg) rawSegs.push({ seg, layer: f.layer });
       const movingPoly = side > 0 ? pos : neg;
@@ -3632,7 +3662,7 @@ function compilePlanarStepRaw(baseState, step) {
       const f = baseState.faces[i];
       if (hingeInfo && !hingeInfo.isFamily(f)) {
         const c = polyCentroid(f.pts);
-        if (dot(sub(c, p1), planeNormal) * side > 0) {
+        if (dot(sub(c, p1), planeNormal) * side > 1e-5) {
           const h = hingeInfo.hingeFor(f);
           moveFaces.push({ pts: f.pts, uvs: f.uvs, layer: f.layer, up: f.up, hingeOrigin: h.origin, hingeAxis: h.axis });
         } else {
@@ -3640,7 +3670,7 @@ function compilePlanarStepRaw(baseState, step) {
         }
         continue;
       }
-      const { pos, neg } = splitPolygonByPlane(f.pts, f.uvs, p1, planeNormal);
+      const { pos, neg } = cutSheet(f, p1, planeNormal, side);
       const seg = extractCreaseSegmentUV(pos, neg, p1, planeNormal);
       if (seg) addedCreases.push({ ...seg, type: 'valley' });
       const movingPoly = side > 0 ? pos : neg;
@@ -3727,7 +3757,7 @@ function compilePlanarStepRaw(baseState, step) {
         stayFaces.push({ pts: f.pts, uvs: f.uvs, layer: f.layer, up: f.up });
         continue;
       }
-      const { pos, neg } = splitPolygonByPlane(f.pts, f.uvs, p1, planeNormal);
+      const { pos, neg } = cutSheet(f, p1, planeNormal, side);
       const movingPoly = side > 0 ? pos : neg;
       const stayPoly = side > 0 ? neg : pos;
       if (stayPoly) stayFaces.push({ ...stayPoly, layer: f.layer, up: f.up });
@@ -3868,7 +3898,7 @@ function compilePlanarStepRaw(baseState, step) {
         stayFaces.push({ pts: f.pts, uvs: f.uvs, layer: f.layer, up: f.up });
         continue;
       }
-      const { pos, neg } = splitPolygonByPlane(f.pts, f.uvs, p1, planeNormal);
+      const { pos, neg } = cutSheet(f, p1, planeNormal, side);
       const seg = extractCreaseSegmentUV(pos, neg, p1, planeNormal);
       if (seg) addedCreases.push({ ...seg, type: 'valley' });
       const movingPoly = side > 0 ? pos : neg;
@@ -3972,14 +4002,14 @@ function compilePlanarStepRaw(baseState, step) {
     const outerFaces = [];
     const addedCreases = [];
     for (const f of baseState.faces) {
-      const { pos, neg } = splitPolygonByPlane(f.pts, f.uvs, p1, planeNormal);
+      const { pos, neg } = cutSheet(f, p1, planeNormal, side);
       const seg1 = extractCreaseSegmentUV(pos, neg, p1, planeNormal);
       if (seg1) addedCreases.push({ ...seg1, type: step.foldDir === 'mountain' ? 'mountain' : 'valley' });
       const movingSide = side > 0 ? pos : neg;
       const stayPoly = side > 0 ? neg : pos;
       if (stayPoly) stayFaces.push({ ...stayPoly, layer: f.layer, up: f.up });
       if (!movingSide) continue;
-      const sp2 = splitPolygonByPlane(movingSide.pts, movingSide.uvs, p1, planeNormal2);
+      const sp2 = cutSheet(movingSide, p1, planeNormal2);
       const seg2 = extractCreaseSegmentUV(sp2.pos, sp2.neg, p1, planeNormal2);
       if (seg2) addedCreases.push({ ...seg2, type: step.foldDir === 'mountain' ? 'valley' : 'mountain' });
       if (sp2.neg) wedgeFaces.push({ ...sp2.neg, layer: f.layer, up: f.up });
@@ -4280,7 +4310,7 @@ function compilePlanarStepRaw(baseState, step) {
       const splitFaces = [];
 
       for (const f of baseState.faces) {
-        const { pos, neg } = splitPolygonByPlane(f.pts, f.uvs, centerOrigin, centerN);
+        const { pos, neg } = cutSheet(f, centerOrigin, centerN);
         const cSeg = extractCreaseSegmentUV(pos, neg, centerOrigin, centerN);
         if (cSeg) addedCreases.push({ ...cSeg, type: 'valley' });
         if (neg && polyArea3D(neg.pts) >= 1e-4) {
@@ -4441,7 +4471,7 @@ function compilePlanarStepRaw(baseState, step) {
       };
 
       // The brim corners of a real hat give way while it opens; only the flat result is exact
-      return finishTechnique(baseState, move, addedCreases, { reason: 'notPocket', checkSwing: false });
+      return finishTechnique(baseState, move, addedCreases, { reason: 'notPocket', checkSwing: !isFlatPaper(baseState.faces) });
     }
 
     // Fallback for non-triangular multi-layer stacks (e.g., Half+Half square): squash open top flap diagonally
@@ -4499,10 +4529,10 @@ function compilePlanarStepRaw(baseState, step) {
     // Split every face into clean quadrants along x=cx and y=cy so hull/dome curves smoothly
     const splitPieces = [];
     for (const f of baseState.faces) {
-      const sX = splitPolygonByPlane(f.pts, f.uvs, v3(cx, cy, 0), v3(1, 0, 0));
+      const sX = cutSheet(f, v3(cx, cy, 0), v3(1, 0, 0));
       for (const px of [sX.neg, sX.pos]) {
         if (!px || polyArea3D(px.pts) < 1e-4) continue;
-        const sY = splitPolygonByPlane(px.pts, px.uvs, v3(cx, cy, 0), v3(0, 1, 0));
+        const sY = cutSheet(px, v3(cx, cy, 0), v3(0, 1, 0));
         for (const py of [sY.neg, sY.pos]) {
           if (!py || polyArea3D(py.pts) < 1e-4) continue;
           splitPieces.push({ pts: py.pts, uvs: py.uvs, layer: f.layer, up: upOf(f) });
@@ -4821,7 +4851,7 @@ function compilePlanarStepRaw(baseState, step) {
     if (hingeInfo && !hingeInfo.isFamily(f)) {
       // Not in the creased plane: real paper cannot crease here, the face goes along whole
       const c = polyCentroid(f.pts);
-      if (dot(sub(c, p1), planeNormal) * side > 0) {
+      if (dot(sub(c, p1), planeNormal) * side > 1e-5) {
         movingBase.push(i);
         const h = hingeInfo.hingeFor(f);
         moveFaces.push({ pts: f.pts, uvs: f.uvs, layer: f.layer, up: f.up, ...(f.creepShift ? { creepShift: f.creepShift } : {}), hingeOrigin: h.origin, hingeAxis: h.axis });
@@ -4830,7 +4860,7 @@ function compilePlanarStepRaw(baseState, step) {
       }
       continue;
     }
-    const { pos, neg } = splitPolygonByPlane(f.pts, f.uvs, p1, planeNormal);
+    const { pos, neg } = cutSheet(f, p1, planeNormal, side);
     const seg = extractCreaseSegmentUV(pos, neg, p1, planeNormal);
     if (seg) addedCreases.push({ ...seg, type: step.creaseType || foldType });
 
@@ -4844,6 +4874,7 @@ function compilePlanarStepRaw(baseState, step) {
     }
   }
 
+  if (!hingeInfo) markAxles(moveFaces, p1, axis);
   const allLayers = [...stayFaces, ...moveFaces].map(f => f.layer);
   const maxAll = allLayers.length ? Math.max(...allLayers) : 0;
   const minAll = allLayers.length ? Math.min(...allLayers) : 0;
@@ -4965,7 +4996,7 @@ function compilePlanarStepRaw(baseState, step) {
   evaluate.pose = (progress) => {
     const ang = targetAngle * progress;
     return [...stayFaces, ...moveFaces.map(f => ({
-      pts: f.pts.map(rotationAbout(f.hingeOrigin || p1, f.hingeAxis || axis, ang)), uvs: f.uvs, moving: true,
+      pts: f.pts.map(rotationAbout(f.hingeOrigin || p1, f.hingeAxis || axis, ang)), uvs: f.uvs, moving: true, axle: f.axle,
     }))];
   };
 
@@ -5131,7 +5162,7 @@ function compileCutStep(baseState, step) {
   const newCuts = [];
   const newMasks = [];
   for (const f of baseState.faces) {
-    const { pos, neg } = splitPolygonByPlane(f.pts, f.uvs, p1, planeNormal);
+    const { pos, neg } = cutSheet(f, p1, planeNormal, discard);
     const seg = extractCreaseSegmentUV(pos, neg, p1, planeNormal);
     if (seg) newCuts.push(seg);
     const drop = discard > 0 ? pos : neg;
@@ -5609,6 +5640,7 @@ function layersOfPieces(sheets, pieces, others) {
  * on its way: 0 open … 1 as far as `compiled` folds it (`toDeg`).
  */
 function isolateFlap(curState, entry, targetSubFoldIdx, compiled = entry.compiled, toDeg = flapAngle(entry, targetSubFoldIdx)) {
+  entry = { ...entry, postRigids: [...(entry.postRigids || [])] }; // as it is now: the paper may be turned over later on
   let movingUVs;
   if (targetSubFoldIdx !== null && entry.subFlaps) {
     const sf = entry.subFlaps.find(s => s.subFoldIdx === targetSubFoldIdx);
@@ -5660,10 +5692,16 @@ function isolateFlap(curState, entry, targetSubFoldIdx, compiled = entry.compile
     const wrong = (now) => open.reduce((n, f, i) => n
       + met[i].filter(q => Math.abs(now[i] - q.layer) < 1e-3 || (q.from !== undefined && (now[i] > q.layer) !== (f.layer > q.from))).length
       + beside[i].filter(j => j > i && (Math.abs(now[i] - now[j]) < 1e-3 || (now[i] > now[j]) !== (f.layer > open[j].layer))).length, 0);
-    // It goes by the part of it that stayed, or by the one that was next to it …
-    const parts = open.map(({ uvs, layer }) => {
-      const own = sheetAt(uvPolyCentroid(uvs));
-      const part = shifts.find(q => own >= 0 && (q.sheet ??= sheetAt(q.c)) === own)
+    // It goes by the paper it is joined to, by another part of the same sheet, or by the one that was next to it …
+    const parts = open.map((f) => {
+      const { uvs, layer } = f, own = sheetAt(uvPolyCentroid(uvs));
+      let part = null, longest = 0;
+      for (const q of shifts) {
+        let len = 0;
+        if (Math.abs(q.from - layer) < 1e-3) forEachUVSeam(f, q.sc, (e, t0, t1) => { len += (t1 - t0) * dist(f.pts[e], f.pts[(e + 1) % f.pts.length]); });
+        if (len > longest + 1e-6) { part = q; longest = len; }
+      }
+      part ||= shifts.find(q => own >= 0 && (q.sheet ??= sheetAt(q.c)) === own)
         || shifts.reduce((m, q) => (Math.abs(q.from - layer) < Math.abs(m.from - layer) ? q : m));
       return part.sc.layer + 0.2 * (layer - part.from) + 0.01 * layer + 0.003;
     });
@@ -5676,7 +5714,12 @@ function isolateFlap(curState, entry, targetSubFoldIdx, compiled = entry.compile
       const free = (l) => l > lo && l < hi && !met[i].some(q => Math.abs(q.layer - l) < 1e-3);
       between[i] = [parts[i], hi === Infinity ? lo + 0.53 : lo === -Infinity ? hi - 0.53 : (lo + hi) / 2].find(free) ?? parts[i];
     });
-    const best = [parts, between, open.map(layerNow)].reduce((m, now) => (wrong(now) < wrong(m) ? now : m));
+    const amiss = (now) => wrong(now) + (stackOrderBroken([...stayCurFaces, ...open.map((f, i) => ({ ...f, layer: now[i] }))]) ? 0.5 : 0);
+    let best = null, least = Infinity;
+    for (const now of [parts, between, open.map(layerNow)]) {
+      const much = least && amiss(now);
+      if (much < least) { best = now; least = much; }
+    }
     layerNow = (mf) => {
       const c = uvPolyCentroid(mf.uvs), i = open.findIndex(f => Math.abs(f.layer - mf.layer) < 1e-6 && pointInUVPoly(c, f.uvs));
       return best[i < 0 ? open.findIndex(f => pointInUVPoly(c, f.uvs)) : i] ?? mf.layer;
@@ -5745,7 +5788,7 @@ function canUnfoldSubFlapAlone(curState, activeFoldStack, k, subFlap) {
   if (Math.abs(curArea - endArea) > 1e-4) return false;
   if (foldTears(iso.evaluate)) return false;
   if (foldCollides(iso.evaluate)) return false;
-  return isFlatPaper(curState.faces) || !cannotLieLike(iso.endState.faces, curState.faces);
+  return !cannotLieLike(iso.endState.faces, curState.faces);
 }
 
 function canUnfoldEntryAlone(curState, activeFoldStack, k) {
@@ -5766,7 +5809,7 @@ function canUnfoldEntryAlone(curState, activeFoldStack, k) {
   if (Math.abs(curArea - endArea) > 1e-4) return false;
   if (foldTears(iso.evaluate)) return false;
   if (foldCollides(iso.evaluate)) return false;
-  return isFlatPaper(curState.faces) || !cannotLieLike(iso.endState.faces, curState.faces);
+  return !cannotLieLike(iso.endState.faces, curState.faces);
 }
 
 function compileUnfoldAllEntries(curState, stackEntries) {
@@ -6014,6 +6057,8 @@ export function compilePlanarTimeline(initialConfig, steps) {
     let compiled;
     // Flaps raised since then may be in the way of one that opens
     const getsOut = (entry, open) => (entry.stirred && (foldCollides(open.evaluate) || cannotLieLike(open.endState.faces, cur.faces)) ? { ...open, blocked: 'collide' } : open);
+    // … and what was folded over a flap later on holds it down
+    const held = (made, isFree) => (made && !made.blocked && !isFree ? { ...made, blocked: 'collide' } : made);
     if (step.type === 'unfoldLast') {
       if (activeFoldStack.length > 0) {
         const target = activeFoldStack.pop();
@@ -6028,7 +6073,9 @@ export function compilePlanarTimeline(initialConfig, steps) {
         const isTop = idx === activeFoldStack.length - 1;
         const reqSub = Number.isInteger(step.targetSubFoldIdx) ? step.targetSubFoldIdx : null;
         const remainingSubs = getActiveSubFlaps(target);
-        if (reqSub !== null && remainingSubs.length > 1 && remainingSubs.some(s => s.subFoldIdx === reqSub)) {
+        const one = reqSub !== null && remainingSubs.length > 1 && remainingSubs.find(s => s.subFoldIdx === reqSub);
+        const isFree = one ? canUnfoldSubFlapAlone(cur, activeFoldStack, idx, one) : canUnfoldEntryAlone(cur, activeFoldStack, idx);
+        if (one) {
           compiled = foldOnce(cur, step, () => getsOut(target, compileIsolatedUnfoldEntry(cur, target, reqSub)));
           if (!target.unfoldedSubFolds) target.unfoldedSubFolds = new Set();
           target.unfoldedSubFolds.add(reqSub);
@@ -6050,6 +6097,7 @@ export function compilePlanarTimeline(initialConfig, steps) {
             compiled = foldOnce(cur, step, () => getsOut(target, compileUnfoldEntry(cur, target)));
           }
         }
+        compiled = held(compiled, isFree);
       } else {
         compiled = standsStill(cur);
       }
@@ -6057,11 +6105,14 @@ export function compilePlanarTimeline(initialConfig, steps) {
       const entry = activeFoldStack.find(e => e.foldId === step.targetFoldId);
       const subs = entry ? getActiveSubFlaps(entry) : [];
       const sub = subs.length > 1 ? step.targetSubFoldIdx ?? null : null;
-      const deg = Math.max(1, Math.abs(step.angleDeg ?? 90));
+      const deg = Math.max(1, Math.abs(step.angleDeg ?? 90)), at = activeFoldStack.indexOf(entry);
+      const isFree = entry && (sub === null ? canUnfoldEntryAlone(cur, activeFoldStack, at)
+        : canUnfoldSubFlapAlone(cur, activeFoldStack, at, subs.find(q => q.subFoldIdx === sub)));
       compiled = entry && foldOnce(cur, step, () => compileStand(cur, entry, sub, deg < 165 ? deg : 180) || standsStill(cur));
       if (compiled?.turned) {
         Object.assign(entry, { compiled: compiled.entryCompiled, turned: compiled.turned });
         for (const e of activeFoldStack) Object.assign(e, { belowUnfolded: true, stirred: e.stirred || e !== entry || subs.length > 1 });
+        compiled = held(compiled, isFree);
       }
       compiled ||= standsStill(cur);
     } else if (step.type === 'unfoldAll') {
@@ -6220,6 +6271,40 @@ function segIntersect2D(a, b, c, d) {
     };
   }
   return null;
+}
+
+/** Does this step leave the paper just as it was? */
+function leavesPaperAlone(before, after) {
+  return after.faces.length === before.faces.length && after.creases.length === before.creases.length
+    && (after.cutMasks?.length || 0) === (before.cutMasks?.length || 0)
+    && after.faces.every((f, i) => f.pts.length === before.faces[i].pts.length && f.pts.every((p, k) => dist(p, before.faces[i].pts[k]) < 1e-6));
+}
+
+/**
+ * Take one step out of a work. What was folded on top of it may hang in the air without it: a later
+ * step the paper cannot do any more goes as well. Returns the steps that stay and how many went along.
+ */
+export function withoutStep(paper, steps, idx) {
+  // What is wrong with each step: impossible, or it does nothing at all
+  const flawsOf = (list) => {
+    let before = compilePlanarTimeline(paper, []).finalState;
+    return compilePlanarTimeline(paper, list).compiledSteps.map((c) => {
+      const flaw = c.blocked ? 'blocked' : leavesPaperAlone(before, c.endState) ? 'idle' : '';
+      before = c.endState;
+      return flaw;
+    });
+  };
+  const always = flawsOf(steps);
+  let left = steps.map((step, id) => ({ step, id }));
+  const listOf = () => left.map(({ step }) => (Number.isInteger(step.targetFoldId)
+    ? { ...step, targetFoldId: left.findIndex(q => q.id === step.targetFoldId) } : step));
+  for (let gone = idx, list = steps; ;) {
+    const { id } = left[gone];
+    left = left.filter(q => q.id !== id && q.step.targetFoldId !== id);
+    list = listOf();
+    gone = flawsOf(list).findIndex((flaw, i) => flaw && flaw !== always[left[i].id]);
+    if (gone < 0) return { steps: list, dropped: steps.length - 1 - list.length };
+  }
 }
 
 /**
