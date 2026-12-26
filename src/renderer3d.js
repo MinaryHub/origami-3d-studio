@@ -3897,11 +3897,9 @@ function drawFreeStudioOverlay(ctx, width, height, cam, overlay, isDark, layerTh
       // Show snap targets (including intersections & quarter points) glued to the visible surface
       if (!dragIsUnfold && !dragCancelZone && snapPoints) {
         for (const sp of snapPoints) {
-          if (Math.hypot(sp.x - dragStart.x, sp.y - dragStart.y) < 0.08) continue;
-          const pr = projectPoint(worldToCamera(snapWorldPos(sp, layerThick, viewSideZ), cam), width, height);
-          const isTarget = Math.hypot(sp.x - dragCurrent.x, sp.y - dragCurrent.y) < 0.03;
-          if (!isTarget) continue; // minimal guides: only the target the corner snaps to
-          drawSnapDot(pr, sp, isTarget, true);
+          const away = (p) => Math.hypot(sp.x - p.x, sp.y - p.y, (sp.z || 0) - (p.z || 0));
+          if (away(dragStart) < 0.08 || away(dragCurrent) >= 0.03) continue; // minimal guides: only the target the corner snaps to
+          drawSnapDot(projectPoint(worldToCamera(snapWorldPos(sp, layerThick, viewSideZ), cam), width, height), sp, true, true);
         }
       }
 
@@ -3917,7 +3915,7 @@ function drawFreeStudioOverlay(ctx, width, height, cam, overlay, isDark, layerTh
           ctx.moveTo(a.x, a.y);
           ctx.lineTo(b.x, b.y);
         } else {
-          const q = projectPoint(worldToCamera(v3(m.x, m.y, 0), cam), width, height);
+          const q = projectPoint(worldToCamera(m, cam), width, height);
           ctx.arc(q.x, q.y, 8, 0, Math.PI * 2);
         }
         for (const [lw, col] of [[5, isDark ? 'rgba(0, 0, 0, 0.55)' : 'rgba(255, 255, 255, 0.9)'], [2, accent]]) {

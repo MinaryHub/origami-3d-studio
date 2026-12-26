@@ -251,7 +251,7 @@ function compactStacks(faces, leaning) {
     const rank = new Int32Array(ng);
     for (let i = 0; i < ng; i++) {
       for (let j = i + 1; j < ng; j++) {
-        if (nodes[j].layer <= nodes[i].layer + 1e-6) continue;
+        if (rank[j] > rank[i] || nodes[j].layer <= nodes[i].layer + 1e-6) continue;
         let overlaps = false;
         for (const fa of nodes[i].members) {
           const ba = faceBox.get(fa);
@@ -266,9 +266,7 @@ function compactStacks(faces, leaning) {
           }
           if (overlaps) break;
         }
-        if (overlaps && rank[j] < rank[i] + 1) {
-          rank[j] = rank[i] + 1;
-        }
+        if (overlaps) rank[j] = rank[i] + 1;
       }
     }
 
@@ -915,6 +913,26 @@ function foldsOverTogether(baseState, step, tip, n, q) {
   });
 }
 
+/**
+ * Can these sheets be folded over together at all, if not this way then some other? The other ways
+ * are the same ones wherever the hand goes, so that takes some work only once for every grip.
+ */
+function goOverSomeWay(baseState, step, tip, n, q, list, goesOver) {
+  const { faces } = baseState, known = (factsOf(faces).goOver ||= new Map());
+  const { heldUV, heldWith, type, foldDir, layerScope, targetLayer, planeNormal } = step;
+  const key = JSON.stringify([heldUV, heldWith, type, foldDir, layerScope, targetLayer, planeNormal, list,
+    [tip.x, tip.y, tip.z || 0, q].map(v => Math.round(v * 1e4)), faces.map(f => f.layer)]);
+  if (known.get(key) || goesOver(list)) return true;
+  if (!known.has(key)) {
+    const axis = norm(cross(n, sub(v3(step.p2[0], step.p2[1], step.p2[2] || 0), v3(step.p1[0], step.p1[1], step.p1[2] || 0))));
+    const e = Math.abs(axis.x) < 0.9 ? v3(1, 0, 0) : v3(0, 1, 0), ref = norm(sub(e, scale(axis, dot(e, axis))));
+    const first = Math.atan2(dot(cross(n, ref), axis), dot(n, ref)), wrap = (a) => Math.atan2(Math.sin(a), Math.cos(a));
+    const turns = Array.from({ length: 16 }, (_, i) => wrap(first + (i * Math.PI) / 8)).sort((a, b) => Math.abs(a) - Math.abs(b));
+    known.set(key, turns.some(turn => goesOver(list, turn)));
+  }
+  return known.get(key);
+}
+
 const middleOfFace = ({ uvs }) => [uvs.reduce((a, c) => a + c.u, 0) / uvs.length, uvs.reduce((a, c) => a + c.v, 0) / uvs.length];
 
 /**
@@ -973,8 +991,16 @@ export function bodiesBeside({ bodies }, sheet) {
  * An edge taken by its middle (`byEdge`) may run out far from the fingers: what is joined there is
  * not in the hand, it comes along only where the crease gets past that place. Nor is a body that
  * ends in the same tip beside the held one, unless the hand has taken it as well (`also`: its sheets).
+ * (The same is asked several times while the hand is in one place, so the last answers are kept.)
  */
 export function sheetsLiftedWith(baseState, step, tip, n, q, { byEdge = false, also = [] } = {}) {
+  const { faces } = baseState, known = (factsOf(faces).lifted ||= new Map());
+  const key = JSON.stringify([step, tip, n, q, byEdge, also, faces.map(f => f.layer)]);
+  if (known.size > 60) known.clear();
+  if (!known.has(key)) known.set(key, liftedWith(baseState, step, tip, n, q, byEdge, also));
+  return [...known.get(key)];
+}
+function liftedWith(baseState, step, tip, n, q, byEdge, also) {
   const faces = baseState.faces;
   const heldIdx = findHeldFace(faces, step.heldUV);
   if (heldIdx < 0) return [];
@@ -1009,7 +1035,7 @@ export function sheetsLiftedWith(baseState, step, tip, n, q, { byEdge = false, a
   if (goesOver(all)) return all;
   // Both halves of a ridge stay between the fingers as long as they can go over in some direction
   const ridge = mates([...around, ...inBend]);
-  return ridge.length && [0, 1, -1, 2, -2, 3, -3, 4].some(k => goesOver(ridge, (k * Math.PI) / 4)) ? ridge : [];
+  return ridge.length && goOverSomeWay(baseState, step, tip, n, q, ridge, goesOver) ? ridge : [];
 }
 
 /**
@@ -6655,6 +6681,30 @@ export function withoutStep(paper, steps, idx) {
     gone = flawsOf(list).findIndex((flaw, i) => flaw && flaw !== always[left[i].id]);
     if (gone < 0) return { steps: list, dropped: steps.length - 1 - list.length };
   }
+}
+
+/**
+ * The same steps with this one done last: where no flap lies on another, the paper does not show in which
+ * order they were folded. `now` is the paper as it lies. Returns { others, sheet }, or null if the flap has
+ * been opened, raised or folded again since.
+ */
+export function foldedLast(paper, steps, idx, now) {
+  const folds = now.activeFolds, k = folds.findIndex(f => f.foldId === idx);
+  if (k < 0 || steps.some(s => s.targetFoldId === idx)) return null;
+  if (folds.slice(k + 1).some(f => uvPolySetsOverlap(f.movingUVs, folds[k].movingUVs))) return null;
+  const others = stepsWithout(steps, idx), sheet = compilePlanarTimeline(paper, [...others, steps[idx]]);
+  return sheet.compiledSteps.some(c => c.blocked) ? null : { others, sheet };
+}
+
+/** The steps without this one. Those that refer to another one still mean the same. */
+export function stepsWithout(steps, idx) {
+  return steps.filter((_, i) => i !== idx).map(s => (s.targetFoldId > idx ? { ...s, targetFoldId: s.targetFoldId - 1 } : s));
+}
+
+/** The steps with one put in at this place. */
+export function stepsWith(steps, idx, step) {
+  const moved = steps.map(s => (s.targetFoldId >= idx ? { ...s, targetFoldId: s.targetFoldId + 1 } : s));
+  return [...moved.slice(0, idx), step, ...moved.slice(idx)];
 }
 
 /**

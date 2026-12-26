@@ -1,7 +1,7 @@
 import fs from 'fs';
 import { ORIGAMI_CATALOG } from '../src/kinematicModels.js';
 import { compilePlanarTimeline, compactLayers, computeSnapPoints, computeAngleBisectorTargets, getScaleTicks, analyzeLineFoldSides, compilePlanarStep, createInitialPaper, estimateBendRadius, bendTipOffset, paperAreaBySide, suggestGrabLayer, analyzeGrabPoint, findUnfoldTargetForUV,
-  findHeldFace, reachPinchedPaper, limitFoldReach, sheetsLiftedWith, sheetsBoundTo, paperPassesThroughItself, coversStandingFlap, stackOrderBroken, listSheetsAt, sheetAndCovers, withoutStep, sheetsOverlap, isFlatPaper,
+  findHeldFace, reachPinchedPaper, limitFoldReach, sheetsLiftedWith, sheetsBoundTo, paperPassesThroughItself, coversStandingFlap, stackOrderBroken, listSheetsAt, sheetAndCovers, withoutStep, foldedLast, stepsWithout, stepsWith, sheetsOverlap, isFlatPaper,
   bodiesAtTip, bodiesBeside, foldVariants } from '../src/planarEngine.js';
 import { localizeModel } from '../src/i18n.js';
 import { GifEncoder, buildGifWorkerSource } from '../src/gifEncoder.js';
@@ -23,6 +23,7 @@ import {
   swingRouteGap, trackFlapOpening, HAND_OPEN_REST_MS, trackCarry, carriesOver, shareOfSwing, liesAlike, readFlapPull, coverTest, edgesMeetingAt, marksAcross,
   pullsOffPaper, pullsTipAside, landingsAhead, snapDoubt, cleanPullTolerance, paperOutlineAngles, settleSpin,
   trackHandRest, thirdLineAlong, cornerHalves, slantLandings, mirrorLines, halvingSpots, halfBeside, twinCreases, slideReach, swingUnderHand,
+  layOnTable, twinsOnSheet, hingeOfArc, endUnderHand,
 } from '../src/handFold.js';
 import { UI_STRINGS } from '../src/i18n.js';
 
@@ -4241,6 +4242,158 @@ console.log('\n=== 45. Standing Paper Keeps Its Order ===');
   const seenFromAbove = wings.filter(f => polyNormal(f.pts).z < -0.9 && !wings.some(q => q !== f && sheetsOverlap(q.pts, f.pts) && (dot(q.up, f.up) < 0 ? -1 : 1) * q.layer * f.up.z > f.layer * f.up.z));
   assert(seenFromAbove.length >= 2, `45d: their white side shows on both wings (${seenFromAbove.length})`);
   console.log('  [OK] Sheets that stand, lean or go along with a flap lie as real paper would');
+}
+
+console.log('\n=== 46. Folding a Flap Where It Stands ===');
+{
+  const paper = { width: 2, height: 2 }, close = (p, q, tol = 1e-6) => Math.hypot(p.x - q.x, p.y - q.y, (p.z || 0) - (q.z || 0)) < tol;
+  const half = (side, angleDeg, more = {}) => ({ type: 'valley', p1: [-3, 0], p2: [3, 0], side, angleDeg, layerScope: 'all', ...more });
+  const upright = (deg) => (x, r) => ({ x, y: r * Math.cos((deg * Math.PI) / 180), z: r * Math.sin((deg * Math.PI) / 180) });
+  const holding = (faces, p) => faces.findIndex(f => Math.abs(dot(polyNormal(f.pts), sub(p, f.pts[0]))) < 1e-6 && f.pts.some(q => close(p, q)) && f.pts.some(q => q.z > 0.1));
+
+  // 46a. A flap that stands is laid out as it is, and looks the same from there
+  const eye = buildCamera(0.4, -0.7, 5, { x: 0.1, y: -0.2, z: 0.3 }, 0.05, 0.3, 1.2), flat = compilePlanarTimeline({ width: 2, height: 1 }, []).finalState;
+  for (const deg of [30, 60, 90, 120, 150]) {
+    const { faces } = compilePlanarTimeline(paper, [half(1, deg)]).finalState, at = upright(deg), S = at(1, 1);
+    const laid = layOnTable(faces, holding(faces, S), S), spots = [S, at(-1, 1), at(0.3, 0.4), at(0, 0)];
+    assert(laid.faces.length === 1 && laid.faces[0].pts.every(p => p.z === 0) && laid.faces[0].up.z === 1, `46a: only the flap itself lies there (${deg})`);
+    assert(spots.every(p => Math.abs(laid.put(p).z) < 1e-9 && close(laid.lift(laid.put(p)), p)) && close(laid.put(S), { x: 0, y: 0 }), `46a: every spot goes there and back (${deg})`);
+    assert(spots.every((p, i) => spots.every(q => Math.abs(dist(p, q) - dist(laid.put(p), laid.put(q))) < 1e-9)), `46a: nothing is stretched (${deg})`);
+    const seen = laid.see(eye), look = (p, cam) => projectPoint(worldToCamera(p, cam), 800, 600);
+    assert(spots.every((p) => { const [a, b] = [look(p, eye), look(laid.put(p), seen)]; return Math.hypot(a.x - b.x, a.y - b.y) < 1e-6; }), `46a: it is seen as before (${deg})`);
+    const on = screenToPlane(look(at(0.3, 0.4), eye).x, look(at(0.3, 0.4), eye).y, 800, 600, seen);
+    assert(on && close(laid.lift(on), at(0.3, 0.4)), `46a: the finger is on the same spot (${deg})`);
+    assert((seen.eye.z - seen.target.z > 0) === dot(faces[holding(faces, S)].up, sub(eye.eye, S)) > 0, `46a: and on the same side of the paper (${deg})`);
+
+    // 46b. What its corner can be lined up with is what a sheet of that shape lying flat has to offer
+    const lines = (list, V) => computeHandAlignTargets(V, edgesMeetingAt(list, V), collectFlatPaperLines(list)).map(q => Math.hypot(q.x - V.x, q.y - V.y)).sort((a, b) => a - b);
+    const [standing, lying] = [lines(laid.faces, { x: 0, y: 0, z: 0 }), lines(flat.faces, { x: 1, y: 0.5, z: 0 })];
+    assert(lying.length > 0 && standing.length === lying.length && standing.every((d, i) => Math.abs(d - lying[i]) < 1e-6), `46b: the same places to line up with (${deg}: ${standing.map(d => d.toFixed(2))})`);
+  }
+  const plies = compilePlanarTimeline(paper, [{ ...half(1, 180), p1: [0, -3], p2: [0, 3] }, half(1, 70)]).finalState.faces;
+  const own = plies.findIndex(f => f.pts.some(p => p.z > 0.1)), pair = layOnTable(plies, own, plies[own].pts[0]).faces;
+  assert(pair.length === 2 && Math.abs(pair[0].layer - pair[1].layer) > 0.5, `46b: sheets that stand together stay on one another (${pair.length})`);
+
+  // 46c. What was done to one flap can be done to the other just the same
+  const wing = (side, deg) => ({ type: 'valley', p1: [side * 0.2, -3], p2: [side * 0.2, 3], side: -side, angleDeg: deg, layerScope: 'all' });
+  for (const [a, b] of [[90, 90], [60, 120], [90, 30]]) {
+    const wings = compilePlanarTimeline(paper, [wing(1, a), wing(-1, b)]), { faces } = wings.finalState;
+    assert(wings.compiledSteps.every(c => !c.blocked), `46c: both wings stand (${a}, ${b})`);
+    const on = (side, deg) => (r, y) => ({ x: side * (0.2 + r * Math.cos((deg * Math.PI) / 180)), y, z: r * Math.sin((deg * Math.PI) / 180) });
+    const [right, left] = [on(1, a), on(-1, b)], tip = right(0.8, 1), other = left(0.8, 1), find = (list, u, v) => list.find(f => f.uvs.some(q => Math.hypot(q.u - u, q.v - v) < 1e-6));
+    const p1 = right(0.5, 1), p2 = right(0.8, 0.4), done = [{ faces, p1, p2, heldUV: [0.985, 0.99] }], held = find(faces, 0, 1);
+    const twins = twinsOnSheet(other, held, done, { square: true });
+    assert(twins.length === 1, `46c: the corner opposite goes the same way (${a}, ${b}: ${twins.length})`);
+    const offLine = (p, { a: s, b: e }) => { const d = sub(e, s), w = sub(p, s), k = dot(w, d) / dot(d, d); return Math.hypot(w.x - d.x * k, w.y - d.y * k, w.z - d.z * k); };
+    assert([left(0.5, 1), left(0.8, 0.4)].every(p => offLine(p, twins[0]) < 1e-6), `46c: along the matching crease (${a}, ${b})`);
+    assert(!twinsOnSheet(left(0.8, 0.3), held, done, { square: true }).length && !twinsOnSheet(other, held, []).length, '46c: nothing of the kind anywhere else, or before anything was folded');
+    const edge = { a: left(0.8, 1), b: left(0.8, -1) }, level = [{ faces, p1: right(0.6, 1), p2: right(0.6, -1), heldUV: [0.985, 0.3] }];
+    assert(twinsOnSheet(left(0.8, -0.2), held, level, { edge }).length === 1, '46c: an edge may be held anywhere along its length');
+    assert(twinsOnSheet(tip, find(faces, 1, 1), done).length === 0, '46c: the first corner itself is not asked back');
+  }
+
+  // 46d. The spot a flap turns about, from three places its tip goes through
+  const turned = [0, 70, 160].map(d => upright(d)(0.4, 0.8));
+  assert(close(hingeOfArc(...turned), { x: 0.4, y: 0, z: 0 }), '46d: the middle of the arc');
+  assert(close(hingeOfArc({ x: 0, y: 1, z: 0 }, { x: 0, y: 1, z: 0 }, { x: 0, y: -1, z: 0 }), { x: 0, y: 0, z: 0 }), '46d: without an arc, halfway');
+
+  // 46e. A hand that rests where the flap lies open means to open it; one that only passes there may not
+  const arc = [[0, 0], [40, -30], [80, 0]].map(([x, y]) => ({ x, y })), rest = {}, pass = {};
+  trackFlapOpening(rest, { scr: arc, x: 2, y: 0, deg: 3, now: 0, reach: 26 });
+  assert(trackFlapOpening(rest, { scr: arc, x: 2, y: 0, deg: 3, now: HAND_OPEN_REST_MS, reach: 26 }) === 'open' && rest.rested === true, '46e: it rested there');
+  trackFlapOpening(pass, { scr: arc, x: 2, y: 0, deg: 3, now: 0, reach: 26 });
+  assert(trackFlapOpening(pass, { scr: arc, x: -60, y: 10, deg: 3, now: 40, reach: 26 }) === 'open' && !pass.rested, '46e: it went on at once');
+  assert(trackFlapOpening({}, { scr: arc, x: -60, y: 150, deg: 3, now: 0, reach: 26 }) === 'open', '46e: it went there and past it in one go');
+  assert(trackFlapOpening({}, { scr: arc, x: -30, y: 30, deg: 3, now: 0, reach: 26 }) === '', '46e: a little beside it is not past it');
+
+  // 46f. A flap that stood keeps to the finger from where it was taken, whichever way it is pulled
+  const near = (a, b, eps = 1e-6) => Math.abs(a - b) <= eps;
+  const seen = (yaw, pitch, gx) => {
+    const cam = buildCamera(yaw, pitch, 4.6, { x: 0, y: 0, z: 0 });
+    const px = (p) => projectPoint(worldToCamera(p, cam), 1280, 800);
+    const tip = (t) => px({ x: gx, y: Math.cos(t * Math.PI), z: Math.sin(t * Math.PI) });
+    return { px, tip, scr: Array.from({ length: 37 }, (_, i) => ({ t: i / 36, ...tip(i / 36) })) };
+  };
+  const pull = ({ scr, tip }, deg, goal, steps = 60) => {
+    const homeT = deg / 180, home = tip(homeT), out = [];
+    let was = homeT;
+    for (let i = 0; i <= steps; i++) {
+      const x = home.x + ((goal.x - home.x) * i) / steps, y = home.y + ((goal.y - home.y) * i) / steps;
+      was = trackHandSwing(scr, x, y, home.x, home.y, was, homeT, 26).t;
+      const t = swingUnderHand(scr, x, y, was, homeT), at = tip(Math.max(0, Math.min(1, t)));
+      out.push({ t, off: Math.hypot(at.x - x, at.y - y) });
+    }
+    return out;
+  };
+  for (const [yaw, pitch] of [[0, -0.4], [0.5, -0.5], [-0.6, -0.55]]) for (const gx of [0.35, 0.98]) for (const deg of [45, 90, 135]) {
+    const view = seen(yaw, pitch, gx), name = `46f (${deg}°, seen from ${yaw}/${pitch}, ${gx})`;
+    assert(near(swingUnderHand(view.scr, view.tip(deg / 180).x, view.tip(deg / 180).y, deg / 180, deg / 180), deg / 180, 0.004), `${name}: taken up where it stands`);
+    for (const to of [deg - 40, deg + 40]) if (to < 165 && Math.hypot(view.tip(to / 180).x - view.tip(deg / 180).x, view.tip(to / 180).y - view.tip(deg / 180).y) > 30) {
+      const way = pull(view, deg, view.tip(to / 180)), end = way[way.length - 1];
+      assert(near(end.t, to / 180, 0.02) && end.off < 6, `${name}: turned to ${to}° (got ${(end.t * 180).toFixed(0)}°)`);
+      assert(way.every(w => (w.t - deg / 180) * (to - deg) > -0.02 * 180), `${name}: never the wrong way to ${to}°`);
+    }
+    assert(pull(view, deg, view.tip(1)).at(-1).t > 0.99, `${name}: pulled to where it lies shut it is shut`);
+    if (Math.hypot(view.tip(0).x - view.tip(deg / 180).x, view.tip(0).y - view.tip(deg / 180).y) > 40) {
+      assert(pull(view, deg, view.tip(0)).at(-1).t < 0.01, `${name}: pulled to where it lies open it is open`);
+    }
+  }
+  const above = seen(0, -0.4, 0.35), down = pull(above, 45, above.px({ x: 0.35, y: 0, z: 0 }));
+  assert(down.every((w, i) => !i || w.t >= down[i - 1].t - 0.004) && Math.max(...down.map(w => w.off)) < 30,
+    `46f: pulled down over itself, seen from above, it comes along with the finger (off by ${Math.max(...down.map(w => w.off)).toFixed(0)} px at most)`);
+  // Seen from above, a 45° flap on its way over passes the place where it would lie open: resting there lays it open
+  const steep = seen(0.3, -0.9, 0.98), lies = steep.tip(0), shut = steep.tip(1);
+  const inTheAir = closestOnHandPath(steep.scr, lies.x, lies.y, 0.62, 0.25);
+  assert(inTheAir.t > 0.5 && inTheAir.distPx < 20, `46f: up in the air it looks alike (${(inTheAir.t * 180).toFixed(0)}°, off by ${inTheAir.distPx.toFixed(0)} px)`);
+  assert(endUnderHand(steep.scr, lies.x + 4, lies.y - 5, inTheAir.t, 0.25, 14) === 0, '46f: a hand that rests there lays the flap open');
+  assert(endUnderHand(steep.scr, lies.x + 14, lies.y - 5, inTheAir.t, 0.25, 14) === null, '46f: beside it the flap stays in the air');
+  assert(endUnderHand(steep.scr, shut.x + 9, shut.y + 9, 0.93, 0.25, 14) === 1 && endUnderHand(steep.scr, shut.x, shut.y, 1, 0.25, 14) === null, '46f: nearly down it goes all the way down');
+  const home = steep.tip(0.02);
+  assert(endUnderHand(steep.scr, home.x, home.y, 0.6, 0.02, 14) === null, '46f: a flap hardly lifted has no other place to be laid');
+  console.log('  [OK] A standing or leaning flap can be folded as exactly as a sheet on the table');
+}
+
+console.log('\n=== 47. An Earlier Fold Laid Another Way ===');
+{
+  const square = { width: 2, height: 2 };
+  const top = (p1, p2, side) => ({ type: 'valley', p1, p2, side, angleDeg: 180, layerScope: 'top' });
+  const ear = top([0, 1], [1, 0], 1), other = top([0, 1], [-1, 0], -1);
+  /** The paper with step `idx` folded last: 'alike', 'different', or '' if that cannot be. */
+  const lastOf = (steps, idx) => {
+    const now = compilePlanarTimeline(square, steps), last = foldedLast(square, steps, idx, now);
+    if (!last) return '';
+    assert(last.others.length === steps.length - 1 && last.sheet.topUnfoldHint?.step === steps[idx], `47: step ${idx} comes last`);
+    return liesAlike(last.sheet.finalState.faces, now.finalState.faces, 2e-3) ? 'alike' : 'different';
+  };
+
+  // 47a. Nothing lies on the first ear, so it may as well have been folded last; an opened one is no fold any more
+  assert(lastOf([ear, other], 0) === 'alike', '47a: two ears, the first one');
+  assert(lastOf([ear, other, top([-1, 0], [0, -1], -1)], 0) === 'alike' && lastOf([ear, other, top([-1, 0], [0, -1], -1)], 1) === 'alike', '47a: three corners');
+  assert(lastOf([ear, other, { type: 'unfoldTarget', targetFoldId: 0 }], 0) === '', '47a: opened again');
+  assert(lastOf([ear, other, { type: 'stand', targetFoldId: 0, angleDeg: 90 }], 0) === '', '47a: raised since');
+
+  // 47b. What refers to a step still means the same one
+  const three = [ear, other, top([-1, 0], [0, -1], -1), { type: 'stand', targetFoldId: 1, angleDeg: 90 }];
+  const later = foldedLast(square, three, 0, compilePlanarTimeline(square, three));
+  assert(later?.others[2].targetFoldId === 0 && three[3].targetFoldId === 1, '47b: the flap that stands is still the same');
+  assert(lastOf(three, 0) === 'alike', '47b: and the paper looks alike');
+  assert(JSON.stringify(stepsWith(stepsWithout(three, 0), 0, three[0])) === JSON.stringify(three), '47b: put back in its place, all is as it was');
+
+  // 47c. A flap that another one lies on is held down: folded last it would lie on top
+  const wide = [top([0.2, 1], [0.2, -1], 1), top([-0.7, 1], [-0.7, -1], -1)];
+  assert(lastOf(wide, 0) === 'different', `47c: the lower one of two that overlap (${lastOf(wide, 0)})`);
+  assert(lastOf([ear, top([0.6, 0.4], [0.2, 0.1], 1)], 0) !== 'alike', '47c: one that was folded on');
+
+  // 47d. Turned over in between, and back again
+  const flip = { type: 'flip', axis: 'y' };
+  assert(lastOf([ear, flip, ear], 0) !== 'alike', '47d: it lies on the other side now');
+  assert(lastOf([ear, flip, ear, flip], 0) === 'alike', '47d: turned back, it lies in front again');
+
+  // 47e. Sheets that lie side by side have no order, those on one another do
+  const at = (steps) => compilePlanarTimeline(square, steps).finalState.faces;
+  assert(liesAlike(at([ear, other]), at([other, ear])), '47e: in either order');
+  assert(!liesAlike(at(wide), at([wide[1], wide[0]])), '47e: but not where they overlap');
+  console.log('  [OK] The paper does not show in which order its flaps were folded, unless one lies on another');
 }
 
 console.log(`\nSUMMARY: ${passed} passed, ${failed} failed`);

@@ -10,9 +10,11 @@
 // plus turning the whole sheet over        -> resolveTurnRelease
 // ============================================================================
 
-import { v3, add, sub, scale, dot, cross, norm, worldToCamera, projectPoint, splitPolygonByPlane, polyArea3D, polyCentroid, convexOutline } from './math3d.js';
+import { v3, add, sub, scale, dot, cross, norm, worldToCamera, projectPoint, splitPolygonByPlane, polyArea3D, polyCentroid, polyNormal, convexOutline } from './math3d.js';
+import { sheetsOverlap } from './planarEngine.js';
 
 const HF_DEG = 180 / Math.PI;
+const hfEase = (v) => { const c = Math.max(0, Math.min(1, v)); return c * c * (3 - 2 * c); };
 
 // ---------------------------------------------------------------------------
 // Material points: follow one spot of the sheet while the paper moves
@@ -79,8 +81,8 @@ export function materialPointAt(faces, uv, tol = 0.02) {
   );
 }
 
-/** Inverse of materialPointAt: which spot of the sheet is at 3D point `p` on `face`? */
-export function materialUVOnFace(face, p) {
+/** Which spot of the sheet is at 3D point `p`, were it one with this face for ever on? */
+function hfUVInPlane(face, p) {
   const tri = face ? hfFaceTriangle(face) : null;
   if (!tri || !p) return null;
   const [A, B, C] = tri.map(i => face.pts[i]);
@@ -95,11 +97,13 @@ export function materialUVOnFace(face, p) {
   const pb = d3(ap, ab), pc = d3(ap, ac);
   const s = (pb * cc - pc * bc) / det;
   const t = (pc * bb - pb * bc) / det;
-  const clamp01 = (x) => Math.max(0, Math.min(1, x));
-  return {
-    u: clamp01(ua.u + (ub.u - ua.u) * s + (uc.u - ua.u) * t),
-    v: clamp01(ua.v + (ub.v - ua.v) * s + (uc.v - ua.v) * t),
-  };
+  return { u: ua.u + (ub.u - ua.u) * s + (uc.u - ua.u) * t, v: ua.v + (ub.v - ua.v) * s + (uc.v - ua.v) * t };
+}
+
+/** Inverse of materialPointAt: which spot of the sheet is at 3D point `p` on `face`? */
+export function materialUVOnFace(face, p) {
+  const q = hfUVInPlane(face, p), clamp01 = (x) => Math.max(0, Math.min(1, x));
+  return q && { u: clamp01(q.u), v: clamp01(q.v) };
 }
 
 /**
@@ -303,13 +307,14 @@ export function trackHandSwing(scr, x, y, startX, startY, prevT, homeT, reach) {
  * (`arcT`, see trackHandSwing). Mostly it goes straight across the table: then midway the tip is
  * held above that place. Near both ends the tip goes almost straight up, and following it there
  * makes the flap lag behind or jump, so the flap rises with the first bit of the pull and comes
- * down with the last.
+ * down with the last. A flap that stood already (`homeT`) was taken up in the air: see swingInTheAir.
  */
-export function swingUnderHand(scr, x, y, arcT) {
+export function swingUnderHand(scr, x, y, arcT, homeT = 1) {
+  if (homeT > 0.07 && homeT < 0.93) return swingInTheAir(scr, x, y, arcT, homeT);
   const shut = scr[scr.length - 1], open = scr[0];
   const dx = open.x - shut.x, dy = open.y - shut.y, L = Math.hypot(dx, dy);
   if (L < 30) return arcT;
-  const ease = (v) => { const c = Math.max(0, Math.min(1, v)); return c * c * (3 - 2 * c); };
+  const ease = hfEase;
   // (a flap brought all but home lies open)
   const part = (p) => ((p.x - shut.x) * dx + (p.y - shut.y) * dy) / L / (L - Math.min(18, L * 0.1));
   const gone = Math.max(0, Math.min(1, part({ x, y })));
@@ -328,6 +333,51 @@ export function swingUnderHand(scr, x, y, arcT) {
   const inAir = closestOnHandPath(scr, x, y, arcT, 1).distPx;
   const flies = ease((1.6 * (onTable - inAir)) / (onTable + inAir + 10));
   return arcT * flies + (above * midway + ends * (1 - midway)) * (1 - flies);
+}
+
+/**
+ * The same for a flap that stood at `homeT` when it was taken. While the finger keeps to the way its
+ * tip can go, the tip is right there. Where the finger cuts across, the flap points at it, and brought
+ * to the spot where it lies open or shut it does lie there.
+ */
+function swingInTheAir(scr, x, y, arcT, homeT) {
+  const n = scr.length - 1, open = scr[0], shut = scr[n], home = scr[Math.round(homeT * n)];
+  const foot = { x: (open.x + shut.x) / 2, y: (open.y + shut.y) / 2 }, px = x - foot.x, py = y - foot.y;
+  const R2 = Math.max(...[open, scr[n >> 1]].map(p => (p.x - foot.x) ** 2 + (p.y - foot.y) ** 2)), soft = 0.12 * R2;
+  const miss = scr.map((p) => {
+    const ex = p.x - foot.x, ey = p.y - foot.y, k = Math.max(0, (px * ex + py * ey + soft) / (ex * ex + ey * ey + soft));
+    return (px - k * ex) ** 2 + (py - k * ey) ** 2 + soft * (k - 1) ** 2 + 0.02 * R2 * Math.abs(p.t - arcT);
+  });
+  const i = miss.indexOf(Math.min(...miss)), bow = i > 0 && i < n ? miss[i - 1] + miss[i + 1] - 2 * miss[i] : 0;
+  const points = scr[i].t + (bow > 1e-9 ? Math.max(-0.5, Math.min(0.5, (miss[i - 1] - miss[i + 1]) / (2 * bow))) / n : 0);
+  const off = closestOnHandPath(scr, x, y, arcT, 0.02).distPx;
+  let t = arcT + (points - arcT) * hfEase((off - 10) / 35);
+  for (const [end, p] of [[0, open], [1, shut]]) {
+    const way = Math.hypot(p.x - home.x, p.y - home.y);
+    // (on the way to the other end the hand may pass by this one)
+    if (way < 24 || (off < 20 && (arcT - homeT) * (end - homeT) < 0 && Math.abs(arcT - homeT) > 0.02)) continue;
+    t += (end - t) * (1 - hfEase((Math.hypot(x - p.x, y - p.y) - 4) / Math.min(14, way * 0.4)));
+  }
+  return t;
+}
+
+/**
+ * A hand that comes to rest where a standing flap would lie open or shut, or hardly beside it, means to
+ * lay it down there, even if on the screen the flap just passes that place up in the air: returns that
+ * end (0 or 1), or null.
+ */
+export function endUnderHand(scr, x, y, arcT, homeT, nearPx) {
+  const n = scr.length - 1, home = scr[Math.round(homeT * n)];
+  const off = (p) => Math.hypot(x - p.x, y - p.y), limit = (p) => Math.min(nearPx, Math.hypot(p.x - home.x, p.y - home.y) * 0.4);
+  const [end] = [0, 1].filter(t => Math.abs(arcT - t) > 0.02 && off(scr[t * n]) < limit(scr[t * n])).sort((a, b) => off(scr[a * n]) - off(scr[b * n]));
+  return end ?? null;
+}
+
+/** The spot of the crease a flap turns about: the middle of the arc its tip describes. */
+export function hingeOfArc(a, b, c) {
+  const u = sub(b, a), v = sub(c, a), n = cross(u, v), N = 2 * dot(n, n);
+  if (N < 1e-12) return scale(add(a, c), 0.5);
+  return add(a, scale(add(scale(cross(n, u), dot(v, v)), scale(cross(v, n), dot(u, u))), 1 / N));
 }
 
 /**
@@ -364,11 +414,8 @@ export function readFlapPull({ home, ends, startX, startY, x, y, was = false }) 
     if (Math.hypot(e.x - home.x, e.y - home.y) > 18) off = Math.min(off, handAngleBetween(dx, dy, e.x - home.x, e.y - home.y));
   }
   const doubt = Math.max(4, Math.min(16, 560 / Math.max(1, pulled)));
-  return {
-    off,
-    opens: off < HAND_OPEN_CONE + (was ? 5 : 0),
-    sure: pulled >= 110 || (pulled >= 40 && Math.abs(off - HAND_OPEN_CONE) > doubt),
-  };
+  const isClearOf = (limit) => pulled >= 110 || (pulled >= 40 && Math.abs(off - limit) > doubt);
+  return { off, opens: off < HAND_OPEN_CONE + (was ? 5 : 0), sure: isClearOf(HAND_OPEN_CONE), isClearOf };
 }
 
 /**
@@ -385,8 +432,8 @@ export const HAND_OPEN_REST_MS = 150;
  * Opening a flap and folding it somewhere else is one movement for a real hand. Watches a flap
  * that is being swung (`scr`: its way on screen, the open end first; `deg`: 0 lies open) and
  * tells when the hand is done with the old crease:
- * 'open' - it lies open and the hand rested there, pulled past it or left it to the side: the
- *          corner is held anew where it lies now;
+ * 'open' - it lies open and the hand rested there (`track.rested`), pulled past it or left it to
+ *          the side: the corner is held anew where it lies now;
  * 'away' - halfway the hand clearly went somewhere the old crease cannot take the paper;
  * 'aside' - it never led the flap far along its way (only asked with `from`, where the pull
  *          began), and pulling straight to where it is now would not have opened anything:
@@ -395,7 +442,7 @@ export const HAND_OPEN_REST_MS = 150;
  * While the view itself moves (`drift`) the paper slides away under a hand that means nothing by
  * it: what the way alone has moved does not count, then or later, and nothing lies open yet.
  */
-export function trackFlapOpening(track, { scr, x, y, deg, now, reach, drift = false, from = null }) {
+export function trackFlapOpening(track, { scr, x, y, deg, now, reach, drift = false, from = null, width = 0 }) {
   const route = swingRouteGap(scr, x, y);
   if (drift) track.slack = track.scr?.length === scr.length ? Math.max(0, (track.slack || 0) + route - swingRouteGap(track.scr, x, y)) : route;
   track.scr = scr;
@@ -403,7 +450,7 @@ export function trackFlapOpening(track, { scr, x, y, deg, now, reach, drift = fa
   const gap = route - track.slack;
   const open = scr[0], shut = scr[scr.length - 1];
   // A small flap leaves the hand less room before it is clearly somewhere else
-  reach = Math.min(reach, Math.max(14, Math.hypot(shut.x - open.x, shut.y - open.y) * 0.15));
+  reach = Math.min(reach, Math.max(14, (width || Math.hypot(shut.x - open.x, shut.y - open.y)) * 0.15));
   const d = Math.hypot(x - open.x, y - open.y);
   if (from) {
     const cx = open.x - shut.x, cy = open.y - shut.y;
@@ -413,10 +460,11 @@ export function trackFlapOpening(track, { scr, x, y, deg, now, reach, drift = fa
   }
   if (drift) track.open = false;
   else if (deg <= 12) {
-    if (!track.open) Object.assign(track, { open: true, near: d, restX: x, restY: y, restAt: now });
+    // (a hand first seen well past that spot went there in one go)
+    if (!track.open) Object.assign(track, { open: true, near: Math.min(d, reach * 2.5), restX: x, restY: y, restAt: now });
     if (Math.hypot(x - track.restX, y - track.restY) > 5) Object.assign(track, { restX: x, restY: y, restAt: now });
     track.near = Math.min(track.near, d);
-    if (now - track.restAt >= HAND_OPEN_REST_MS) return 'open';
+    if ((track.rested = now - track.restAt >= HAND_OPEN_REST_MS)) return 'open';
   } else if (deg > 60) track.open = false; // swung well back up: it has to be opened again first
   if (track.open) {
     // Arriving a little beside the spot is not leaving it
@@ -437,20 +485,24 @@ export function liesAlike(a, b, tol = 0.012) {
   });
   const on = (faces, uv) => {
     const f = faces.find(g => hfUvDistance(uv, g.uvs) === 0);
-    return f && { p: materialPointAt([f], uv), layer: f.layer || 0, up: f.up?.z ?? 1 };
+    return f && { p: materialPointAt([f], uv), layer: f.layer || 0, up: f.up || v3(0, 0, 1), pts: f.pts };
   };
   const seen = [];
   for (const uv of spots) {
     const p = on(a, uv), q = on(b, uv);
     if (!p || !q || !p.p || !q.p) return false;
-    if (Math.hypot(p.p.x - q.p.x, p.p.y - q.p.y, p.p.z - q.p.z) > tol || p.up * q.up < -1e-6) return false;
-    seen.push([p, q]);
+    if (Math.hypot(p.p.x - q.p.x, p.p.y - q.p.y, p.p.z - q.p.z) > tol) return false;
+    seen.push([p, q, dot(p.up, q.up) < 0 ? -1 : 1]);
   }
   // Only sheets lying on one another have an order
-  return seen.every(([p, q], i) => seen.slice(i + 1).every(([r, t]) => {
-    const d1 = p.layer - r.layer, d2 = q.layer - t.layer;
-    return Math.abs(d1) < 0.05 || Math.abs(d2) < 0.05 || d1 * d2 > 0;
-  }));
+  const above = (p, q) => p.layer - (dot(p.up, q.up) < 0 ? -q.layer : q.layer);
+  return seen.every(([p, q, way], i) => {
+    for (let j = i + 1; j < seen.length; j++) {
+      const [r, t] = seen[j], d1 = above(p, r), d2 = way * above(q, t);
+      if (Math.abs(d1) > 0.05 && Math.abs(d2) > 0.05 && d1 * d2 < 0 && sheetsOverlap(p.pts, r.pts) && sheetsOverlap(q.pts, t.pts)) return false;
+    }
+    return true;
+  });
 }
 
 /** How far a projected path bows away from the straight line between its ends (px). */
@@ -877,6 +929,37 @@ export function twinCreases(S, held, done, edge = null) {
 }
 
 /**
+ * The same for flaps that stand or lean, each in a plane of its own: two pieces are counterparts there
+ * if they match on the sheet itself, laid open. `held` is the face S is on, `done` the folds made so far
+ * as { faces, p1, p2, heldUV }, and a `square` sheet matches itself over its diagonals, too.
+ */
+export function twinsOnSheet(S, held, done, { edge = null, square = false } = {}) {
+  const at = hfUVInPlane(held, S), ends = edge && [edge.a, edge.b].map(p => hfUVInPlane(held, p)), out = [];
+  const offLine = (p, { a, b }) => { const d = norm(sub(b, a)), way = sub(p, a), x = sub(way, scale(d, dot(way, d))); return Math.hypot(x.x, x.y, x.z); };
+  const turns = [false, ...(square ? [true] : [])].flatMap(swap => [[0, 0], [1, 0], [0, 1], [1, 1]].map(([fu, fv]) => ({ u, v }) => {
+    const [a, b] = swap ? [v, u] : [u, v];
+    return { u: fu ? 1 - a : a, v: fv ? 1 - b : b };
+  })).slice(1);
+  const isAlike = (uvs) => uvs.length === held.uvs.length && uvs.every(p => held.uvs.some(q => Math.hypot(p.u - q.u, p.v - q.v) < 0.02));
+  const isThere = (q) => {
+    if (!ends) return Math.hypot(q.u - at.u, q.v - at.v) < 0.03;
+    const [a, b] = ends, du = b.u - a.u, dv = b.v - a.v, k = Math.max(0, Math.min(1, ((q.u - a.u) * du + (q.v - a.v) * dv) / (du * du + dv * dv || 1)));
+    return Math.hypot(a.u + du * k - q.u, a.v + dv * k - q.v) < 0.02;
+  };
+  for (const { faces, p1, p2, heldUV } of at ? done : []) {
+    const from = heldUV && { u: heldUV[0], v: heldUV[1] }, was = from && faces.find(f => hfUvDistance(from, f.uvs) < 1e-3);
+    if (!was) continue;
+    const [q1, q2] = [p1, p2].map(p => hfUVInPlane(was, p));
+    for (const turn of turns) {
+      if (!isThere(turn(from)) || !isAlike(was.uvs.map(turn))) continue;
+      const [a, b] = [q1, q2].map(q => materialPointAt([held], turn(q), Infinity));
+      if (!out.some(o => offLine(a, o) + offLine(b, o) < 0.012)) out.push({ a, b });
+    }
+  }
+  return out;
+}
+
+/**
  * Does the hand pull the paper away from itself? A corner folds inwards, over the sheet it belongs
  * to; pulled outwards the whole sheet would only come along, so nothing is folded then.
  * `sheet`: the faces in the hand, `S`: the spot held, `foot` / `u`: the crease halfway to the finger
@@ -916,6 +999,28 @@ export function pullsTipAside(sheet, S, u, slack = 24) {
   }
   axis = norm(axis);
   return ways.length > 0 && ways.every(d => dot(d, axis) > Math.cos(25 / HF_DEG)) && -dot(axis, u) < Math.sin(slack / HF_DEG);
+}
+
+/**
+ * A flap that stands or leans, laid out as if it were lying on the table: aiming with it is then no
+ * different from aiming with a flat sheet. `idx`: the sheet in the hand, `at`: the spot held, which
+ * comes to lie in the middle. `put` takes a spot there, `lift` takes it back to where it really is,
+ * `see` is how a camera looks at it then. `faces`: the sheets in that very plane, counted from the
+ * table up.
+ */
+export function layOnTable(faces, idx, at) {
+  const held = faces[idx], n = polyNormal(held.pts), upwards = (f) => dot(f.up || v3(0, 0, 1), n);
+  const up = upwards(held) < 0 ? scale(n, -1) : n, ex = norm(sub(held.pts[1], held.pts[0])), ey = cross(up, ex);
+  const turn = (d) => v3(dot(d, ex), dot(d, ey), dot(d, up));
+  const put = (p) => turn(sub(p, at));
+  return {
+    put,
+    lift: ({ x, y, z = 0 }) => add(at, add(add(scale(ex, x), scale(ey, y)), scale(up, z))),
+    see: (cam) => ({ ...cam, eye: put(cam.eye), right: turn(cam.right), up: turn(cam.up), forward: turn(cam.forward), target: { ...put(cam.target), z: 0 } }),
+    faces: faces.filter(f => f.pts.every(p => Math.abs(put(p).z) < 5e-3)).map(f => ({
+      ...f, pts: f.pts.map(p => ({ ...put(p), z: 0 })), up: v3(0, 0, 1), layer: (upwards(f) * upwards(held) < 0 ? -1 : 1) * (f.layer || 0),
+    })),
+  };
 }
 
 /** What a hand is likely to aim at: a corner or an edge at once, a quarter mark nobody sees hardly ever. */
