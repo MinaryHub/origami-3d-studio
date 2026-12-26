@@ -6,7 +6,7 @@
 
 import {
   v3, add, sub, scale, dot, cross, norm, dist, lerp3,
-  rotateAroundAxis, splitPolygonByPlane, polyCentroid, polyNormal, polyArea3D,
+  rotateAroundAxis, rotationAbout, splitPolygonByPlane, polyCentroid, polyNormal, polyArea3D,
   easeInOutCubic,
 } from './math3d.js';
 import { getPaperMaterial, applyCreaseMemoryRelief, solveInextensibleDeform } from './paperPhysics.js';
@@ -97,13 +97,7 @@ function addCreep(base, dx, dy, dz) {
   return mag > 1e-5 ? { x: nx, y: ny, z: nz } : undefined;
 }
 
-function poly2DOverlapStrict(ptsA, ptsB, axX, axY, orig) {
-  const proj = (pts) => pts.map(p => {
-    const d = sub(p, orig);
-    return { x: dot(d, axX), y: dot(d, axY) };
-  });
-  const a2 = proj(ptsA);
-  const b2 = proj(ptsB);
+function poly2DOverlapStrict(a2, b2) {
   const eps = 1e-3;
   for (let pass = 0; pass < 2; pass++) {
     const poly = pass === 0 ? a2 : b2;
@@ -202,17 +196,18 @@ export function compactLayers(faces) {
     const nodes = Array.from(groups.values()).sort((a, b) => a.layer - b.layer);
     const ng = nodes.length;
 
-    // Precompute projected AABBs per face for fast overlap checks
+    // Each face once laid into the cluster's plane, with its box, for fast overlap checks
     const faceBox = new Map();
     for (const fi of idxs) {
       let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
-      for (const p of faces[fi].pts) {
+      const flat = faces[fi].pts.map((p) => {
         const d = sub(p, cl.c);
         const px = dot(d, cl.axX), py = dot(d, cl.axY);
         if (px < minX) minX = px; if (px > maxX) maxX = px;
         if (py < minY) minY = py; if (py > maxY) maxY = py;
-      }
-      faceBox.set(fi, { minX, maxX, minY, maxY });
+        return { x: px, y: py };
+      });
+      faceBox.set(fi, { minX, maxX, minY, maxY, flat });
     }
 
     // Build DAG edges strictly for overlapping super-nodes
@@ -227,7 +222,7 @@ export function compactLayers(faces) {
             const bb = faceBox.get(fb);
             if (ba.maxX <= bb.minX + 1e-3 || bb.maxX <= ba.minX + 1e-3 ||
                 ba.maxY <= bb.minY + 1e-3 || bb.maxY <= ba.minY + 1e-3) continue;
-            if (poly2DOverlapStrict(faces[fa].pts, faces[fb].pts, cl.axX, cl.axY, cl.c)) {
+            if (poly2DOverlapStrict(ba.flat, bb.flat)) {
               overlaps = true;
               break;
             }
@@ -331,6 +326,44 @@ function forEachUVSeam(fA, fB, visit) {
   }
 }
 
+// What the fold checks ask about the sheets of one state over and over again while a corner is
+// being pulled, worked out once. (A state's sheets never change shape; its list might be reused.)
+const SHEET_FACTS = new WeakMap();
+function factsOf(faces) {
+  let facts = SHEET_FACTS.get(faces);
+  if (!facts || facts.pts.length !== faces.length || faces.some((f, i) => f.pts !== facts.pts[i] || f.uvs !== facts.uvs[i])) {
+    facts = { pts: faces.map(f => f.pts), uvs: faces.map(f => f.uvs), n: faces.map(f => polyNormal(f.pts)), c: faces.map(f => polyCentroid(f.pts)), joints: null, area: null, spots: new Map() };
+    SHEET_FACTS.set(faces, facts);
+  }
+  return facts;
+}
+
+/** Area of every sheet. */
+function sheetAreas(faces) {
+  const facts = factsOf(faces);
+  return facts.area || (facts.area = faces.map(f => polyArea3D(f.pts)));
+}
+
+/** For every sheet the ones it is joined to: Map(neighbour -> stretches { a, b, len } of its own rim). */
+function jointsOf(faces) {
+  const facts = factsOf(faces);
+  if (facts.joints) return facts.joints;
+  const box = faces.map(f => f.uvs && uvBox(f));
+  facts.joints = faces.map((f, i) => {
+    const out = new Map();
+    faces.forEach((g, j) => {
+      if (i === j || !uvBoxesMeet(box[i], box[j])) return;
+      forEachUVSeam(f, g, (e, t0, t1) => {
+        const a = lerp3(f.pts[e], f.pts[(e + 1) % f.pts.length], t0), b = lerp3(f.pts[e], f.pts[(e + 1) % f.pts.length], t1);
+        if (!out.has(j)) out.set(j, []);
+        out.get(j).push({ a, b, len: dist(a, b) });
+      });
+    });
+    return out;
+  });
+  return facts.joints;
+}
+
 function facesShareUVSeam(fA, fB) {
   let found = false;
   forEachUVSeam(fA, fB, () => { found = true; });
@@ -385,8 +418,14 @@ function facesShareMovingUVEdge(fA, fB, planeOrigin, planeNormal, movingSide) {
 /** Index of the face that contains the pinched spot of the sheet, or -1. */
 export function findHeldFace(faces, heldUV) {
   if (!Array.isArray(heldUV) || !heldUV.every(Number.isFinite)) return -1;
-  const spot = { u: heldUV[0], v: heldUV[1] };
-  return faces.findIndex(f => f.uvs && pointInUVPoly(spot, f.uvs));
+  const { spots } = factsOf(faces), key = `${heldUV[0]},${heldUV[1]}`;
+  let idx = spots.get(key);
+  if (idx === undefined) {
+    const spot = { u: heldUV[0], v: heldUV[1] };
+    idx = faces.findIndex(f => f.uvs && pointInUVPoly(spot, f.uvs));
+    spots.set(key, idx);
+  }
+  return idx;
 }
 
 /** The sheets a step was pinched by: the held one, and those that were lifted along with it. */
@@ -394,29 +433,27 @@ function pinchOf(step) {
   return step.heldUV ? { uv: step.heldUV, also: step.heldWith || [] } : null;
 }
 
+/** Which sheets have paper beyond a crease? Asked for the same crease again and again. */
+function beyondCrease(faces, movingSide, planeOrigin, planeNormal) {
+  const known = [];
+  return (i) => known[i] ?? (known[i] = faces[i].pts.some(p => dot(sub(p, planeOrigin), planeNormal) * movingSide > 5e-3));
+}
+
 /**
  * The pinched sheet itself, across old creases that lie flat. Scope 'all' takes every sheet
  * stacked in the same plane. What else has to come along is decided by closePhysicalFoldSet.
  */
-function selectHeldPaper(faces, heldIdx, movingSide, planeOrigin, planeNormal, layerScope) {
-  const held = faces[heldIdx];
-  const reaches = (f) => f.pts.some(p => dot(sub(p, planeOrigin), planeNormal) * movingSide > 5e-3);
-  if (!reaches(held)) return new Set();
-  const n = polyNormal(held.pts), c = polyCentroid(held.pts);
-  const inPlane = (f) => Math.abs(dot(polyNormal(f.pts), n)) > 0.9995 && Math.abs(dot(n, sub(polyCentroid(f.pts), c))) < 0.015;
-  const near = [];
-  faces.forEach((f, i) => { if (reaches(f) && inPlane(f)) near.push(i); });
-  if (layerScope === 'all') return new Set(near);
+function selectHeldPaper(faces, heldIdx, movingSide, planeOrigin, planeNormal, layerScope, reaches = beyondCrease(faces, movingSide, planeOrigin, planeNormal)) {
+  if (!reaches(heldIdx)) return new Set();
+  const facts = factsOf(faces), n = facts.n[heldIdx], c = facts.c[heldIdx];
+  const near = (i) => reaches(i) && Math.abs(dot(facts.n[i], n)) > 0.9995 && Math.abs(dot(n, sub(facts.c[i], c))) < 0.015;
+  if (layerScope === 'all') return new Set(faces.map((_, i) => i).filter(near));
+  const joints = jointsOf(faces);
   const out = new Set([heldIdx]);
-  const queue = [heldIdx];
-  while (queue.length) {
-    const cur = queue.shift();
-    for (const i of near) {
-      if (out.has(i) || Math.abs(faces[i].layer - held.layer) > 0.05) continue;
-      if (movingHingeLength(faces[cur], faces[i], planeOrigin, planeNormal, movingSide) > 4e-3) {
-        out.add(i);
-        queue.push(i);
-      }
+  for (const cur of out) {
+    for (const [i, joint] of joints[cur]) {
+      if (out.has(i) || Math.abs(faces[i].layer - faces[heldIdx].layer) > 0.05 || !near(i)) continue;
+      if (movingHingeLength(joint, planeOrigin, planeNormal, movingSide) > 4e-3) out.add(i);
     }
   }
   return out;
@@ -432,11 +469,12 @@ function selectLayerEligible(faces, movingSide, planeOrigin, planeNormal, layerS
   // The sheet between the fingers is known exactly: never guess it again from screen positions
   const heldIdx = findHeldFace(faces, pinch?.uv);
   if (heldIdx >= 0) {
-    const out = selectHeldPaper(faces, heldIdx, movingSide, planeOrigin, planeNormal, layerScope);
+    const reaches = beyondCrease(faces, movingSide, planeOrigin, planeNormal);
+    const out = selectHeldPaper(faces, heldIdx, movingSide, planeOrigin, planeNormal, layerScope, reaches);
     if (!out.size) return out;
     for (const uv of pinch.also) {
       const idx = findHeldFace(faces, uv);
-      if (idx >= 0) for (const i of selectHeldPaper(faces, idx, movingSide, planeOrigin, planeNormal, layerScope)) out.add(i);
+      if (idx >= 0) for (const i of selectHeldPaper(faces, idx, movingSide, planeOrigin, planeNormal, layerScope, reaches)) out.add(i);
     }
     return out;
   }
@@ -600,29 +638,30 @@ function selectLayerEligible(faces, movingSide, planeOrigin, planeNormal, layerS
 function movingSidePart(face, planeOrigin, planeNormal, movingSide) {
   const n = scale(planeNormal, movingSide);
   const o = add(planeOrigin, scale(n, 0.012));
+  let beyond = false, before = false;
+  for (const p of face.pts) {
+    const d = (p.x - o.x) * n.x + (p.y - o.y) * n.y + (p.z - o.z) * n.z;
+    if (d >= 1e-5) beyond = true;
+    else if (d <= -1e-5) before = true;
+  }
+  if (!beyond) return null;
+  if (!before) return face.pts;
   const { pos } = splitPolygonByPlane(face.pts, face.uvs, o, n);
   return pos ? pos.pts : null;
 }
 
 /**
- * Length of a hinge (shared UV edge) between fA and fB that lies beyond the crease on the
- * moving side. Paper bends a little, so slivers shorter than a few % of the sheet are not
- * a real tear (they come from rounding in hand-authored crease coordinates).
+ * How much of the joint between a sheet that moves and one that stays lies beyond the crease on the
+ * moving side: that much paper would have to TEAR. Paper bends a little, so slivers shorter than a
+ * few % of the sheet are not a real tear (they come from rounding in hand-authored creases).
  */
-function movingHingeLength(fA, fB, planeOrigin, planeNormal, movingSide) {
-  // Length of the seam between fA and fB that lies beyond the crease on the moving side.
-  // If fA moves and fB stays, that much paper would have to TEAR.
+function movingHingeLength(joint, planeOrigin, planeNormal, movingSide) {
   const margin = 1e-3;
   let total = 0;
-  forEachUVSeam(fA, fB, (i, lo, hi) => {
-    const n = fA.pts.length;
-    const P = fA.pts[i], Q = fA.pts[(i + 1) % n];
-    const at = (t) => ({ x: P.x + (Q.x - P.x) * t, y: P.y + (Q.y - P.y) * t, z: (P.z || 0) + ((Q.z || 0) - (P.z || 0)) * t });
-    const A = at(lo), B = at(hi);
-    const dA = dot(sub(A, planeOrigin), planeNormal) * movingSide;
-    const dB = dot(sub(B, planeOrigin), planeNormal) * movingSide;
-    const len = dist(A, B);
-    if (dA <= margin && dB <= margin) return;
+  if (joint) for (const { a, b, len } of joint) {
+    const dA = dot(sub(a, planeOrigin), planeNormal) * movingSide;
+    const dB = dot(sub(b, planeOrigin), planeNormal) * movingSide;
+    if (dA <= margin && dB <= margin) continue;
     let frac;
     if (dA > margin && dB > margin) frac = 1;
     else {
@@ -630,7 +669,7 @@ function movingHingeLength(fA, fB, planeOrigin, planeNormal, movingSide) {
       frac = hiD - loD > 1e-12 ? (hiD - margin) / (hiD - loD) : 0;
     }
     total += len * frac;
-  });
+  }
   return total;
 }
 
@@ -660,9 +699,11 @@ function convexOverlapXY(A, B, eps = 0.01) {
  */
 export function sheetsOverlap(A, B) {
   if (!A || !B || A.length < 3 || B.length < 3) return false;
-  const n = polyNormal(A);
-  if (Math.abs(n.z) > 0.9999 && Math.abs(polyNormal(B).z) > 0.9999 && Math.abs((A[0].z || 0) - (B[0].z || 0)) < 0.015) return convexOverlapXY(A, B);
-  if (Math.abs(dot(n, polyNormal(B))) < 0.9995 || Math.abs(dot(n, sub(polyCentroid(B), polyCentroid(A)))) > 0.015) return false;
+  return sheetsOverlapIn(A, B, polyNormal(A), polyNormal(B));
+}
+function sheetsOverlapIn(A, B, n, nB) {
+  if (Math.abs(n.z) > 0.9999 && Math.abs(nB.z) > 0.9999 && Math.abs((A[0].z || 0) - (B[0].z || 0)) < 0.015) return convexOverlapXY(A, B);
+  if (Math.abs(dot(n, nB)) < 0.9995 || Math.abs(dot(n, sub(polyCentroid(B), polyCentroid(A)))) > 0.015) return false;
   const ax = norm(cross(n, Math.abs(n.x) < 0.9 ? v3(1, 0, 0) : v3(0, 1, 0)));
   const ay = cross(n, ax);
   const flat = (pts) => pts.map(p => ({ x: dot(p, ax), y: dot(p, ay) }));
@@ -677,20 +718,27 @@ export function sheetsOverlap(A, B) {
  */
 function closePhysicalFoldSet(faces, selected, movingSide, planeOrigin, planeNormal, motion) {
   const set = new Set(selected);
-  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
-  for (const f of faces) for (const p of f.pts) {
-    if (p.x < minX) minX = p.x; if (p.x > maxX) maxX = p.x;
-    if (p.y < minY) minY = p.y; if (p.y > maxY) maxY = p.y;
-  }
   const minTear = 4e-3; // numerical noise only: any real shared seam beyond the crease tears
   if (set.size === 0) return { set, note: '' };
   // Faces with paper on the moving side are the only ones that could be affected
-  const parts = new Map();
-  const onMovingSide = [];
-  for (let i = 0; i < faces.length; i++) {
-    const part = movingSidePart(faces[i], planeOrigin, planeNormal, movingSide);
-    if (part) { parts.set(i, part); onMovingSide.push(i); }
-  }
+  const parts = faces.map((f) => {
+    const pts = movingSidePart(f, planeOrigin, planeNormal, movingSide);
+    return pts && pieceOf(pts);
+  });
+  const onMovingSide = faces.map((_, i) => i).filter(i => parts[i]);
+  const joints = jointsOf(faces);
+  // Does moving sheet i take sheet j along? The answer does not depend on the other sheets
+  const NO = 1, TEAR = 2, COLLIDE = 3;
+  const known = new Uint8Array(faces.length * faces.length);
+  const pulls = (i, j) => {
+    // 1. Hinged to a moving face along an edge that reaches the moving side -> must come along
+    if (movingHingeLength(joints[i].get(j), planeOrigin, planeNormal, movingSide) > minTear) return TEAR;
+    // 2. Stationary paper covering the moving flap on the side it swings toward -> would be pierced
+    if (motion.inward || !parts[i]) return NO;
+    const blocks = motion.upward ? faces[j].layer > faces[i].layer + 0.05 : faces[j].layer < faces[i].layer - 0.05;
+    return blocks && boxesMeet(parts[i].box, parts[j].box, 0.02)
+      && sheetsOverlapIn(parts[i].pts, parts[j].pts, facing(parts[i]), facing(parts[j])) ? COLLIDE : NO;
+  };
   let note = '';
   let changed = true;
   let guard = 0;
@@ -698,20 +746,16 @@ function closePhysicalFoldSet(faces, selected, movingSide, planeOrigin, planeNor
     changed = false;
     for (const j of onMovingSide) {
       if (set.has(j)) continue;
-      let pull = '';
+      let pull = NO;
       for (const i of set) {
-        // 1. Hinged to a moving face along an edge that reaches the moving side -> must come along
-        if (movingHingeLength(faces[i], faces[j], planeOrigin, planeNormal, movingSide) > minTear) { pull = 'tear'; break; }
-        // 2. Stationary paper covering the moving flap on the side it swings toward -> would be pierced
-        if (!motion.inward) {
-          const blocks = motion.upward ? faces[j].layer > faces[i].layer + 0.05 : faces[j].layer < faces[i].layer - 0.05;
-          if (blocks && sheetsOverlap(parts.get(i), parts.get(j))) { pull = 'collide'; break; }
-        }
+        const pair = i * faces.length + j;
+        pull = known[pair] || (known[pair] = pulls(i, j));
+        if (pull !== NO) break;
       }
-      if (pull) {
+      if (pull !== NO) {
         set.add(j);
         changed = true;
-        if (!note || pull === 'tear') note = pull;
+        if (!note || pull === TEAR) note = pull === TEAR ? 'tear' : 'collide';
       }
     }
   }
@@ -825,13 +869,13 @@ export function sheetsLiftedWith(baseState, step, tip, n, q) {
  * largest crease distance <= `reach` at which the same paper is still being folded.
  */
 export function limitFoldReach(baseState, step, tip, n, reach) {
-  const faces = baseState.faces;
+  const faces = baseState.faces, facts = factsOf(faces), areas = sheetAreas(faces);
   const { originAt, movers, held } = pulledCrease(baseState, step, tip, n);
   const areaAt = (i, q) => {
     const part = movingSidePart(faces[i], originAt(q), n, 1);
-    return part ? polyArea3D(part) : 0;
+    return part === faces[i].pts ? areas[i] : part ? polyArea3D(part) : 0;
   };
-  const total = faces.reduce((a, f) => a + polyArea3D(f.pts), 0);
+  const total = areas.reduce((a, b) => a + b, 0);
   const sliver = total * 0.004;
   let far = 0;
   for (const f of faces) for (const p of f.pts) far = Math.max(far, dot(sub(tip, p), n));
@@ -849,22 +893,19 @@ export function limitFoldReach(baseState, step, tip, n, reach) {
   };
   // A crease is one straight line. A joined sheet leaning another way cannot bend along it, so
   // as soon as the crease would run into such a sheet, that sheet holds the paper back.
-  const heldFace = step.heldUV ? faces[findHeldFace(faces, step.heldUV)] : null;
-  const axis = norm(cross(heldFace ? polyNormal(heldFace.pts) : Z_UP, n));
-  const leaning = faces.map(f => Math.abs(dot(polyNormal(f.pts), axis)) > 0.02);
+  const heldIdx = step.heldUV ? findHeldFace(faces, step.heldUV) : -1;
+  const axis = norm(cross(facts.n[heldIdx] || Z_UP, n));
+  const leaning = facts.n.map(m => Math.abs(dot(m, axis)) > 0.02);
   const ridges = [];
-  leaning.forEach((lean, j) => {
-    if (lean) faces.forEach((f, i) => i !== j && forEachUVSeam(f, faces[j], (e, t0, t1) => {
-      const a = f.pts[e], d = sub(f.pts[(e + 1) % f.pts.length], a);
-      ridges.push({ i, a: add(a, scale(d, t0)), b: add(a, scale(d, t1)) });
-    }));
-  });
+  if (leaning.includes(true)) jointsOf(faces).forEach((joint, i) => joint.forEach((runs, j) => {
+    if (leaning[j]) for (const { a, b } of runs) ridges.push({ i, a, b });
+  }));
   const overdone = (B, q) => {
     for (const i of strangers) if (B.has(i) && areaAt(i, q) > sliver) return true;
     let moving = 0;
     for (const i of B) {
       const area = areaAt(i, q);
-      if (leaning[i] && area > 1e-5 && polyArea3D(faces[i].pts) - area > 1e-5) return true;
+      if (leaning[i] && area > 1e-5 && areas[i] - area > 1e-5) return true;
       moving += area;
     }
     const height = (p) => dot(sub(p, originAt(q)), n);
@@ -1490,7 +1531,7 @@ function computeFaceHinge(pos, neg, movingPoly, p1, planeNormal, axis) {
 /** Peak bend radius as a fraction of the paper's half-size. */
 const BEND_RADIUS_FRAC = 0.075;
 /** Max faces the renderer should receive once bend strips are added. */
-const BEND_FACE_BUDGET = 340;
+export const BEND_FACE_BUDGET = 340;
 
 /**
  * Precompute the per-face bend frame (radial direction away from the hinge) for
@@ -1646,8 +1687,10 @@ function resolveBend(opts, foldProgress, absTargetAng, bendInfo, totalFaces, mov
     : null;
   const r = estimateBendRadius(foldProgress, absTargetAng, bendInfo.maxS, paperHalf, physicsOpts) * amount;
   if (r * ang < 0.006) return null;
-  const budget = Math.floor((BEND_FACE_BUDGET - totalFaces) / Math.max(1, moveCount));
-  const segs = Math.min(Math.max(2, Math.ceil(ang / (Math.PI / 11))), 9, budget);
+  const share = (sheets) => Math.floor((sheets - totalFaces) / Math.max(1, moveCount));
+  // A device that is slow at drawing asks for fewer strips (opts.bendSheets), three keep the bend round
+  const wished = Math.max(3, share(opts?.bendSheets ?? BEND_FACE_BUDGET));
+  const segs = Math.min(Math.max(2, Math.ceil(ang / (Math.PI / 11))), 9, wished, share(BEND_FACE_BUDGET));
   if (segs < 2) return null;
   return { r, segs };
 }
@@ -1770,17 +1813,32 @@ function resolveFoldHinge(faces, eligible, p1, planeNormal, axis, side, seedPoin
 // Collision check for folds of non-flat paper: does any moving face pass through
 // paper that stays put, during the swing or at the end?
 // ---------------------------------------------------------------------------
-/** Stretch [lo, hi] of the line o + t·d that runs inside a convex face, `inset` away from its rim. */
-function lineInsideFace(o, d, pts, n, inset) {
+/** A flat piece of paper as the collision checks see it; what takes some work is found when first asked for. */
+function pieceOf(pts) {
+  return { pts, box: boxOf(pts), n: null, at: 0, rims: null };
+}
+function facing(piece) {
+  if (!piece.n) {
+    piece.n = polyNormal(piece.pts);
+    piece.at = dot(piece.n, piece.pts[0]);
+  }
+  return piece.n;
+}
+
+/** Stretch [lo, hi] of the line o + t·d that runs inside a convex piece, `inset` away from its rim. */
+function lineInsidePiece(o, d, piece, inset) {
+  if (!piece.rims) {
+    const { pts } = piece, n = facing(piece), c = polyCentroid(pts);
+    piece.rims = [];
+    for (let i = 0; i < pts.length; i++) {
+      const a = pts[i], m = cross(n, sub(pts[(i + 1) % pts.length], a));
+      const L = Math.hypot(m.x, m.y, m.z);
+      if (L >= 1e-7) piece.rims.push({ a, m: scale(m, (dot(sub(c, a), m) < 0 ? -1 : 1) / L) });
+    }
+  }
   let lo = -Infinity, hi = Infinity;
-  const c = polyCentroid(pts);
-  for (let i = 0; i < pts.length; i++) {
-    const a = pts[i], e = sub(pts[(i + 1) % pts.length], a);
-    let m = cross(n, e);
-    const L = Math.hypot(m.x, m.y, m.z);
-    if (L < 1e-7) continue;
-    m = scale(m, (dot(sub(c, a), m) < 0 ? -1 : 1) / L);
-    const f = dot(sub(o, a), m) - inset, g = dot(d, m);
+  for (const { a, m } of piece.rims) {
+    const f = (o.x - a.x) * m.x + (o.y - a.y) * m.y + (o.z - a.z) * m.z - inset, g = dot(d, m);
     if (Math.abs(g) < 1e-9) {
       if (f < 0) return null;
       continue;
@@ -1802,33 +1860,51 @@ function boxOf(pts) {
   }
   return b;
 }
+const boxesMeet = (a, b, e = 0) => !(a.x1 < b.x0 - e || b.x1 < a.x0 - e || a.y1 < b.y0 - e || b.y1 < a.y0 - e || a.z1 < b.z0 - e || b.z1 < a.z0 - e);
+/** The box around several boxes. */
+function boxAround(boxes) {
+  const b = { ...boxes[0] };
+  for (const q of boxes) {
+    if (q.x0 < b.x0) b.x0 = q.x0; if (q.y0 < b.y0) b.y0 = q.y0; if (q.z0 < b.z0) b.z0 = q.z0;
+    if (q.x1 > b.x1) b.x1 = q.x1; if (q.y1 > b.y1) b.y1 = q.y1; if (q.z1 > b.z1) b.z1 = q.z1;
+  }
+  return b;
+}
+
+/** Does piece A lie on one side of the plane of piece B? */
+function besidePlane(A, B) {
+  const n = facing(B);
+  let over = false, under = false;
+  for (const p of A.pts) {
+    const h = p.x * n.x + p.y * n.y + p.z * n.z - B.at;
+    if (h > 1e-6) over = true;
+    else if (h < -1e-6) under = true;
+    if (over && under) return false;
+  }
+  return true;
+}
 
 /**
  * Two sheets really run through each other when their planes cross along a stretch lying
  * well inside BOTH of them. Sheets touching along a hinge or an edge only meet at a rim.
  */
-function facesInterpenetrate(A, B) {
-  const ba = boxOf(A), bb = boxOf(B);
-  const e = 1e-4;
-  if (ba.x1 < bb.x0 - e || bb.x1 < ba.x0 - e || ba.y1 < bb.y0 - e || bb.y1 < ba.y0 - e || ba.z1 < bb.z0 - e || bb.z1 < ba.z0 - e) return false;
-  const nA = polyNormal(A), nB = polyNormal(B);
+function piecesCross(A, B) {
+  if (!boxesMeet(A.box, B.box, 1e-4)) return false;
+  const nA = facing(A), nB = facing(B);
   if (Math.abs(dot(nA, nB)) > 0.9995) return false; // parallel sheets only stack
-  const o = planesLinePoint(nA, dot(nA, A[0]), nB, dot(nB, B[0]));
+  if (besidePlane(A, B) || besidePlane(B, A)) return false;
+  const o = planesLinePoint(nA, A.at, nB, B.at);
   if (!o) return false;
   const d = norm(cross(nA, nB));
-  const ia = lineInsideFace(o, d, A, nA, 0.01);
-  const ib = ia && lineInsideFace(o, d, B, nB, 0.01);
+  const ia = lineInsidePiece(o, d, A, 0.01);
+  const ib = ia && lineInsidePiece(o, d, B, 0.01);
   return !!ib && Math.min(ia[1], ib[1]) - Math.max(ia[0], ib[0]) > 0.015;
 }
 
 /** Does any sheet of this state run through another one? */
 export function paperPassesThroughItself(faces) {
-  for (let i = 0; i < faces.length; i++) {
-    for (let j = i + 1; j < faces.length; j++) {
-      if (facesInterpenetrate(faces[i].pts, faces[j].pts)) return true;
-    }
-  }
-  return false;
+  const pieces = faces.map(f => pieceOf(f.pts));
+  return pieces.some((a, i) => pieces.some((b, j) => j > i && piecesCross(a, b)));
 }
 
 /** How far sheet A sticks out on both sides of sheet B, measured where the two cross. */
@@ -1848,13 +1924,9 @@ function reachThrough(A, B) {
 
 /** Like paperPassesThroughItself, but lets softly bent sheets touch: only a deep crossing counts. */
 function paperCrossesDeeply(faces, limit = 0.03) {
-  for (let i = 0; i < faces.length; i++) {
-    for (let j = i + 1; j < faces.length; j++) {
-      const a = faces[i].pts, b = faces[j].pts;
-      if (facesInterpenetrate(a, b) && Math.min(reachThrough(a, b), reachThrough(b, a)) > limit) return true;
-    }
-  }
-  return false;
+  const pieces = faces.map(f => pieceOf(f.pts));
+  return pieces.some((a, i) => pieces.some((b, j) => j > i && piecesCross(a, b)
+    && Math.min(reachThrough(a.pts, b.pts), reachThrough(b.pts, a.pts)) > limit));
 }
 
 /**
@@ -1866,13 +1938,14 @@ function paperCrossesDeeply(faces, limit = 0.03) {
  *  - two flat seams on one line must not swap places when they cross it.
  */
 function stackRules(faces) {
-  const meta = faces.map(f => ({ n: polyNormal(f.pts), c: polyCentroid(f.pts) }));
+  const pieces = faces.map(f => pieceOf(f.pts)), uvs = faces.map(f => f.uvs && uvBox(f));
+  const meta = faces.map((f, i) => ({ n: facing(pieces[i]), c: polyCentroid(f.pts) }));
   const coplanar = (i, j) => Math.abs(dot(meta[i].n, meta[j].n)) > 0.9995
     && Math.abs(dot(meta[i].n, sub(meta[j].c, meta[i].c))) < 4e-3;
   const edges = [], flat = [];
   for (let i = 0; i < faces.length; i++) {
     for (let j = i + 1; j < faces.length; j++) {
-      if (!coplanar(i, j)) continue;
+      if (!uvBoxesMeet(uvs[i], uvs[j]) || !coplanar(i, j)) continue;
       forEachUVSeam(faces[i], faces[j], (e, t0, t1) => {
         const P = faces[i].pts[e], Q = faces[i].pts[(e + 1) % faces[i].pts.length];
         const a = lerp3(P, Q, t0), b = lerp3(P, Q, t1);
@@ -1882,7 +1955,7 @@ function stackRules(faces) {
         const m = cross(meta[i].n, d);
         const si = Math.sign(dot(sub(meta[i].c, a), m));
         const sj = Math.sign(dot(sub(meta[j].c, a), m));
-        edges.push({ i, j, a, d, m, si, sj, len });
+        edges.push({ i, j, a, d, m, si, sj, len, box: boxOf([a, b]) });
         if (si !== sj) flat.push([i, j]);
       });
     }
@@ -1890,8 +1963,8 @@ function stackRules(faces) {
   const through = [], nests = [], swaps = [];
   for (const r of edges) {
     for (let k = 0; k < faces.length; k++) {
-      if (k === r.i || k === r.j || !coplanar(r.i, k)) continue;
-      const run = lineInsideFace(r.a, r.d, faces[k].pts, meta[k].n, 0.004);
+      if (k === r.i || k === r.j || !boxesMeet(r.box, pieces[k].box, 5e-3) || !coplanar(r.i, k)) continue;
+      const run = lineInsidePiece(r.a, r.d, pieces[k], 0.004);
       if (run && Math.min(r.len, run[1]) - Math.max(0, run[0]) > 0.008) through.push([k, r.i, r.j]);
     }
   }
@@ -2080,6 +2153,7 @@ function uvBox(f) {
   for (const q of f.uvs) { u0 = Math.min(u0, q.u); v0 = Math.min(v0, q.v); u1 = Math.max(u1, q.u); v1 = Math.max(v1, q.v); }
   return { u0, v0, u1, v1 };
 }
+const uvBoxesMeet = (a, b, e = 1e-3) => !!a && !!b && a.u0 <= b.u1 + e && b.u0 <= a.u1 + e && a.v0 <= b.v1 + e && b.v0 <= a.v1 + e;
 function seamGap(fA, fB) {
   let worst = 0;
   const nA = fA.uvs.length, nB = fB.uvs.length;
@@ -2110,9 +2184,12 @@ function seamGap(fA, fB) {
   }
   return worst;
 }
+/** The bare sheets { pts, uvs, moving } with a fold carried out this far (0..1), however it is animated. */
+const poseOf = (evaluate, progress) => (evaluate.pose ? evaluate.pose(progress) : evaluate(progress, { progress, bend: false }).faces);
+
 function foldTears(evaluate) {
   for (const prog of [0.5, 1]) {
-    const faces = evaluate(prog, { progress: prog, bend: false }).faces;
+    const faces = poseOf(evaluate, prog);
     const sheets = faces.filter(f => f.uvs).map(f => ({ f, b: uvBox(f) }));
     for (let i = 0; i < sheets.length; i++) {
       const m = sheets[i];
@@ -2132,11 +2209,12 @@ function foldTears(evaluate) {
  * would have to come out through it, although the two only meet where the flap begins.
  */
 export function coversStandingFlap(faces) {
-  const n = faces.map(f => polyNormal(f.pts)), c = faces.map(f => polyCentroid(f.pts));
+  const pieces = faces.map(f => pieceOf(f.pts)), uvs = faces.map(f => f.uvs && uvBox(f));
+  const n = pieces.map(facing), c = faces.map(f => polyCentroid(f.pts));
   let covered = false;
   for (let i = 0; i < faces.length && !covered; i++) {
     for (let j = 0; j < faces.length && !covered; j++) {
-      if (i === j || Math.abs(dot(n[i], n[j])) > 0.9995) continue;
+      if (i === j || !uvBoxesMeet(uvs[i], uvs[j]) || Math.abs(dot(n[i], n[j])) > 0.9995) continue;
       forEachUVSeam(faces[i], faces[j], (e, t0, t1) => {
         const P = faces[i].pts[e], Q = faces[i].pts[(e + 1) % faces[i].pts.length];
         const a = lerp3(P, Q, t0), b = lerp3(P, Q, t1), len = dist(a, b);
@@ -2146,7 +2224,7 @@ export function coversStandingFlap(faces) {
         covered = faces.some((f, k) => {
           if (k === i || k === j || (f.layer - faces[i].layer) * Math.sign(rise) < 1e-3) return false;
           if (Math.abs(dot(n[i], n[k])) < 0.9995 || Math.abs(dot(n[i], sub(c[k], a))) > 4e-3 || dot(upOf(f), upOf(faces[i])) < 0.9) return false;
-          const run = lineInsideFace(a, d, f.pts, n[k], 0.01);
+          const run = lineInsidePiece(a, d, pieces[k], 0.01);
           return !!run && Math.min(len, run[1]) - Math.max(0, run[0]) > 0.015;
         });
       });
@@ -2161,51 +2239,56 @@ const SWING_SAMPLES = [SWING_STEPS];
 for (let n = 2; n <= SWING_STEPS; n *= 2) for (let k = 1; k < n; k += 2) SWING_SAMPLES.push(k * SWING_STEPS / n);
 
 function foldCollides(evaluate) {
-  const swing = [];
-  const facesAt = (k) => swing[k] || (swing[k] = evaluate(k / SWING_STEPS, { progress: k / SWING_STEPS, bend: false }).faces);
+  // Sheets that lie still are the same piece of paper at every angle
+  const swing = [], lying = new Map();
+  const lay = (pts) => lying.get(pts) || lying.set(pts, pieceOf(pts)).get(pts);
+  const at = (k) => swing[k] || (swing[k] = poseOf(evaluate, k / SWING_STEPS)
+    .map(f => ({ moving: !!f.moving, piece: f.moving ? pieceOf(f.pts) : lay(f.pts) })));
   // Sheets that already ran through each other before this fold are not its fault
   const crossedBefore = (m, st) => {
-    const a = facesAt(0)[m], b = facesAt(0)[st];
-    return !!(a && b && facesInterpenetrate(a.pts, b.pts));
+    const a = at(0)[m], b = at(0)[st];
+    return !!(a && b && piecesCross(a.piece, b.piece));
   };
   for (const k of SWING_SAMPLES) {
-    const faces = facesAt(k);
-    const moving = [], still = [];
-    for (let i = 0; i < faces.length; i++) (faces[i].moving ? moving : still).push(i);
+    const sheets = at(k), ofKind = (moving) => sheets.map((_, i) => i).filter(i => sheets[i].moving === moving);
+    const near = (list, others) => {
+      const around = others.length && boxAround(others.map(i => sheets[i].piece.box));
+      return list.filter(i => around && boxesMeet(sheets[i].piece.box, around, 1e-4));
+    };
+    const moving = near(ofKind(true), ofKind(false)), still = near(ofKind(false), moving);
     for (const m of moving) {
       for (const st of still) {
-        if (facesInterpenetrate(faces[m].pts, faces[st].pts) && !crossedBefore(m, st)) return true;
+        if (piecesCross(sheets[m].piece, sheets[st].piece) && !crossedBefore(m, st)) return true;
       }
     }
   }
   // A corner can clip a standing flap between two of those angles. The steps are small enough to
   // go straight from one to the next, so only sheets that come close need another look.
-  const end = facesAt(SWING_STEPS);
-  const still = end.map((f, i) => i).filter(i => !end[i].moving).map(i => {
-    const n = polyNormal(end[i].pts);
-    return { i, pts: end[i].pts, n, at: dot(n, end[i].pts[0]), box: boxOf(end[i].pts) };
-  });
+  const end = at(SWING_STEPS);
   for (let m = 0; m < end.length; m++) {
     if (!end[m].moving) continue;
-    const path = Array.from({ length: SWING_STEPS + 1 }, (_, k) => facesAt(k)[m]?.pts || []);
-    if (path.some(pts => pts.length !== path[0].length)) continue; // reshaped on the way: nothing to go between
-    const boxes = path.map(boxOf);
-    for (const st of still) {
-      const lo = [], hi = [];
-      for (const pts of path) {
-        let a = Infinity, b = -Infinity;
-        for (const p of pts) { const h = dot(st.n, p) - st.at; if (h < a) a = h; if (h > b) b = h; }
-        lo.push(a); hi.push(b);
-      }
+    const path = Array.from({ length: SWING_STEPS + 1 }, (_, k) => at(k)[m]?.piece);
+    if (path.some(q => !q || q.pts.length !== path[0].pts.length)) continue; // reshaped on the way: nothing to go between
+    const around = boxAround(path.map(q => q.box));
+    const between = path.slice(1).map((q, k) => boxAround([path[k].box, q.box]));
+    for (let i = 0; i < end.length; i++) {
+      const st = end[i].piece;
+      if (end[i].moving || !boxesMeet(around, st.box)) continue;
+      const n = facing(st), heights = [];
+      const heightsAt = (k) => {
+        if (heights[k]) return heights[k];
+        let lo = Infinity, hi = -Infinity;
+        for (const p of path[k].pts) { const h = dot(n, p) - st.at; if (h < lo) lo = h; if (h > hi) hi = h; }
+        return (heights[k] = [lo, hi]);
+      };
       let known = false;
       for (let k = 0; k < SWING_STEPS && !known; k++) {
-        if (Math.min(lo[k], lo[k + 1]) > -2e-3 || Math.max(hi[k], hi[k + 1]) < 2e-3) continue;
-        const a = boxes[k], b = boxes[k + 1], s = st.box;
-        if (Math.max(a.x1, b.x1) < s.x0 || Math.min(a.x0, b.x0) > s.x1 || Math.max(a.y1, b.y1) < s.y0
-          || Math.min(a.y0, b.y0) > s.y1 || Math.max(a.z1, b.z1) < s.z0 || Math.min(a.z0, b.z0) > s.z1) continue;
+        if (!boxesMeet(between[k], st.box)) continue;
+        const a = heightsAt(k), b = heightsAt(k + 1);
+        if (Math.min(a[0], b[0]) > -2e-3 || Math.max(a[1], b[1]) < 2e-3) continue;
         for (const q of [0.5, 0.25, 0.75]) {
-          if (!facesInterpenetrate(path[k].map((p, i) => lerp3(p, path[k + 1][i], q)), st.pts)) continue;
-          known = crossedBefore(m, st.i);
+          if (!piecesCross(pieceOf(path[k].pts.map((p, v) => lerp3(p, path[k + 1].pts[v], q))), st)) continue;
+          known = crossedBefore(m, i);
           if (known) break;
           return true;
         }
@@ -4860,6 +4943,14 @@ function compilePlanarStepRaw(baseState, step) {
       creases: [...baseState.creases, ...addedCreases],
       guides,
     };
+  };
+
+  // The checks below look at many angles: for them only where the sheets are matters
+  evaluate.pose = (progress) => {
+    const ang = targetAngle * progress;
+    return [...stayFaces, ...moveFaces.map(f => ({
+      pts: f.pts.map(rotationAbout(f.hingeOrigin || p1, f.hingeAxis || axis, ang)), uvs: f.uvs, moving: true,
+    }))];
   };
 
   let endState;

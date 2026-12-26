@@ -708,39 +708,66 @@ export function computeLayerThick(faces, thicknessMul = 1.0) {
 }
 
 /**
- * Exact 2D convex polygon interior overlap test (Separating Axis Theorem).
+ * The directions across a convex polygon's sides, each with the stretch the polygon itself covers along
+ * it. The longest sides come first: across them two narrow strips of a bend part company at once.
+ */
+function sidesAcross(pts) {
+  const sides = [];
+  for (let i = 0; i < pts.length; i++) {
+    const a = pts[i], b = pts[(i + 1) % pts.length];
+    const ex = b.x - a.x, ey = b.y - a.y, len = Math.hypot(ex, ey);
+    if (len < 1e-4) continue;
+    const side = { len, nx: -ey / len, ny: ex / len, min: Infinity, max: -Infinity };
+    for (const p of pts) {
+      const d = p.x * side.nx + p.y * side.ny;
+      if (d < side.min) side.min = d;
+      if (d > side.max) side.max = d;
+    }
+    sides.push(side);
+  }
+  return sides.sort((a, b) => b.len - a.len);
+}
+
+/**
+ * How far every item reaches on screen, eight numbers each: from left to right, from top to bottom and along
+ * both diagonals (those tell apart slanting sheets whose boxes overlap).
+ */
+function screenSpans(items) {
+  const spans = new Float64Array(items.length * 8);
+  items.forEach((it, i) => {
+    let downMin = Infinity, downMax = -Infinity, upMin = Infinity, upMax = -Infinity;
+    for (const p of it.scrPts) {
+      const down = p.x + p.y, up = p.x - p.y;
+      if (down < downMin) downMin = down;
+      if (down > downMax) downMax = down;
+      if (up < upMin) upMin = up;
+      if (up > upMax) upMax = up;
+    }
+    spans.set([it.minX + 0.3, it.maxX, it.minY + 0.3, it.maxY, downMin, downMax, upMin, upMax], i * 8);
+  });
+  return spans;
+}
+
+/**
+ * Exact 2D interior overlap test of two sheets on screen (Separating Axis Theorem).
  * Uses a tiny negative epsilon (-0.35px) so polygons merely sharing a crease edge
  * do NOT create false DAG ordering cycles.
  */
-function polysOverlap2D(ptsA, ptsB) {
-  const nA = ptsA.length, nB = ptsB.length;
-  if (nA < 3 || nB < 3) return false;
+function sheetsOverlap2D(A, B) {
   const eps = 0.35;
-  for (let pass = 0; pass < 2; pass++) {
-    const poly = pass === 0 ? ptsA : ptsB;
-    const n = poly.length;
-    for (let i = 0; i < n; i++) {
-      const a = poly[i], b = poly[(i + 1) % n];
-      const ex = b.x - a.x, ey = b.y - a.y;
-      const len = Math.hypot(ex, ey);
-      if (len < 1e-4) continue;
-      const nx = -ey / len, ny = ex / len;
-      let minA = Infinity, maxA = -Infinity;
-      for (let k = 0; k < nA; k++) {
-        const p = ptsA[k].x * nx + ptsA[k].y * ny;
-        if (p < minA) minA = p;
-        if (p > maxA) maxA = p;
+  const apartAcross = (P, Q) => {
+    for (const { nx, ny, min, max } of P.sides || (P.sides = sidesAcross(P.scrPts))) {
+      let lo = Infinity, hi = -Infinity;
+      for (const p of Q.scrPts) {
+        const d = p.x * nx + p.y * ny;
+        if (d < lo) lo = d;
+        if (d > hi) hi = d;
       }
-      let minB = Infinity, maxB = -Infinity;
-      for (let k = 0; k < nB; k++) {
-        const p = ptsB[k].x * nx + ptsB[k].y * ny;
-        if (p < minB) minB = p;
-        if (p > maxB) maxB = p;
-      }
-      if (maxA <= minB + eps || maxB <= minA + eps) return false;
+      if (max <= lo + eps || hi <= min + eps) return true;
     }
-  }
-  return true;
+    return false;
+  };
+  return A.scrPts.length >= 3 && B.scrPts.length >= 3 && !apartAcross(A, B) && !apartAcross(B, A);
 }
 
 /**
@@ -806,17 +833,15 @@ function sortFacesBackToFront(items, view = null) {
     indeg[b]++;
   };
 
-  const planeSide = (pts, planeOrig, planeN) => {
-    let pos = 0, neg = 0;
-    for (let k = 0; k < pts.length; k++) {
-      const d = dot(sub(pts[k], planeOrig), planeN);
-      if (d > 3.5e-4) pos++;
-      else if (d < -3.5e-4) neg++;
+  const planeSide = (pts, o, n) => {
+    let over = false, under = false;
+    for (const p of pts) {
+      const d = (p.x - o.x) * n.x + (p.y - o.y) * n.y + (p.z - o.z) * n.z;
+      if (d > 3.5e-4) over = true;
+      else if (d < -3.5e-4) under = true;
+      if (over && under) return 2; // straddling
     }
-    if (pos > 0 && neg === 0) return 1;  // strictly in front (camera side)
-    if (neg > 0 && pos === 0) return -1; // strictly behind
-    if (pos === 0 && neg === 0) return 0; // coplanar
-    return 2; // straddling
+    return over ? 1 : under ? -1 : 0; // strictly in front (camera side), strictly behind, coplanar
   };
 
   const stackTol = Math.max(0.022, view?.stackTol || 0.022);
@@ -858,16 +883,11 @@ function sortFacesBackToFront(items, view = null) {
 
   const softEdges = [], unmet = [];
   const processPair = (i, j) => {
+    if (clusterOf[i] >= 0 && clusterOf[i] === clusterOf[j] && chained(clusterOf[i])) return; // handled by the layer chain
     const A = items[i];
     const B = items[j];
-    if (clusterOf[i] >= 0 && clusterOf[i] === clusterOf[j] && chained(clusterOf[i])) return; // handled by the layer chain
-    // Fast 2D screen bounding-box rejection
-    if (A.maxX <= B.minX + 0.3 || B.maxX <= A.minX + 0.3 ||
-        A.maxY <= B.minY + 0.3 || B.maxY <= A.minY + 0.3) {
-      return;
-    }
     // Exact 2D convex polygon interior overlap test (eliminates diagonal & edge-sharing false cycles!)
-    if (!polysOverlap2D(A.scrPts, B.scrPts)) {
+    if (!sheetsOverlap2D(A, B)) {
       return;
     }
 
@@ -992,6 +1012,13 @@ function sortFacesBackToFront(items, view = null) {
     areaSum += Math.max(1, (it.maxX - it.minX) * (it.maxY - it.minY));
   }
   const cell = Math.max(24, Math.min(320, Math.sqrt(areaSum / n) * 1.5));
+  const spans = screenSpans(items);
+  const farApart = (i, j) => {
+    for (let a = i * 8, b = j * 8, end = a + 8; a < end; a += 2, b += 2) {
+      if (spans[a + 1] <= spans[b] || spans[b + 1] <= spans[a]) return true;
+    }
+    return false;
+  };
   const grid = new Map();
   const stamp = new Int32Array(n).fill(-1);
   for (let i = 0; i < n; i++) {
@@ -1007,7 +1034,7 @@ function sortFacesBackToFront(items, view = null) {
           const j = bucket[b];
           if (stamp[j] === i) continue;
           stamp[j] = i;
-          processPair(j, i);
+          if (!farApart(j, i)) processPair(j, i);
         }
         bucket.push(i);
       }
@@ -1154,14 +1181,22 @@ function repaintPatches(items, sheets, unmet, view) {
   for (const [a, b] of unmet.slice(0, 40)) {
     const region = clipConvex2D(items[a].scrPts, items[b].scrPts);
     if (region.length < 3 || area(region) < 4) continue;
+    const left0 = Math.min(...region.map(c => c.x)), right0 = Math.max(...region.map(c => c.x));
+    const top0 = Math.min(...region.map(c => c.y)), bottom0 = Math.max(...region.map(c => c.y));
     const inside = [];
     for (const k of sheets) {
-      const part = clipConvex2D(region, items[k].scrPts);
-      if (part.length >= 3 && area(part) > 0.5) inside.push({ it: items[k], part });
+      const it = items[k];
+      if (it.maxX < left0 || it.minX > right0 || it.maxY < top0 || it.minY > bottom0) continue;
+      const part = clipConvex2D(region, it.scrPts);
+      if (part.length >= 3 && area(part) > 0.5) inside.push({ it, part, over: new Map() });
     }
     if (inside.length > 60) continue;
     // Nearest last, judged where the two sheets meet inside the region
     const nearer = (p, q) => {
+      if (!p.over.has(q)) p.over.set(q, isNearer(p, q));
+      return p.over.get(q);
+    };
+    const isNearer = (p, q) => {
       const common = clipConvex2D(p.part, q.part);
       if (common.length < 3 || area(common) < 0.5) return 0;
       const x = common.reduce((sum, c) => sum + c.x, 0) / common.length, y = common.reduce((sum, c) => sum + c.y, 0) / common.length;
@@ -1182,9 +1217,6 @@ function repaintPatches(items, sheets, unmet, view) {
   return patches;
 }
 
-/**
- * Render a 3D origami frame onto a CanvasRenderingContext2D.
- */
 /** Desk mat under the sheet plus the contact shadow of every face, seen from either side. */
 function drawDeskSurface(ctx, width, height, cam, faces, { half = 1.6, at = null }, alpha, isDark) {
   const side = cam.eye.z >= cam.target.z ? 1 : -1;
@@ -1599,37 +1631,30 @@ function drawHandModeCues(ctx, width, height, cam, cues, isDark, layerThick) {
   }
 }
 
-export function renderOrigami3D(ctx, width, height, frameData, options = {}) {
+/**
+ * The backdrop, the desk and the paper itself with its old creases. Returns what the marks drawn over
+ * them need to know.
+ */
+function drawPaper(ctx, width, height, cam, frameData, options) {
   const {
-    camera = { yaw: 0.4, pitch: 0.38, distance: 4.6, target: v3(0, 0, 0) },
     frontColor = '#cf4436',
     backColor = '#f7f1e3',
     paperPattern: paperPatternId = 'washi',
     paperMaterial: paperMaterialId = 'origami',
     isDark = false,
-    showGuides = true,
     showWireframe = false,
     showXRay = false,
     showShadow = true,
     desk = null, // { half, alpha } lays the sheet on a desk mat (fold-by-hand view)
     transparentBg = false,
-    freeOverlay = null,
-    practiceOverlay = null,
-    coachMark = null,
-    hudOverlay = null,
     paperTexture = true,
     flapShadows = true,
-    creaseFlash = null,
     customFrontTex = null,
     customBackTex = null,
-    highlightedCrease = null,
-    showKawasaki = false,
-    kawasakiData = null,
     sheer = null, // { uvs, k }: sheets (by their sheet coordinates) the hand looks through, k = 0..1
   } = options;
 
   const activeMaterial = getPaperMaterial(paperMaterialId);
-  const cam = buildCamera(camera.yaw, camera.pitch, camera.distance, camera.target || v3(0, 0, 0), camera.shift || 0, camera.spin || 0, camera.zoom || 1);
 
   // 1. Studio radial backdrop (or transparent clear for PNG snapshot exports)
   if (transparentBg) {
@@ -2861,93 +2886,7 @@ export function renderOrigami3D(ctx, width, height, frameData, options = {}) {
     ctx.restore();
   }
 
-  // 4d. Fresh-crease "press" flash: a soft sheen that sweeps along a crease the
-  //     moment a fold is pressed flat (like running a fingernail along it).
-  if (creaseFlash && creaseFlash.segments && creaseFlash.segments.length) {
-    const ft = Math.max(0, Math.min(1, creaseFlash.t || 0));
-    ctx.save();
-    ctx.lineCap = 'round';
-    for (const seg of creaseFlash.segments) {
-      const c1 = worldToCamera(seg.p1, cam);
-      const c2 = worldToCamera(seg.p2, cam);
-      if (c1.z <= 0.1 || c2.z <= 0.1) continue;
-      const s1 = projectPoint(c1, width, height);
-      const s2 = projectPoint(c2, width, height);
-      if (Math.hypot(s2.x - s1.x, s2.y - s1.y) < 4) continue;
-      // Pressed crease darkening that fades in and stays subtle
-      ctx.beginPath();
-      ctx.moveTo(s1.x, s1.y);
-      ctx.lineTo(s2.x, s2.y);
-      ctx.strokeStyle = isDark ? `rgba(0,0,0,${0.35 * (1 - ft)})` : `rgba(60,35,20,${0.22 * (1 - ft)})`;
-      ctx.lineWidth = 2.2;
-      ctx.stroke();
-      // Travelling sheen
-      const grad = ctx.createLinearGradient(s1.x, s1.y, s2.x, s2.y);
-      const head = ft * 1.3 - 0.15;
-      const stops = [
-        [head - 0.28, 0],
-        [head - 0.08, 0.55],
-        [head, 0.95],
-        [head + 0.06, 0],
-      ];
-      for (const [pos, a] of stops) {
-        if (pos < 0 || pos > 1) continue;
-        grad.addColorStop(pos, `rgba(255,253,246,${a * (1 - ft * 0.5)})`);
-      }
-      grad.addColorStop(0, 'rgba(255,253,246,0)');
-      grad.addColorStop(1, 'rgba(255,253,246,0)');
-      ctx.beginPath();
-      ctx.moveTo(s1.x, s1.y);
-      ctx.lineTo(s2.x, s2.y);
-      ctx.strokeStyle = grad;
-      ctx.lineWidth = 3.2;
-      ctx.stroke();
-    }
-    ctx.restore();
-  }
-
-  // 5. Active Fold Guide Lines (Yoshizawa-Randlett: blue dashed = valley, red dash-dot = mountain)
-  if (showGuides && frameData?.guides && frameData.guides.length > 0) {
-    ctx.save();
-    for (const g of frameData.guides) {
-      const cp1 = worldToCamera(g.p1, cam);
-      const cp2 = worldToCamera(g.p2, cam);
-      if (cp1.z <= 0.1 || cp2.z <= 0.1) continue;
-      const s1 = projectPoint(cp1, width, height);
-      const s2 = projectPoint(cp2, width, height);
-      if (g.type === 'cut') {
-        ctx.beginPath();
-        ctx.setLineDash([9, 4]);
-        ctx.strokeStyle = isDark ? 'rgba(245,242,235,0.85)' : 'rgba(41,37,36,0.8)';
-        ctx.lineWidth = 2;
-        ctx.moveTo(s1.x, s1.y);
-        ctx.lineTo(s2.x, s2.y);
-        ctx.stroke();
-        continue;
-      }
-      const isMountain = viewSideZ >= 0 ? (g.type === 'mountain') : (g.type !== 'mountain');
-
-      // Subtle light halo behind dashed guide so it reads clearly on dark & light paper
-      ctx.beginPath();
-      ctx.setLineDash([]);
-      ctx.strokeStyle = isDark ? 'rgba(0,0,0,0.45)' : 'rgba(255,255,255,0.72)';
-      ctx.lineWidth = 4.2;
-      ctx.moveTo(s1.x, s1.y);
-      ctx.lineTo(s2.x, s2.y);
-      ctx.stroke();
-
-      ctx.beginPath();
-      ctx.setLineDash(isMountain ? [10, 4, 2, 4] : [7, 5]);
-      ctx.strokeStyle = isMountain ? '#dc2626' : '#2563eb';
-      ctx.lineWidth = 2.2;
-      ctx.moveTo(s1.x, s1.y);
-      ctx.lineTo(s2.x, s2.y);
-      ctx.stroke();
-    }
-    ctx.restore();
-  }
-
-  // 5b. Physical 3D surface crease scars (unfolded & pre-creased fiber embossing, plus imported .fold dashed patterns)
+  // 4d. Physical 3D surface crease scars (unfolded & pre-creased fiber embossing, plus imported .fold dashed patterns)
   if (Array.isArray(frameData?.creases) && frameData.creases.length > 0 && !showWireframe && !showXRay) {
     const hasImported = frameData.creases.some(c => c && c.imported);
     const showNaturalScars = paperMaterial && frameData.creases.some(c => c && !c.imported);
@@ -3047,6 +2986,165 @@ export function renderOrigami3D(ctx, width, height, frameData, options = {}) {
       }
       ctx.restore();
     }
+  }
+
+  return { layerThick, viewSideZ, paperItems };
+}
+
+/** Everything about the sheets and their creases that shows, as one list of numbers. */
+function paperNumbers({ faces = [], creases = [], cuts = [] }) {
+  const out = [faces.length, creases.length, cuts.length];
+  for (const f of faces) {
+    const up = f.up || Z_AXIS, uv = f.uvs?.[0];
+    out.push(f.pts.length, f.layer || 0, up.x, up.y, up.z, uv?.u ?? -1, uv?.v ?? -1, (f.bothColored ? 1 : 0) + (f.bendStrip ? 2 : 0) + (f.smoothEdges ? 4 : 0));
+    for (const p of f.pts) out.push(p.x, p.y, p.z || 0);
+  }
+  for (const c of creases) out.push(c.u1, c.v1, c.u2, c.v2, c.type === 'mountain' ? 1 : 0, c.imported ? 1 : 0);
+  for (const c of cuts) out.push(c.u1, c.v1, c.u2, c.v2);
+  return out;
+}
+
+/**
+ * A sheet at rest looks the same in every picture. Once neither paper nor view has changed for a moment, the
+ * painted paper is kept in `keep` and shown again instead of being painted anew, until something moves.
+ * (It is painted afresh every few seconds, in case the browser has lost the kept picture.)
+ */
+function drawPaperAtRest(ctx, width, height, cam, frameData, options, keep) {
+  const { width: pw, height: ph } = ctx.canvas;
+  const { camera, desk, frontColor, backColor, paperPattern, paperMaterial, isDark, showWireframe, showXRay, showShadow, customFrontTex, customBackTex, sheer } = options;
+  const view = JSON.stringify([width, height, pw, ph, camera, desk, frontColor, backColor, paperPattern, paperMaterial, isDark, showWireframe, showXRay, showShadow],
+    (_, v) => (typeof v === 'number' ? Math.round(v * 1e4) / 1e4 : v));
+  const paper = paperNumbers(frameData || {});
+  const same = !(sheer?.k > 0) && keep.view === view && keep.front === customFrontTex && keep.back === customBackTex && keep.times < 180
+    && keep.paper.length === paper.length && keep.paper.every((v, i) => Math.abs(v - paper[i]) < 1e-5);
+  if (!same) Object.assign(keep, { view, paper, front: customFrontTex, back: customBackTex, times: 0, marks: null });
+  keep.times++;
+  if (keep.marks) {
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.drawImage(keep.picture, 0, 0);
+    ctx.restore();
+    return keep.marks;
+  }
+  const marks = drawPaper(ctx, width, height, cam, frameData, options);
+  if (keep.times > 3) {
+    keep.picture ||= document.createElement('canvas');
+    Object.assign(keep.picture, { width: pw, height: ph });
+    keep.picture.getContext('2d').drawImage(ctx.canvas, 0, 0);
+    keep.marks = marks;
+  }
+  return marks;
+}
+
+/**
+ * Render a 3D origami frame onto a CanvasRenderingContext2D.
+ */
+export function renderOrigami3D(ctx, width, height, frameData, options = {}) {
+  const {
+    camera = { yaw: 0.4, pitch: 0.38, distance: 4.6, target: v3(0, 0, 0) },
+    isDark = false,
+    showGuides = true,
+    freeOverlay = null,
+    practiceOverlay = null,
+    coachMark = null,
+    hudOverlay = null,
+    creaseFlash = null,
+    highlightedCrease = null,
+    showKawasaki = false,
+    kawasakiData = null,
+    keep = null, // where the app's own stage keeps the picture of a sheet at rest
+  } = options;
+
+  const cam = buildCamera(camera.yaw, camera.pitch, camera.distance, camera.target || v3(0, 0, 0), camera.shift || 0, camera.spin || 0, camera.zoom || 1);
+  const faces = frameData?.faces || [];
+  const { layerThick, viewSideZ, paperItems } = keep
+    ? drawPaperAtRest(ctx, width, height, cam, frameData, options, keep)
+    : drawPaper(ctx, width, height, cam, frameData, options);
+
+  // 4e. Fresh-crease "press" flash: a soft sheen that sweeps along a crease the
+  //     moment a fold is pressed flat (like running a fingernail along it).
+  if (creaseFlash && creaseFlash.segments && creaseFlash.segments.length) {
+    const ft = Math.max(0, Math.min(1, creaseFlash.t || 0));
+    ctx.save();
+    ctx.lineCap = 'round';
+    for (const seg of creaseFlash.segments) {
+      const c1 = worldToCamera(seg.p1, cam);
+      const c2 = worldToCamera(seg.p2, cam);
+      if (c1.z <= 0.1 || c2.z <= 0.1) continue;
+      const s1 = projectPoint(c1, width, height);
+      const s2 = projectPoint(c2, width, height);
+      if (Math.hypot(s2.x - s1.x, s2.y - s1.y) < 4) continue;
+      // Pressed crease darkening that fades in and stays subtle
+      ctx.beginPath();
+      ctx.moveTo(s1.x, s1.y);
+      ctx.lineTo(s2.x, s2.y);
+      ctx.strokeStyle = isDark ? `rgba(0,0,0,${0.35 * (1 - ft)})` : `rgba(60,35,20,${0.22 * (1 - ft)})`;
+      ctx.lineWidth = 2.2;
+      ctx.stroke();
+      // Travelling sheen
+      const grad = ctx.createLinearGradient(s1.x, s1.y, s2.x, s2.y);
+      const head = ft * 1.3 - 0.15;
+      const stops = [
+        [head - 0.28, 0],
+        [head - 0.08, 0.55],
+        [head, 0.95],
+        [head + 0.06, 0],
+      ];
+      for (const [pos, a] of stops) {
+        if (pos < 0 || pos > 1) continue;
+        grad.addColorStop(pos, `rgba(255,253,246,${a * (1 - ft * 0.5)})`);
+      }
+      grad.addColorStop(0, 'rgba(255,253,246,0)');
+      grad.addColorStop(1, 'rgba(255,253,246,0)');
+      ctx.beginPath();
+      ctx.moveTo(s1.x, s1.y);
+      ctx.lineTo(s2.x, s2.y);
+      ctx.strokeStyle = grad;
+      ctx.lineWidth = 3.2;
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  // 5. Active Fold Guide Lines (Yoshizawa-Randlett: blue dashed = valley, red dash-dot = mountain)
+  if (showGuides && frameData?.guides && frameData.guides.length > 0) {
+    ctx.save();
+    for (const g of frameData.guides) {
+      const cp1 = worldToCamera(g.p1, cam);
+      const cp2 = worldToCamera(g.p2, cam);
+      if (cp1.z <= 0.1 || cp2.z <= 0.1) continue;
+      const s1 = projectPoint(cp1, width, height);
+      const s2 = projectPoint(cp2, width, height);
+      if (g.type === 'cut') {
+        ctx.beginPath();
+        ctx.setLineDash([9, 4]);
+        ctx.strokeStyle = isDark ? 'rgba(245,242,235,0.85)' : 'rgba(41,37,36,0.8)';
+        ctx.lineWidth = 2;
+        ctx.moveTo(s1.x, s1.y);
+        ctx.lineTo(s2.x, s2.y);
+        ctx.stroke();
+        continue;
+      }
+      const isMountain = viewSideZ >= 0 ? (g.type === 'mountain') : (g.type !== 'mountain');
+
+      // Subtle light halo behind dashed guide so it reads clearly on dark & light paper
+      ctx.beginPath();
+      ctx.setLineDash([]);
+      ctx.strokeStyle = isDark ? 'rgba(0,0,0,0.45)' : 'rgba(255,255,255,0.72)';
+      ctx.lineWidth = 4.2;
+      ctx.moveTo(s1.x, s1.y);
+      ctx.lineTo(s2.x, s2.y);
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.setLineDash(isMountain ? [10, 4, 2, 4] : [7, 5]);
+      ctx.strokeStyle = isMountain ? '#dc2626' : '#2563eb';
+      ctx.lineWidth = 2.2;
+      ctx.moveTo(s1.x, s1.y);
+      ctx.lineTo(s2.x, s2.y);
+      ctx.stroke();
+    }
+    ctx.restore();
   }
 
   // 5c. Bidirectional 2D CP <-> 3D crease highlight glow

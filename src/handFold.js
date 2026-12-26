@@ -877,6 +877,39 @@ export function resolveTurnRelease({ yaw, pitch, startYaw, vx, vy, dx, flat = fa
   return null;
 }
 
+/**
+ * A finger slips a few pixels while it is lifted, a mouse jolts when its button springs up. Once the
+ * hand has come to rest, the paper follows small moves a moment later; if the hand lets go in the
+ * meantime, the paper stays as it was shown. When the hand sets out again, the paper goes with it.
+ * `rest`: { shown, held } the places { x, y, t } the paper was taken to, and those it still waits for,
+ * { creptAt } when the hand last went on by a little. `at`: where the hand is now (null: only time went
+ * by). `slack`: px that count as resting, `room`: how far a hand may slip, `wait`: for how long (ms).
+ * Returns the place to take the paper to now, or null.
+ */
+export function trackHandRest(rest, at, now, { slack = 2.5, room = 13, wait = 90 } = {}) {
+  const { shown, held } = rest;
+  if (at) held.push(at);
+  let show = null;
+  while (held.length) {
+    const lies = shown[shown.length - 1], hand = held[held.length - 1];
+    const off = (q) => Math.hypot(q.x - lies.x, q.y - lies.y);
+    let k = shown.length - 1;
+    while (k > 0 && off(shown[k - 1]) <= slack) k--;
+    const left = held.find(q => off(q) > slack);
+    const still = (left ? left.t : now) - shown[k].t;
+    // A hand feeling its way bit by bit is not kept waiting at every step
+    const calm = now - (rest.creptAt ?? -Infinity) < 700 ? 300 : 100;
+    if (still < calm || off(hand) >= room || (left && now - left.t >= wait)) {
+      if (left && still >= 100 && off(hand) < room) rest.creptAt = now;
+      held.length = 0;
+      shown.push(show = hand);
+    } else if (now - held[0].t >= wait) shown.push(show = held.shift());
+    else break;
+  }
+  if (shown.length > 60) shown.splice(0, shown.length - 60);
+  return show;
+}
+
 /** The directions (radians) of the long straight sides the paper shows around it. */
 export function paperOutlineAngles(faces) {
   const pts = (faces || []).flatMap(f => f.pts).sort((a, b) => a.x - b.x || a.y - b.y);

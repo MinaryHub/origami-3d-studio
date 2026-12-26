@@ -69,16 +69,23 @@ export function easeOutCubic(t) {
  * `origin` with unit direction `axis` by `angle` radians (right-hand rule).
  */
 export function rotateAroundAxis(p, origin, axis, angle) {
-  if (Math.abs(angle) < 1e-9) return { x: p.x, y: p.y, z: p.z };
+  return rotationAbout(origin, axis, angle)(p);
+}
+
+/** The same turn for many points. */
+export function rotationAbout(origin, axis, angle) {
+  if (Math.abs(angle) < 1e-9) return (p) => ({ x: p.x, y: p.y, z: p.z });
   const c = Math.cos(angle);
   const s = Math.sin(angle);
-  const v = sub(p, origin);
-  const kDotV = dot(axis, v);
-  const kCrossV = cross(axis, v);
-  return {
-    x: origin.x + v.x * c + kCrossV.x * s + axis.x * kDotV * (1 - c),
-    y: origin.y + v.y * c + kCrossV.y * s + axis.y * kDotV * (1 - c),
-    z: origin.z + v.z * c + kCrossV.z * s + axis.z * kDotV * (1 - c),
+  return (p) => {
+    const v = sub(p, origin);
+    const kDotV = dot(axis, v);
+    const kCrossV = cross(axis, v);
+    return {
+      x: origin.x + v.x * c + kCrossV.x * s + axis.x * kDotV * (1 - c),
+      y: origin.y + v.y * c + kCrossV.y * s + axis.y * kDotV * (1 - c),
+      z: origin.z + v.z * c + kCrossV.z * s + axis.z * kDotV * (1 - c),
+    };
   };
 }
 

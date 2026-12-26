@@ -6,7 +6,7 @@
 // ============================================================================
 
 import { buildCamera, focalPixels, turnFlat, v3, add, sub, scale, dot, cross, norm, polyNormal, polyCentroid, polyArea3D, screenToPlane, worldToCamera, projectPoint, splitPolygonByPlane } from './math3d.js';
-import { compilePlanarTimeline, compilePlanarStep, computeSnapPoints, computeAngleBisectorTargets, getScaleTicks, analyzeLineFoldSides, createInitialPaper, paperAreaBySide, findHeldFace, reachPinchedPaper, foldsAsFarAs, sheetsLiftedWith, isFlatPaper, analyzeGrabPoint, suggestGrabLayer, listSheetsAt, sheetAndCovers, sheetsOverlap, findUnfoldTargetForUV, uvPolyCentroid } from './planarEngine.js';
+import { BEND_FACE_BUDGET, compilePlanarTimeline, compilePlanarStep, computeSnapPoints, computeAngleBisectorTargets, getScaleTicks, analyzeLineFoldSides, createInitialPaper, paperAreaBySide, findHeldFace, reachPinchedPaper, foldsAsFarAs, sheetsLiftedWith, isFlatPaper, analyzeGrabPoint, suggestGrabLayer, listSheetsAt, sheetAndCovers, sheetsOverlap, findUnfoldTargetForUV, uvPolyCentroid } from './planarEngine.js';
 import { ORIGAMI_CATALOG, PAPER_PRESETS } from './kinematicModels.js';
 import { renderOrigami3D, drawDragBadge, renderCreasePattern2D, computeLayerThick, isScreenPointOccluded, pick3DCreaseAtPoint, PAPER_PATTERNS } from './renderer3d.js';
 import { GifEncoder, createGifWorker } from './gifEncoder.js';
@@ -33,7 +33,7 @@ import {
   HAND_HOME_PITCH, findPaperEdgeGrab, restingEdgeGrab, coverTest, collectFlatPaperLines, computeHandAlignTargets, edgesMeetingAt, marksAcross, materialPointAt,
   materialUVOnFace, sampleMaterialPath, projectHandPath, closestOnHandPath, handPathSag, resolveHingeRelease,
   snapStandingAngle, snapDoubt, cleanPullTolerance, createCreaseRub, advanceCreaseRub, rubbedSpans, isRubMotion, resolveTurnRelease,
-  deskVisibility, paperOutlineAngles, settleSpin, landingsAhead,
+  deskVisibility, paperOutlineAngles, settleSpin, landingsAhead, trackHandRest,
   handAngleBetween, ridgeOnPaper, middleLineAlong, sampleHandFrames, trackSpotPath, pickCarryCorner,
   outwardPath, carriedFraction, trackHandSwing, readFlapPull, trackFlapOpening, HAND_OPEN_REST_MS, liesAlike, pullsOffPaper,
 } from './handFold.js';
@@ -191,6 +191,7 @@ export function initOrigamiStudio() {
     dragGrips: null, // flaps that meet in the pinched corner; the pull decides which one is held
     dragSheets: null, // sheets lifted together with the pinched one, fixed for the whole drag
     dragPlaced: null, // the fold currently shown for the drag, after the paper's own limits
+    dragOutOfReach: null, // a crease the drag wanted to click into and could not reach: { key, sheets, placed }
     dragLimited: '', // 'taut' | 'blocked' when the paper stopped before the finger did
     dragBlocked: '', // 'cross' | 'collide' when real paper could not make the dragged fold
     dragHeldSpot: null, // the pinched corner itself in sheet coordinates
@@ -1018,9 +1019,22 @@ export function initOrigamiStudio() {
   }
 
   function getPhysicsEvalOpts(extra = {}) {
-    return state.paperPhysics
-      ? { physics: true, materialId: state.paperMaterial, ...extra }
-      : extra;
+    return {
+      ...(state.paperPhysics ? { physics: true, materialId: state.paperMaterial } : {}),
+      bendSheets: bendDetail.sheets,
+      ...extra,
+    };
+  }
+
+  // A soft bend is drawn as a row of narrow strips. Where drawing takes too long it gets fewer of them.
+  const bendDetail = { sheets: BEND_FACE_BUDGET, drawn: 0, slow: 0, quick: 0 };
+  function tuneBendDetail(ms) {
+    const d = bendDetail;
+    if (!d.drawn) return;
+    d.slow = ms > 17 ? d.slow + 1 : 0;
+    d.quick = ms < 6 ? d.quick + 1 : 0;
+    if (d.slow >= 2) Object.assign(d, { slow: 0, sheets: Math.max(40, Math.min(d.sheets, d.drawn) * Math.max(0.4, Math.min(0.8, 17 / ms))) });
+    else if (d.quick >= 90) Object.assign(d, { quick: 0, sheets: Math.min(BEND_FACE_BUDGET, d.sheets * 1.3) });
   }
 
   function syncPressCreaseButton() {
@@ -4205,16 +4219,9 @@ export function initOrigamiStudio() {
     if (snapKey) labelKeys.push(snapKey);
     state.dragSnapped = !!snapTarget;
 
-    if (snapTarget) {
-      const sid = snapIdOf(snapTarget.kind, snapTarget.x, snapTarget.y);
-      if (state.lastSnapId !== sid) {
-        state.lastSnapId = sid;
-        triggerHaptic(8);
-        paperAudio.snapTick();
-      }
-    } else {
-      state.lastSnapId = '';
-    }
+    const snapId = snapTarget ? snapIdOf(snapTarget.kind, snapTarget.x, snapTarget.y) : '';
+    let clicks = !!snapId && state.lastSnapId !== snapId; // felt and heard once the paper really gets there
+    state.lastSnapId = snapId;
 
     const targetDist = snapTarget ? Math.hypot(snapTarget.x - S.x, snapTarget.y - S.y) : groundDist;
     state.dragOutwards = !!freeCrease && pullsOffPaper(sheetInHand(faces), S, freeCrease, state.dragInside);
@@ -4241,10 +4248,7 @@ export function initOrigamiStudio() {
     const fold = snapTarget
       ? creaseFromTip(S, v3(snapTarget.x, snapTarget.y, 0))
       : angSnap ? creaseFromTip(S, lockToDir(rawPt, angSnap.dir)) : freeCrease;
-    if (newAngleKind && state.dragAngleSnap !== newAngleKind && !snapTarget) {
-      triggerHaptic(8);
-      paperAudio.snapTick();
-    }
+    if (newAngleKind && state.dragAngleSnap !== newAngleKind) clicks = true;
     state.dragAngleSnap = newAngleKind;
     if (newAngleKind && !state.dragAlignLine) labelKeys.push(newAngleKind === 45 ? 'snapAngle45' : 'snapAngle90');
     // Sheets joined to the picked one where the hand holds it have to come along
@@ -4357,6 +4361,18 @@ export function initOrigamiStudio() {
     // Work it out again only when the hand asked for another crease (lift easing re-runs this every frame)
     const key = [worldTool, worldDir, worldScope, state.freeMirror, state.freeAngle, state.freePleatOffset,
       state.dragPickedLayer ?? '', heldUV || '', seedPoint || '', ...[fold.foot.x, fold.foot.y, fold.foot.z || 0, fold.u.x, fold.u.y, fold.u.z || 0].map(v => v.toFixed(4))].join('|');
+    // A crease that was to click into place turns out to be out of reach: follow the bare finger
+    // instead, and do not try that place again before the paper has moved on
+    const isSnapped = !!(snapTarget || angSnap), out = state.dragOutOfReach;
+    const followFinger = () => {
+      const sheets = state.dragSheets;
+      foldPinchedPaper(sx, sy, w, h, rawPt, false);
+      state.dragOutOfReach = { key, sheets, placed: state.dragPlaced };
+    };
+    if (isSnapped && out?.key === key && out.placed && out.placed === state.dragPlaced && out.sheets === state.dragSheets) {
+      followFinger();
+      return;
+    }
     if (!state.dragLiveCompiled || state.dragLiveKey !== key || !state.dragPlaced) {
       const base = state.compiledPlanar.finalState;
       const wasLimited = !!state.dragPlaced?.limited;
@@ -4404,6 +4420,10 @@ export function initOrigamiStudio() {
           state.dragSheets = held;
         }
         if (got.limited) {
+          if (isSnapped) {
+            followFinger();
+            return;
+          }
           limited = 'taut';
           made = creaseTo(got.landing);
         }
@@ -4419,6 +4439,10 @@ export function initOrigamiStudio() {
       }
       let placed = buildAt(made, made.radius);
       let compiled = compilePlanarStep(base, placed.step);
+      if (compiled.blocked && isSnapped) {
+        followFinger();
+        return;
+      }
       if (compiled.blocked || !isFlatPaper(base.faces)) {
         // Among standing paper the flap cannot be carried through whatever is in the way, not
         // even when there is room again behind it. Follow the hand from the fold shown now (or
@@ -4435,11 +4459,12 @@ export function initOrigamiStudio() {
           return cc.blocked ? null : [c, cc];
         };
         const foldTo = (home, k) => foldAt(add(home, scale(sub(goal, home), k)));
-        const walk = (home, start) => {
+        const walk = (home, start, wholeWay = false) => {
           const n = Math.max(1, Math.min(8, Math.ceil(gap(home) / 30)));
           let good = start, lo = 0, hi = 1;
           for (let i = 1; i <= n; i++) {
             const got = i === n ? (compiled.blocked ? null : [placed, compiled]) : foldTo(home, i / n);
+            if (!got && wholeWay) return null;
             if (!got) { hi = i / n; break; }
             good = got;
             lo = i / n;
@@ -4471,18 +4496,16 @@ export function initOrigamiStudio() {
           }
           return good;
         };
+        const corner = v3(S.x, S.y, goal.z);
         let best = shown ? walk(shown.landing, [{ ...shown }, state.dragLiveCompiled]) : null;
-        if (!best || best[0] !== placed) {
-          const direct = walk(v3(S.x, S.y, goal.z), null);
-          // Starting over from the corner counts only if that way is clear all along
-          if (direct && (!best || direct[0] === placed)) best = direct;
-        }
+        if (!best) best = walk(corner, null);
+        // Starting over from the corner counts only if that way is clear all along
+        else if (best[0] !== placed && !compiled.blocked) best = walk(corner, null, true) || best;
         if (!best || best[0] !== placed) best = slide(best);
         if (best && best[0] !== placed) { [placed, compiled] = best; limited = 'blocked'; }
       }
-      if (limited && (snapTarget || angSnap)) {
-        // The snapped crease is out of reach: follow the bare finger instead
-        foldPinchedPaper(sx, sy, w, h, rawPt, false);
+      if (limited && isSnapped) {
+        followFinger();
         return;
       }
       placed.limited = limited;
@@ -4493,6 +4516,10 @@ export function initOrigamiStudio() {
       state.dragLiveCompiled = compiled;
       state.dragLiveKey = key;
       if ((limited || compiled.blocked) && !wasLimited) triggerHaptic([10, 30, 10]);
+    }
+    if (clicks) {
+      triggerHaptic(8);
+      paperAudio.snapTick();
     }
     const placed = state.dragPlaced;
     state.dragCurrent = placed.landing;
@@ -5929,6 +5956,8 @@ export function initOrigamiStudio() {
 
   canvas.addEventListener('pointerdown', (e) => {
     try { canvas.setPointerCapture(e.pointerId); } catch { /* ignore uncapturable pointer */ }
+    clearTimeout(lateMove);
+    handRest = null;
     finishSettleNow();
     const { x, y, w, h } = getCanvasCoords(e);
     if (activePointers.size === 0) {
@@ -6310,11 +6339,47 @@ export function initOrigamiStudio() {
     }
   });
 
+  // Letting go, a hand slips a little: while something is being placed, the paper follows small
+  // moves out of rest a moment later, so the fold (line, cut, angle) stays the one that was shown.
+  const PLACING = new Set(['drag-fold', 'line-draw', 'cut', 'line-angle-scrub']);
+  const SLIPS = { touch: { slack: 2.5, room: 13, wait: 90 }, pen: { slack: 2.5, room: 8, wait: 70 }, mouse: { slack: 2, room: 6, wait: 60 } };
+  let handRest = null, lateMove = 0;
+
+  /** The hand moved (or, without `e`, a moment went by): take along what it is placing. */
+  function placeByHand(e, at) {
+    clearTimeout(lateMove);
+    if (!handRest) return;
+    const now = performance.now(), { slip } = handRest;
+    const show = trackHandRest(handRest, e && { ...at, t: now, e }, now, slip);
+    if (handRest.held.length) lateMove = setTimeout(placeByHand, Math.max(1, handRest.held[0].t + slip.wait - now + 1));
+    if (show && PLACING.has(gestureMode)) followPointer(show.e);
+  }
+
+  /** Where the hand let go: after a slip, the place where it had come to rest. */
+  function letGoAt(e, at) {
+    const rest = PLACING.has(gestureMode) ? handRest : null, now = performance.now();
+    clearTimeout(lateMove);
+    handRest = null;
+    if (!rest) return at;
+    trackHandRest(rest, { ...at, t: now }, now, rest.slip);
+    return rest.shown[rest.shown.length - 1];
+  }
+
   canvas.addEventListener('pointermove', (e) => {
-    const { x, y, w, h } = getCanvasCoords(e);
-    if (activePointers.has(e.pointerId)) {
-      activePointers.set(e.pointerId, { x, y });
+    const { x, y } = getCanvasCoords(e);
+    if (activePointers.has(e.pointerId)) activePointers.set(e.pointerId, { x, y });
+    if (!PLACING.has(gestureMode)) {
+      handRest = null;
+      followPointer(e);
+    } else if (handRest) placeByHand(e, { x, y });
+    else {
+      handRest = { shown: [{ x, y, t: performance.now() }], held: [], slip: SLIPS[e.pointerType] || SLIPS.mouse };
+      followPointer(e);
     }
+  });
+
+  function followPointer(e) {
+    const { x, y, w, h } = getCanvasCoords(e);
     if (state.unfoldHold && e.pointerId === state.unfoldHold.pointerId) {
       if (Math.hypot(x - state.unfoldHold.sx, y - state.unfoldHold.sy) > 11) {
         state.unfoldHold = null;
@@ -6738,7 +6803,7 @@ export function initOrigamiStudio() {
         state.highlightedCrease = hit ? hit.crease : null;
       }
     }
-  });
+  }
 
   function handleLineTapAt(x, y, w, h, forceAllFromHold = false) {
     if (!state.pickP1 || !state.pickP2 || !lastCam || !state.compiledPlanar) return;
@@ -6785,7 +6850,7 @@ export function initOrigamiStudio() {
   }
 
   function handlePointerRelease(e) {
-    const { x, y, w, h } = getCanvasCoords(e);
+    const { w, h, ...at } = getCanvasCoords(e), { x, y } = letGoAt(e, at);
     activePointers.delete(e.pointerId);
     clearAngleHoldTimer();
     const heldStackTriggered = !!(state.stackHold && state.stackHold.triggered);
@@ -8741,6 +8806,8 @@ export function initOrigamiStudio() {
     tellWayBack();
   }
 
+  const paperAtRest = {}; // see drawPaperAtRest()
+
   function renderAll() {
     const { w, h } = resizeCanvas();
 
@@ -8759,6 +8826,8 @@ export function initOrigamiStudio() {
     } else {
       frame = evaluateAtPos(state.playPos);
     }
+
+    bendDetail.drawn = frame.faces.some(f => f.bendStrip) ? frame.faces.length : 0;
 
     let creaseFlash = null;
     if (state.creaseFlash) {
@@ -8939,6 +9008,7 @@ export function initOrigamiStudio() {
       showKawasaki: state.showKawasaki,
       kawasakiData: activeKawasaki,
       sheer: state.mode === 'free' ? state.sheer : null,
+      keep: paperAtRest,
     });
 
     if (state.dragFoldActive && state.dragTouch && state.dragPointer && !state.settle) drawTouchLoupe(w, h);
@@ -9156,7 +9226,9 @@ export function initOrigamiStudio() {
       }
     }
 
+    const began = performance.now();
     renderAll();
+    tuneBendDetail(performance.now() - began);
     requestAnimationFrame(tick);
   }
 
