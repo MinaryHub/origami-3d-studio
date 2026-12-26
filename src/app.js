@@ -6,7 +6,7 @@
 // ============================================================================
 
 import { buildCamera, focalPixels, turnFlat, v3, add, sub, scale, dot, cross, norm, polyNormal, polyCentroid, polyArea3D, screenToPlane, worldToCamera, projectPoint, splitPolygonByPlane } from './math3d.js';
-import { BEND_FACE_BUDGET, compilePlanarTimeline, compilePlanarStep, computeSnapPoints, computeAngleBisectorTargets, getScaleTicks, analyzeLineFoldSides, createInitialPaper, paperAreaBySide, findHeldFace, reachPinchedPaper, foldsAsFarAs, sheetsLiftedWith, bodiesAtTip, bodiesBeside, tipAxis, wanderingCreases, sheetsBoundTo, foldVariants, isFlatPaper, analyzeGrabPoint, suggestGrabLayer, listSheetsAt, sheetAndCovers, sheetsOverlap, findUnfoldTargetForUV, uvPolyCentroid, withoutStep, foldedLast, stepsWithout, stepsWith, ridgesOfSheet } from './planarEngine.js';
+import { BEND_FACE_BUDGET, compilePlanarTimeline, compilePlanarStep, computeSnapPoints, computeAngleBisectorTargets, getScaleTicks, analyzeLineFoldSides, createInitialPaper, paperAreaBySide, findHeldFace, reachPinchedPaper, foldsAsFarAs, sheetsLiftedWith, bodiesAtTip, bodiesBeside, tipAxis, wanderingCreases, sheetsBoundTo, foldVariants, isFlatPaper, analyzeGrabPoint, suggestGrabLayer, listSheetsAt, sheetAndCovers, sheetsOverlap, findUnfoldTargetForUV, uvPolyCentroid, withoutStep, foldedLast, stepsWithout, stepsWith, ridgesOfSheet, otherPlies } from './planarEngine.js';
 import { ORIGAMI_CATALOG, PAPER_PRESETS } from './kinematicModels.js';
 import { renderOrigami3D, sheetsOverlap2D, drawDragBadge, renderCreasePattern2D, computeLayerThick, isScreenPointOccluded, distToSegmentSq2D, pick3DCreaseAtPoint, PAPER_PATTERNS } from './renderer3d.js';
 import { GifEncoder, createGifWorker } from './gifEncoder.js';
@@ -199,6 +199,7 @@ export function initOrigamiStudio() {
     dragBlocked: '', // 'cross' | 'collide' when real paper could not make the dragged fold
     dragHeldSpot: null, // the pinched corner itself in sheet coordinates
     dragKeep: null, // sheets that were opened together and stay between the fingers
+    dragPlies: null, // those in the hand before the other ply of double paper joined them
     dragReopened: null, // the held flap was opened during this drag and is being folded anew
     dragSoft: null, // the fold just made, as long as the hand has hold of its flap: it can still be shifted
     dragSlid: null, // it is being shifted: { step, type, scope, mirror, at, reach, … }
@@ -1622,6 +1623,7 @@ export function initOrigamiStudio() {
     state.dragSlideOver = false;
     state.dragHeldSpot = null;
     state.dragKeep = null;
+    state.dragPlies = null;
     state.dragPicked = null;
     state.dragOffset = null;
     state.dragFrame = null;
@@ -3799,9 +3801,9 @@ export function initOrigamiStudio() {
     if (grips.length < 2 || isGripOpen(L)) return;
     const ahead = ({ into }) => (into.x * dx + into.y * dy) / (L * (Math.hypot(into.x, into.y) || 1));
     const cur = grips.find(g => g.uv === state.dragPickedFaceUV) || grips[0];
-    if (ahead(cur) > 0.3) return;
     const best = grips.reduce((m, g) => (ahead(g) > ahead(m) ? g : m), cur);
-    if (ahead(best) <= ahead(cur) + 0.1) return;
+    // (the finger may have come down just beside the flap that lies straight ahead)
+    if (ahead(best) <= ahead(cur) + (ahead(cur) > 0.3 ? 0.45 : 0.1)) return;
     takeGrip(best);
     const faces = state.compiledPlanar.finalState.faces;
     if (state.dragAlignTargets) state.dragAlignTargets = findLandings(faces, { pt: state.dragStart, face: faces[findHeldFace(faces, [best.uv.u, best.uv.v])], edge: best.edge });
@@ -5339,21 +5341,22 @@ export function initOrigamiStudio() {
 
     /** Does paper come along that is not between the fingers? (Two flaps ending in one corner both are.) */
     const beside = state.dragLegs?.also || [];
-    const bringsOthers = (base) => {
-      const own = [...sheetInHand(base.faces), ...beside.map(i => base.faces[i])];
+    const bringsOthers = (base, also = beside) => {
+      const own = [...sheetInHand(base.faces), ...also.map(i => base.faces[i])];
       return (state.dragSheets || []).some(m => !own.includes(base.faces[findHeldFace(base.faces, m)]));
     };
 
     /**
      * The held sheet alone goes taut, yet the hand pulls on: the paper joined to its sides folds in, as
      * it does in the hand (a petal fold; with a joint on one side only the pocket opens and is squashed).
+     * `mates` is the other ply of paper that lies double, if the hand has both.
      */
-    const openPocket = (base, pair = beside) => {
+    const openPocket = (base, mates = [], pair = beside) => {
       if (!heldUV || tilt || mirror || slid || foldAngle < 180 || worldTool !== worldDir) return null;
-      if (bringsOthers(base)) return null;
+      if (bringsOthers(base, [...beside, ...mates])) return null;
       const also = pair.map(i => uvPolyCentroid(base.faces[i].uvs)).map(q => [q.u, q.v]);
       const at = (q, f = fold) => {
-        const c = buildAt(f, q), step = { ...c.step, type: 'petal', pull: true, heldWith: also };
+        const c = buildAt(f, q), step = { ...c.step, type: 'petal', pull: true, heldWith: also, ...(mates.length ? { plies: 2 } : {}) };
         const cc = compilePlanarStep(base, step);
         return cc.blocked ? null : [c, step, cc];
       };
@@ -5391,7 +5394,7 @@ export function initOrigamiStudio() {
       const ridge = alongRidge() || fromMark(), end = ridge || at(fold.radius + near), isFull = !!end && (!!ridge || end[2].gaveWay > 1e-6);
       const got = isFull ? end : at(fold.radius);
       // (if two flaps will not go together, the one that was pressed comes by itself)
-      if (!got) return pair.length ? openPocket(base, []) : null;
+      if (!got) return pair.length ? openPocket(base, mates, []) : null;
       const [, step, compiled] = got, kind = compiled.sides === 2 && !pair.length ? 'petal' : 'squash';
       const placed = isFull && !ridge ? buildAt(fold, fold.radius + near - compiled.gaveWay) : got[0];
       return [{ ...placed, step: namedFold({ ...step, type: kind }, kind), pocket: kind, isFull }, compiled];
@@ -5436,20 +5439,42 @@ export function initOrigamiStudio() {
           && !had.some(o => findHeldFace(base.faces, o) === findHeldFace(base.faces, m)));
         if (extra.length) state.dragSheets = [...had, ...extra];
       }
+      const hadBoth = !!state.dragPlies;
+      if (hadBoth) [state.dragSheets, state.dragPlies] = [state.dragPlies, null];
       let limited = '', asked = null, pocket = null;
       let made = fold;
+      const goal = sub(tip, scale(fold.u, fold.radius * 2));
+      const reach = () => reachPinchedPaper(base, plainStep(buildAt(fold, fold.radius).step), tip, goal, sheetNormal, state.dragPlaced?.landing);
+      /** Where the paper lies double and one ply cannot go alone, the hand has both of them: { got } or { pocket }. */
+      const takeBothPlies = () => {
+        const mates = heldUV && !tilt ? otherPlies(base, sheetInHand(base.faces).map(f => base.faces.indexOf(f))) : [];
+        if (!mates.length) return {};
+        const had = state.dragSheets || [], known = had.map(m => findHeldFace(base.faces, m));
+        if (!bringsOthers(base, [...beside, ...mates])) {
+          const more = mates.filter(i => !known.includes(i)).map(i => uvPolyCentroid(base.faces[i].uvs)).map(q => [q.u, q.v]);
+          state.dragSheets = [...had, ...more];
+          const got = reach();
+          if (!got.limited) {
+            if (more.length) state.dragPlies = had;
+            return { got };
+          }
+        }
+        state.dragSheets = picked ? null : had;
+        const opened = openPocket(base, mates);
+        if (!opened) state.dragSheets = had;
+        return opened ? { pocket: opened } : {};
+      };
       if (picked && bringsOthers(base)) {
         // Just this one sheet was picked: rather than taking along what it is joined to, it opens like a pocket
         const { dragSheets } = state;
         state.dragSheets = null;
         pocket = openPocket(base);
-        if (!pocket) Object.assign(state, { dragSheets });
+        if (!pocket) {
+          state.dragSheets = dragSheets;
+          pocket = takeBothPlies().pocket || null;
+        }
       }
       if (isPlainFold && !pocket) {
-        const goal = sub(tip, scale(fold.u, fold.radius * 2));
-        const reach = () => {
-          return reachPinchedPaper(base, plainStep(buildAt(fold, fold.radius).step), tip, goal, sheetNormal, state.dragPlaced?.landing);
-        };
         let got = reach();
         // (a pull that has turned since then may well be meant for more sheets)
         const before = wasLimited && !state.dragByEdge && state.dragPlaced.asked;
@@ -5475,16 +5500,17 @@ export function initOrigamiStudio() {
           }
           state.dragSheets = held;
         }
-        if (got.limited) {
-          pocket = missBy(got) > (state.dragPlaced?.pocket ? 15 : 24) ? openPocket(base) : null;
-          if (!pocket && isSnapped) {
+        if (got.limited && missBy(got) > (state.dragPlaced?.pocket || hadBoth ? 15 : 24)) {
+          pocket = openPocket(base);
+          if (!pocket) ({ got = got, pocket = null } = takeBothPlies());
+        }
+        if (got.limited && !pocket) {
+          if (isSnapped) {
             followFinger();
             return;
           }
-          if (!pocket) {
-            limited = 'taut';
-            made = creaseTo(got.landing);
-          }
+          limited = 'taut';
+          made = creaseTo(got.landing);
         }
       }
       const hardlyMoves = (X) => Math.hypot(X.x - S.x, X.y - S.y, tilt ? X.z - S.z : 0) < minDrag * 0.98;
@@ -8827,6 +8853,17 @@ export function initOrigamiStudio() {
     return namedFold({ ...fold, foldDir, type: foldDir }, foldDir);
   }
 
+  /** Which of the ways below the paper this fold was made: '' if its tip was simply folded over. */
+  const wayOfFold = (step) => step?.way || (step?.pull ? step.type : '');
+
+  /** The plain fold along the hinge a corner was pulled over until its pocket opened: all that hangs on it goes along. */
+  function plainFoldOfPull({ was, pull, plies, heldWith, ...fold }, base) {
+    const [hinge] = compilePlanarStep(base, { ...fold, pull, plies, heldWith }).evaluate(1, { progress: 1, bend: false }).guides;
+    if (!hinge) return null;
+    const d = norm(sub(hinge.p2, hinge.p1)), from = add(hinge.p1, scale(d, -0.5)), to = add(hinge.p2, scale(d, 0.5));
+    return namedFold({ ...fold, type: fold.foldDir, p1: [from.x, from.y], p2: [to.x, to.y] }, fold.foldDir);
+  }
+
   const waysKnown = new WeakMap(); // last step -> { base, list }
 
   /**
@@ -8836,17 +8873,28 @@ export function initOrigamiStudio() {
   function waysOfLastFold() {
     const index = state.freeSteps.length - 1, step = state.freeSteps[index], cp = state.compiledPlanar;
     if (!step || shownSteps() !== index + 1 || cp?.compiledSteps.length !== index + 1) return null;
-    const plain = plainFoldOf(step);
-    if ((plain?.type !== 'valley' && plain?.type !== 'mountain') || plain.isPrecrease) return null;
     const base = sheetBefore(index);
     const known = waysKnown.get(step);
     if (known && known.base === base) return known.list;
+    const simple = step.pull ? null : plainFoldOf(step);
+    if (!step.pull && ((simple?.type !== 'valley' && simple?.type !== 'mountain') || simple.isPrecrease)) return null;
     waysKnown.set(step, { base, list: null });
     setTimeout(() => {
       if (state.freeSteps[index] !== step || state.compiledPlanar !== cp) { waysKnown.delete(step); return; }
-      const { was, ...bare } = plain, found = foldVariants(base, bare);
-      if (!found.length) return;
-      waysKnown.set(step, { base, list: [{ way: '', step: bare }, ...found.map(v => ({ way: v.way, step: namedFold({ ...v.step, way: v.way }, v.step.type) }))] });
+      if (waysKnown.get(step)?.list) return;
+      const plain = simple || plainFoldOfPull(step, base);
+      if (!plain) return;
+      const { was, ...bare } = plain, pulled = [];
+      // A corner that was pulled until its pocket opened, now or before it was folded over instead
+      for (let p = step; p && !pulled.length; p = p.was) {
+        if (!p.pull || (p !== step && `${plainFoldOfPull(p, base)?.p1}` !== `${bare.p1}`)) continue;
+        const { was: _, ...own } = p;
+        pulled.push({ way: p.type, step: own });
+      }
+      if (step.pull && compilePlanarStep(base, bare).blocked) return;
+      const found = foldVariants(base, bare).filter(v => v.way !== pulled[0]?.way).map(v => ({ way: v.way, step: namedFold({ ...v.step, way: v.way }, v.step.type) }));
+      if (!pulled.length && !found.length) return;
+      waysKnown.set(step, { base, list: [{ way: '', step: bare }, ...pulled, ...found] });
       updateFreeContextBar();
     }, 30);
     return null;
@@ -8855,7 +8903,7 @@ export function initOrigamiStudio() {
   /** The tip that was just folded over goes in between its sheets instead, or around them ... */
   function foldLastAnotherWay(way) {
     const index = state.freeSteps.length - 1, list = waysOfLastFold(), to = list?.find(v => v.way === way)?.step;
-    if (!to || (state.freeSteps[index].way || '') === way) return;
+    if (!to || wayOfFold(state.freeSteps[index]) === way) return;
     clearUnpressedSpringback();
     if (!changeLastStep(index, (step) => {
       for (const key of Object.keys(step)) delete step[key];
@@ -8970,6 +9018,7 @@ export function initOrigamiStudio() {
     inside: '<path d="M2 5h20M2 19h20"/><path d="M22 12H9m4-4-4 4 4 4"/>',
     outside: '<path d="M8 10h14M8 14h14"/><path d="M15 5H6a3 3 0 0 0-3 3v8a3 3 0 0 0 3 3h9"/>',
     squash: '<path d="M12 4 3 12l9 8 9-8z"/><path d="M12 4v16"/>',
+    petal: '<path d="M12 3 5 12l7 9 7-9z"/><path d="M5 12h14"/>',
     tuck: '<path d="M2 6h13M2 18h20"/><path d="M20 12H7m4-4-4 4 4 4"/>',
   }).map(([k, d]) => [k, `<svg class="way-svg" viewBox="0 0 24 24" aria-hidden="true">${d}</svg>`]));
 
@@ -9032,7 +9081,7 @@ export function initOrigamiStudio() {
         `;
       }
       bar.querySelectorAll('[data-ctx-way]').forEach(b => {
-        const on = b.dataset.ctxWay === (state.freeSteps[state.freeSteps.length - 1]?.way || '');
+        const on = b.dataset.ctxWay === wayOfFold(state.freeSteps[state.freeSteps.length - 1]);
         b.classList.toggle('active', on);
         b.setAttribute('aria-pressed', String(on));
       });

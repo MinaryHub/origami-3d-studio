@@ -2745,6 +2745,69 @@ function cornersOfSheet(parts, key = 'pts') {
   return spots.filter(({ angle }) => Math.abs(angle - Math.PI) > 0.02 && angle < 2 * Math.PI - 0.02);
 }
 
+/** What carries the paper of face `f` onto that of `g`, which has the same outline and lies on it, or null. */
+function paperOnto(f, g) {
+  if (f.pts.length !== g.pts.length) return null;
+  const on = f.pts.map(p => g.pts.findIndex(q => dist(p, q) < 2e-3)), n = on.length;
+  if (on.includes(-1) || new Set(on).size < n) return null;
+  const turn = (q, [a, b, c]) => (q[b].u - q[a].u) * (q[c].v - q[a].v) - (q[c].u - q[a].u) * (q[b].v - q[a].v);
+  let best = null;
+  for (let a = 0; a < n; a++) for (let b = a + 1; b < n; b++) for (let c = b + 1; c < n; c++) {
+    const area = turn(f.uvs, [a, b, c]);
+    if (!best || Math.abs(area) > Math.abs(best.area)) best = { area, k: [a, b, c] };
+  }
+  const [a, b, c] = best.k.map(k => f.uvs[k]), [A, B, C] = best.k.map(k => g.uvs[on[k]]);
+  // Face to face or back to back, never one after the other
+  if (Math.abs(best.area) < 1e-6 || turn([A, B, C], [0, 1, 2]) * best.area > 0) return null;
+  return ({ u, v }) => {
+    const s = turn([a, { u, v }, c], [0, 1, 2]) / best.area, t = turn([a, b, { u, v }], [0, 1, 2]) / best.area;
+    return { u: A.u + s * (B.u - A.u) + t * (C.u - A.u), v: A.v + s * (B.v - A.v) + t * (C.v - A.v) };
+  };
+}
+
+const pliesKnown = new WeakMap();
+
+/**
+ * Paper folded double before the rest was made of it lies ply on ply, and the hand takes both as one. Returns
+ * the paper with one of them only, that of face `held`: { state, twinOf, image }, `twinOf` the face left out
+ * for each one kept, `image` from its paper to that one's. The most likely one comes first.
+ */
+function singlePlies(whole, held) {
+  const { faces } = whole;
+  if (!pliesKnown.has(faces)) pliesKnown.set(faces, new Map());
+  const known = pliesKnown.get(faces);
+  if (known.has(held)) return known.get(held);
+  const isSame = (p, q) => Math.hypot(p.u - q.u, p.v - q.v) < 2e-3, found = [];
+  faces.forEach((mate, m) => {
+    const image = m === held ? null : paperOnto(faces[held], mate);
+    if (!image || found.some(o => o.twinOf.get(faces[held]) === mate)) return;
+    const to = faces.map((f, i) => {
+      const uvs = f.uvs.map(image);
+      return faces.findIndex((g, j) => j !== i && g.uvs.length === uvs.length && uvs.every((q, k) => g.uvs.some((r, l) => isSame(q, r) && dist(f.pts[k], g.pts[l]) < 2e-3)));
+    });
+    const twin = (i) => (to[i] >= 0 && to[to[i]] === i ? to[i] : -1), keeps = new Map([[held, true], [m, false]]);
+    for (const queue = [held]; queue.length;) {
+      for (const j of jointsOf(faces)[queue.shift()].keys()) {
+        if (keeps.has(j)) continue;
+        keeps.set(j, true);
+        if (twin(j) >= 0) keeps.set(twin(j), false);
+        queue.push(j);
+      }
+    }
+    const kept = faces.map((_, i) => i).filter(i => keeps.get(i) !== false);
+    found.push({ state: { ...whole, faces: kept.map(i => faces[i]) }, whole, image, twinOf: new Map(kept.filter(i => twin(i) >= 0).map(i => [faces[i], faces[twin(i)]])) });
+  });
+  found.sort((a, b) => b.twinOf.size - a.twinOf.size);
+  known.set(held, found);
+  return found;
+}
+
+/** The other ply of each of these sheets, where the paper lies double: indices of faces, [] if one of them lies alone. */
+export function otherPlies(state, held) {
+  const ply = held.length ? singlePlies(state, held[0])[0] : null, mates = held.map(i => ply?.twinOf.get(state.faces[i]));
+  return mates.every(Boolean) ? mates.map(g => state.faces.indexOf(g)) : [];
+}
+
 /** Split a face along a line through O; `ahead` is the part on the side `n` points to. */
 function cutAlong(f, O, n) {
   const { pos, neg } = cutSheet(f, O, n);
@@ -2991,7 +3054,7 @@ function openSleeve(baseState, { p1, axis, inward, lift, among, progressOf, guid
  * drawn out from among others may come round below its own hinge. The result says how far the hinge
  * had to give way (`gaveWay`) and how many `sides` came in; null if the paper does not go that way.
  */
-function petalPocket(baseState, { p1, axis, inward, lift, angleDeg, eligible, progressOf, pulled = null }) {
+function petalPocket(baseState, { p1, axis, inward, lift, angleDeg, eligible, progressOf, pulled = null, ply = null }) {
   const faces = baseState.faces;
   const lead = pulled ? pulled.held : [...eligible].sort((a, b) => (faces[b].layer - faces[a].layer) * lift)[0];
   if (lead === undefined) return null;
@@ -3150,7 +3213,7 @@ function petalPocket(baseState, { p1, axis, inward, lift, angleDeg, eligible, pr
     if (ridge) {
       const d = norm(sub(ridge.b, ridge.a)), line = dot(d, axis) < 0 ? scale(d, -1) : d, across = cross(N, line);
       const opened = petalPocket(baseState, {
-        p1: ridge.a, axis: line, inward: dot(across, inward) < 0 ? scale(across, -1) : across, lift, angleDeg, eligible, progressOf,
+        p1: ridge.a, axis: line, inward: dot(across, inward) < 0 ? scale(across, -1) : across, lift, angleDeg, eligible, progressOf, ply,
         pulled: { ...pulled, alongRidge: true },
       });
       if (opened?.sides) return { ...opened, gaveWay };
@@ -3178,7 +3241,7 @@ function petalPocket(baseState, { p1, axis, inward, lift, angleDeg, eligible, pr
     const pieces = [], creases = [], above = [];
     const put = (part, f, role, end = null) => {
       if (!part) return -1;
-      pieces.push({ ...part, layer: f.layer, up: upOf(f), role, end });
+      pieces.push({ ...part, of: f, layer: f.layer, up: upOf(f), role, end });
       return pieces.length - 1;
     };
     const over = (hi, lo) => { if (hi >= 0 && lo >= 0) above.push(lift > 0 ? [hi, lo] : [lo, hi]); };
@@ -3230,6 +3293,20 @@ function petalPocket(baseState, { p1, axis, inward, lift, angleDeg, eligible, pr
       for (const [mate, end] of mates) if (end.isOver) over(mate, rests); else over(rests, mate);
     }
 
+    // Where the paper lies double the other ply does the same, on the same side of this one
+    const twins = pieces.flatMap((pc, k) => {
+      const twin = ply?.twinOf.get(pc.of);
+      return twin ? [{ k, uvs: pc.uvs.map(ply.image), layer: twin.layer, isOver: twin.layer > pc.layer }] : [];
+    });
+    const twinAt = new Map(twins.map(({ k }, i) => [k, pieces.length + i])), both = (k) => (twinAt.has(k) ? [k, twinAt.get(k)] : [k]);
+    if (ply) {
+      above.push(...above.flatMap(([hi, lo]) => both(hi).flatMap(a => both(lo).map(b => [a, b]))));
+      creases.push(...creases.map(({ u1, v1, u2, v2, ...c }) => {
+        const [a, b] = [{ u: u1, v: v1 }, { u: u2, v: v2 }].map(ply.image);
+        return { ...c, u1: a.u, v1: a.v, u2: b.u, v2: b.v };
+      }));
+    }
+
     const guides = [{ p1: KL, p2: KR, type: valley }];
     const move = (t, opts) => {
       const e = progressOf(t, opts);
@@ -3267,9 +3344,13 @@ function petalPocket(baseState, { p1, axis, inward, lift, angleDeg, eligible, pr
           moving: true,
         };
       });
+      for (const { k, uvs, layer, isOver } of twins) {
+        const own = outFaces[k], isTurned = landed && dot(polyNormal(own.pts), polyNormal(pieces[k].pts)) < 0;
+        outFaces.push({ ...own, uvs, layer: landed && own.moving ? own.layer + (isOver !== isTurned ? 0.04 : -0.04) : layer });
+      }
       return { faces: outFaces, guides, landed };
     };
-    return finishTechnique(baseState, move, creases, { plans: [{ above }], settle: angleDeg >= 179, checkSwing: way > 0 });
+    return finishTechnique(ply?.whole || baseState, move, creases, { plans: [{ above }], settle: angleDeg >= 179, checkSwing: way > 0 });
   };
 
   if (!pulled) return laid(1);
@@ -4396,17 +4477,27 @@ function compilePlanarStepRaw(baseState, step) {
 
   // A single sheet pulled further than it folds alone: the paper joined to its sides folds in with it
   if ((type === 'petal' || type === 'squash') && step.pull) {
-    const { faces } = baseState, held = findHeldFace(faces, step.heldUV);
     const p1 = v3(step.p1[0], step.p1[1], 0), axis = norm(sub(v3(step.p2[0], step.p2[1], 0), p1));
     const planeNormal = cross(Z_UP, axis), side = step.side >= 0 ? 1 : -1;
-    const also = (step.heldWith || []).map(uv => findHeldFace(faces, uv)).filter(i => i >= 0);
-    const opened = held < 0 || !isFlatPaper(faces) ? null : petalPocket(baseState, {
-      p1, axis, inward: scale(planeNormal, side), lift: step.foldDir === 'mountain' ? -1 : 1, angleDeg: Math.abs(step.angleDeg ?? 180),
-      eligible: new Set([held, ...also].flatMap(i => [...selectHeldPaper(faces, i, side, p1, planeNormal, 'top')])), progressOf,
-      pulled: { held, also, spot: spotInSpace(faces[held], step.heldUV[0], step.heldUV[1]) || p1 },
-    });
+    const open = (ply) => {
+      const state = ply?.state || baseState, { faces } = state, held = findHeldFace(faces, step.heldUV);
+      if (held < 0 || !isFlatPaper(faces)) return null;
+      const also = (step.heldWith || []).map(uv => findHeldFace(faces, uv)).filter(i => i >= 0);
+      return petalPocket(state, {
+        p1, axis, inward: scale(planeNormal, side), lift: step.foldDir === 'mountain' ? -1 : 1, angleDeg: Math.abs(step.angleDeg ?? 180),
+        eligible: new Set([held, ...also].flatMap(i => [...selectHeldPaper(faces, i, side, p1, planeNormal, 'top')])), progressOf, ply,
+        pulled: { held, also, spot: spotInSpace(faces[held], step.heldUV[0], step.heldUV[1]) || p1 },
+      });
+    };
+    let opened = null;
+    if (step.plies !== 2) opened = open(null);
+    else for (const ply of singlePlies(baseState, findHeldFace(baseState.faces, step.heldUV)).slice(0, 2)) {
+      const now = open(ply);
+      if (now && (!opened || !now.blocked)) opened = now;
+      if (opened && !opened.blocked) break;
+    }
     return opened || {
-      evaluate: () => ({ faces, creases: baseState.creases, guides: [] }),
+      evaluate: () => ({ faces: baseState.faces, creases: baseState.creases, guides: [] }),
       endState: clonePaperState(baseState), physicsNote: '', blocked: type === 'petal' ? 'notPetal' : 'notSquash',
     };
   }

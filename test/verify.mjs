@@ -2,7 +2,7 @@ import fs from 'fs';
 import { ORIGAMI_CATALOG } from '../src/kinematicModels.js';
 import { compilePlanarTimeline, compactLayers, computeSnapPoints, computeAngleBisectorTargets, getScaleTicks, analyzeLineFoldSides, compilePlanarStep, createInitialPaper, estimateBendRadius, bendTipOffset, paperAreaBySide, suggestGrabLayer, analyzeGrabPoint, findUnfoldTargetForUV,
   findHeldFace, reachPinchedPaper, limitFoldReach, sheetsLiftedWith, sheetsBoundTo, paperPassesThroughItself, coversStandingFlap, stackOrderBroken, listSheetsAt, sheetAndCovers, withoutStep, foldedLast, stepsWithout, stepsWith, sheetsOverlap, isFlatPaper,
-  bodiesAtTip, bodiesBeside, foldVariants, ridgesOfSheet, wanderingCreases, tipAxis } from '../src/planarEngine.js';
+  bodiesAtTip, bodiesBeside, foldVariants, ridgesOfSheet, wanderingCreases, tipAxis, otherPlies } from '../src/planarEngine.js';
 import { localizeModel } from '../src/i18n.js';
 import { GifEncoder, buildGifWorkerSource } from '../src/gifEncoder.js';
 import { analyzeCreasePatternKawasaki, buildFoldFileObject, parseFoldFileText, hitTestCrease2D } from '../src/origamiAnalysis.js';
@@ -4649,6 +4649,62 @@ console.log('\n=== 50. A Cushion Opened Into Sleeves ===');
   assert(refused(base, { ...step, p1: [0.2, -3], p2: [0.2, 3] }) === 'notSquash', '50e: a tip pulled less far is just folded over');
   assert(!foldVariants(base, { ...step, p1: [0.2, -3], p2: [0.2, 3] }).some(q => q.way === 'squash'), '50e: and offers nothing else');
   console.log('  [OK] The small squares of a cushion open into sleeves as in real paper');
+}
+
+console.log('\n=== 51. Paper Folded Double Goes As One ===');
+{
+  const square = { width: 2, height: 2 }, near = (a, b, eps = 1e-3) => Math.abs(a - b) <= eps;
+  const fold = (x1, y1, x2, y2, more = {}) => ({ type: 'valley', foldDir: 'valley', p1: [x1, y1], p2: [x2, y2], side: 1, angleDeg: 180, layerScope: 'all', ...more });
+  const top = (targetLayer, heldUV, heldWith) => ({ layerScope: 'top', targetLayer, heldUV, heldWith }), inside = { type: 'insideReverse', way: 'inside' };
+  // The jumping frog: a sheet folded in half first, a waterbomb base at the top with its arms, the sides and the bottom folded in
+  const body = [
+    fold(0, 2, 0, -2), fold(-2, 0.5, 2, 0.5),
+    fold(-2, -1, 0.5, 1.5, { ...top(1.5, [0.0075, 0.75375], [[0.25, 0.375], [0.75, 0.375], [0.75, 0.875]]), ...inside }),
+    fold(-1.5, 1.5, 0.5, -0.5, { ...top(3.5, [0.494, 0.754], [[0.25, 0.4], [0.75, 0.4], [0.6875, 0.875]]), ...inside }),
+    fold(0, -0.5, -2, 1.5, top(3.5, [0.0075, 0.9975], [[0.0833, 0.8333], [0.75, 0.9167], [0.9167, 0.8333]])),
+    fold(0.5, 1, -1.5, -1, top(1.5, [0.4934, 0.9972], [[0.7187, 0.90625], [0.41667, 0.8333], [0.58333, 0.8333]])),
+    fold(-0.75, -2, -0.75, 1), fold(-0.25, 1, -0.25, -2, top(-4.5, [0.506, 0.2064], [[0.3, 0.375], [0.41667, 0.66667], [0.58333, 0.66667]])),
+    fold(1, -0.5, -2, -0.5),
+  ];
+  const work = compilePlanarTimeline(square, body), base = work.finalState, held = [[0.998, 0.004], [0.502, 0.004]].map(uv => findHeldFace(base.faces, uv));
+  const spots = (f) => f.pts.map(q => `${q.x.toFixed(2)},${q.y.toFixed(2)}`.replace(/-0\.00/g, '0.00')).sort().join(' ');
+  const mid = (f) => ['u', 'v'].map(k => f.uvs.reduce((sum, q) => sum + q[k], 0) / f.uvs.length);
+
+  // 51a. The other ply of a sheet: the same outline, right next to it, the mirror image on the paper
+  const mates = held.map(i => otherPlies(base, [i])), sheetOf = (i) => base.faces[i];
+  assert(work.compiledSteps.every(c => !c.blocked) && base.faces.length === 34, `51a: the body of the frog (${base.faces.length} sheets)`);
+  assert(mates.every(([j, ...rest], k) => j >= 0 && !rest.length && spots(sheetOf(j)) === spots(sheetOf(held[k])) && near(Math.abs(sheetOf(j).layer - sheetOf(held[k]).layer), 1)), '51a: both plies of an inner corner lie on each other');
+  assert(mates.every(([j], k) => near(mid(sheetOf(j))[0], 1 - mid(sheetOf(held[k]))[0]) && near(mid(sheetOf(j))[1], mid(sheetOf(held[k]))[1])), '51a: they are mirror images on the open sheet');
+  assert(mates.every(([j], k) => otherPlies(base, [j])[0] === held[k]), '51a: each is the other one of its mate');
+  assert(!otherPlies(createInitialPaper(square), [0]).length && !otherPlies(base, []).length, '51a: a sheet lying alone has none');
+
+  // 51b. One ply cannot come out alone, both together open the pocket: the hind legs, one after the other
+  const isWhole = (faces) => near(faces.reduce((sum, f) => sum + Math.abs(f.uvs.reduce((m, q, i) => { const r = f.uvs[(i + 1) % f.uvs.length]; return m + q.u * r.v - r.u * q.v; }, 0)) / 2, 0), 1)
+    && faces.every(f => f.pts.every((q, i) => { const k = (i + 1) % f.pts.length, [a, b, r] = [f.uvs[i], f.uvs[k], f.pts[k]]; return near(Math.hypot(q.x - r.x, q.y - r.y, q.z - r.z), Math.hypot(a.u - b.u, a.v - b.v) * 2, 2e-3); }));
+  const holdsUp = (c) => isWhole(c.endState.faces) && !stackOrderBroken(c.endState.faces)
+    && [0.05, 0.25, 0.5, 0.75, 0.95].every(p => { const { faces } = c.evaluate(p, { progress: p, bend: false }); return isWhole(faces) && !paperPassesThroughItself(faces); });
+  const pull = (dir, more = { plies: 2 }) => fold(-0.5 + dir / 4, -dir, -0.5 + dir / 4, dir, { type: 'squash', pull: true, layerScope: 'bottom', heldUV: dir < 0 ? [0.998, 0.004] : [0.502, 0.004], heldWith: [], ...more });
+  for (const dir of [-1, 1]) {
+    const one = compilePlanarStep(base, pull(dir, {})), both = compilePlanarStep(base, pull(dir));
+    assert(one.blocked && !both.blocked && holdsUp(both), `51b: a leg comes out with both its plies only (${dir}: ${one.blocked}, ${both.blocked || 'goes'})`);
+  }
+  const out = compilePlanarTimeline(square, [...body, pull(-1), pull(1)]), faces = out.finalState.faces, far = faces.flatMap(f => f.pts.map(q => q.x));
+  assert(out.compiledSteps.every(c => !c.blocked) && holdsUp(out.compiledSteps.at(-1)) && near(Math.min(...far), -1) && near(Math.max(...far), 0), '51b: with both out it is as wide as the sheet folded in half');
+  const flipped = faces.map(f => ({ ...f, pts: f.pts.map(q => ({ ...q, x: -1 - q.x })) }));
+  assert(faces.map(spots).sort().join('|') === flipped.map(spots).sort().join('|'), '51b: and the same on both sides');
+  const back = compilePlanarTimeline(square, [...body, pull(-1), pull(1), { type: 'unfoldLast' }]), once = compilePlanarTimeline(square, [...body, pull(-1)]);
+  assert(!back.compiledSteps.at(-1).blocked && liesAlike(back.finalState.faces, once.finalState.faces), '51b: undone, that leg lies inside again');
+
+  // 51c. Folded down again a leg goes with both its plies, one alone is held back by the other
+  for (const [corner, dir] of [[-1, -1], [0, 1]]) {
+    const [{ face }] = listSheetsAt(faces, { x: corner, y: 0, z: 0 }, 1), also = otherPlies(out.finalState, [face]).map(i => mid(faces[i]));
+    const down = (heldWith) => fold(-2, dir * 1.5, 1, -dir * 1.5, top(faces[face].layer, mid(faces[face]), heldWith));
+    const reach = (heldWith) => reachPinchedPaper(out.finalState, down(heldWith), { x: corner, y: 0, z: 0 }, { x: -0.5, y: -0.5, z: 0 });
+    const both = compilePlanarStep(out.finalState, down(also)), land = reach(also);
+    assert(also.length === 1 && reach([]).limited && !land.limited && near(land.landing.x, -0.5) && near(land.landing.y, -0.5), `51c: one ply goes taut, both reach the middle line (${dir})`);
+    assert(!both.blocked && holdsUp(both) && near(both.endState.faces.flatMap(f => f.pts).filter(q => near(q.x, corner) && near(q.y, 0)).length, 0), `51c: the leg points down (${dir})`);
+  }
+  console.log('  [OK] Paper folded double opens and folds as one, as in the hand');
 }
 
 console.log(`\nSUMMARY: ${passed} passed, ${failed} failed`);
