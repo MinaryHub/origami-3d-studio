@@ -34,8 +34,8 @@ import {
   materialUVOnFace, sampleMaterialPath, projectHandPath, closestOnHandPath, handPathSag, resolveHingeRelease, shareOfSwing, trackCarry, carriesOver,
   snapStandingAngle, snapDoubt, cleanPullTolerance, createCreaseRub, advanceCreaseRub, rubbedSpans, isRubMotion, resolveTurnRelease,
   deskVisibility, paperOutlineAngles, settleSpin, landingsAhead, layOnTable, trackHandRest, middlesAlong, halvingSpots, halfBeside,
-  handAngleBetween, askewOfSwing, widthAt, ridgeOnPaper, middleLineAlong, thirdLineAlong, cornerHalves, slantLandings, twinCreases, twinsOnSheet, sampleHandFrames, trackSpotPath, pickCarryCorner,
-  outwardPath, carriedFraction, trackHandSwing, withoutDrift, swingUnderHand, endUnderHand, readFlapPull, trackFlapOpening, HAND_OPEN_REST_MS, hingeOfArc, liesAlike, pullsOffPaper, pullsTipAside, slideReach,
+  handAngleBetween, askewOfSwing, widthAt, ridgeOnPaper, middleLineAlong, thirdLineAlong, cornerHalves, slantLandings, twinCreases, twinsOnSheet, sampleHandFrames, trackSpotPath, pickCarryCorner, wayOfCorner,
+  outwardPath, carriedFraction, trackHandSwing, withoutDrift, swingRouteGap, swingUnderHand, endUnderHand, readFlapPull, trackFlapOpening, HAND_OPEN_REST_MS, hingeOfArc, liesAlike, pullsOffPaper, pullsTipAside, slideReach,
 } from './handFold.js';
 
 export function initOrigamiStudio() {
@@ -218,6 +218,9 @@ export function initOrigamiStudio() {
     dragByEdge: false, // the hand holds a straight edge, not a corner
     dragInside: false, // the hand pulls a flap by its face
     dragPressPt: null, // where the hand took the paper, a little beside the corner it carries
+    dragTaken: null, // the same on the screen: { at: the corner, x, y, dx, dy: off that corner }
+    dragFinger: null, // where the finger itself is on the screen
+    dragKeepsSpot: null, // does it stay on the spot it took, and not take the corner to its place?
     dragInHand: null, // { faces, idx, sheet } the faces of the sheet in the hand
     dragOutwards: false, // the hand pulls the paper away from itself: nothing to fold there
     dragAlignTargets: null, // landing spots that line paper edges / old creases up exactly
@@ -1636,6 +1639,9 @@ export function initOrigamiStudio() {
     state.dragByEdge = false;
     state.dragInside = false;
     state.dragPressPt = null;
+    state.dragTaken = null;
+    state.dragFinger = null;
+    state.dragKeepsSpot = null;
     state.dragInHand = null;
     state.dragOutwards = false;
     state.dragAlignTargets = null;
@@ -3304,9 +3310,9 @@ export function initOrigamiStudio() {
       }
     }
     if (!reach.edge) return null;
-    const items = lastCam.paperItems, { but } = reach;
+    const items = lastCam.paperItems, flats = items.filter(it => !it.isBendStrip), { but } = reach;
     let edge = findPaperEdgeGrab(but ? items.filter(it => it.origFace && !but(restingFaceOf(it.origFace, faces))) : items, sx, sy, reach.edge, lastCam,
-      (px, py, layerKey, margin) => isScreenPointOccluded(px, py, layerKey, items, margin));
+      (px, py, layerKey, margin, flat) => isScreenPointOccluded(px, py, layerKey, flat ? flats : items, margin));
     if (!edge) return null;
     // Springy or still moving paper is drawn off the place where it will lie once it is held
     const drawn = items.filter(it => it.origFace && !it.isSpine).map(it => it.origFace);
@@ -3827,7 +3833,8 @@ export function initOrigamiStudio() {
     const grips = state.dragGrips || [];
     const L = Math.hypot(dx, dy);
     if (grips.length < 2 || isGripOpen({ x: dx, y: dy })) return;
-    const ahead = ({ into }) => (into.x * dx + into.y * dy) / (L * (Math.hypot(into.x, into.y) || 1));
+    // (straight into its paper, or the way it opens)
+    const along = ({ x, y }) => (x * dx + y * dy) / (L * (Math.hypot(x, y) || 1)), ahead = (g) => Math.max(...[g.into, ...(g.opens ||= waysOpen(g.uv))].map(along));
     const cur = grips.find(g => g.uv === state.dragPickedFaceUV) || grips[0];
     const best = grips.reduce((m, g) => (ahead(g) > ahead(m) ? g : m), cur);
     // (the finger may have come down just beside the flap that lies straight ahead)
@@ -3874,6 +3881,13 @@ export function initOrigamiStudio() {
     return { hinge, pairs, back };
   }
 
+  /** Which ways this spot goes when the paper is opened there. */
+  function waysOpen(uv) {
+    const { hinge, pairs } = openingsAt(uv), ways = pairs.map(({ pair }) => sub(pair.unfolded, pair.folded));
+    if (hinge && !isStanding(hinge)) ways.push(sub(hinge.path.samples[0].p, hinge.path.samples[hinge.path.samples.length - 1].p));
+    return ways;
+  }
+
   /** Is this the flap that already swings on the hinge in the hand? */
   function isOnHinge({ foldId, subFoldIdx, isTop }) {
     const { dragHinge: hg } = state;
@@ -3883,11 +3897,11 @@ export function initOrigamiStudio() {
   /**
    * The middle of the paper turns the whole sheet. But pulling a flap by its face the way it
    * opens lifts that flap: returns the grip then, and how far (deg) the pull is off that way.
-   * A quick flick still turns the sheet over.
+   * A quick flick (`ms` it took so far) still turns the sheet over.
    */
-  function flapOpenedBy(sx, sy, x, y, ms, w, h) {
+  function flapOpenedBy(sx, sy, x, y, w, h, ms = null) {
     const pulled = Math.hypot(x - sx, y - sy);
-    if (state.handFlapAction === 'crease' || pulled / Math.max(1, ms) > 0.8 || state.playPos < state.freeSteps.length) return null;
+    if (state.handFlapAction === 'crease' || (ms !== null && pulled / Math.max(1, ms) > 0.8) || state.playPos < state.freeSteps.length) return null;
     const face = pickFrontMostFaceAt(sx, sy);
     const pt = face && screenToPlane(sx, sy, w, h, lastCam, face.pts[0], polyNormal(face.pts));
     const uv = pt && materialUVOnFace(face, pt);
@@ -3896,7 +3910,7 @@ export function initOrigamiStudio() {
     const toScr = (p) => projectPoint(worldToCamera(p, lastCam), w, h), home = toScr(pt);
     const askewOf = ({ mid, unfolded }) => {
       const end = toScr(unfolded);
-      return Math.hypot(end.x - home.x, end.y - home.y) > 40 ? askewOfSwing(home, toScr(mid), end, x - sx, y - sy) : 180;
+      return Math.hypot(end.x - home.x, end.y - home.y) > (ms === null ? 20 : 40) ? askewOfSwing(home, toScr(mid), end, x - sx, y - sy) : 180;
     };
     const ways = pairs.map(g => g.pair), on = hinge?.path.samples;
     if (hinge?.startDeg >= 168) ways.push({ mid: on[on.length >> 1].p, unfolded: on[0].p });
@@ -3930,17 +3944,17 @@ export function initOrigamiStudio() {
   /** Swing the held flap along its real arc. Returns false when the hand is doing something else. */
   function updateHingeSwing(sx, sy, w, h) {
     const hg = state.dragHinge;
-    const scr = projectHandPath(hg.path, lastCam, w, h), { x: ex, y: ey } = onSwingRoute(scr, sx, sy, w, h);
+    const scr = projectHandPath(hg.path, lastCam, w, h), { x: ex, y: ey, from: start } = onSwingRoute(scr, sx, sy, w, h);
     const sag = handPathSag(scr);
     const reach = withFinger() ? 34 : 26;
     // Is the hand following the swing, or heading somewhere else?
-    const hit = trackHandSwing(scr, ex, ey, dragStartX, dragStartY, state.dragHingeActive ? hg.arcT : hg.t0, hg.t0, reach);
+    const hit = trackHandSwing(scr, ex, ey, start.x, start.y, state.dragHingeActive ? hg.arcT : hg.t0, hg.t0, reach);
     const home = scr[Math.round(hg.t0 * (scr.length - 1))];
     // (a sheet picked by its number is meant to be folded, unless it is clearly pulled open)
     const opened = openSpots(home, scr[0], w, h), ends = state.dragPicked ? opened : [...opened, scr[scr.length - 1]];
     // A flap that stands can be taken along through the air as well, whichever way that looks from here
     if (isStanding(hg) && hit.distPx < reach) ends.push(hit.held);
-    const pull = readFlapPull({ home, ends, startX: dragStartX, startY: dragStartY, x: sx, y: sy, was: state.dragHingeActive });
+    const pull = readFlapPull({ home, ends, ...pullOfHand(sx, sy, w, h), was: state.dragHingeActive });
     const staysHome = () => {
       state.dragHingeActive = state.dragHingeHeld = false;
       hg.seen = hg.t0;
@@ -3962,7 +3976,7 @@ export function initOrigamiStudio() {
     if (state.dragMotion === 'swing') {
       const deg = at * hg.maxDeg;
       const path = scr.slice(0, Math.max(2, Math.ceil(hg.t0 * (scr.length - 1)) + 1));
-      const from = hg.startDeg >= 168 ? { x: dragStartX, y: dragStartY } : null;
+      const from = hg.startDeg >= 168 ? start : null;
       const [open, shut] = [scr[0], scr[scr.length - 1]], width = Math.hypot(shut.x - open.x, shut.y - open.y);
       const go = trackFlapOpening(hg.opening ||= {}, { scr: deg > hg.startDeg ? scr : path, x: ex, y: ey, deg, now, reach, drift: isEyeMoving(), from, width });
       if (go === 'aside' || (go && !hg.opening.rested && isOnStandingFlap(sx, sy, w, h))) { foldAsItLies(); return false; }
@@ -4158,7 +4172,11 @@ export function initOrigamiStudio() {
    */
   function foldTurnsIntoOpening(sx, sy, w, h) {
     if (state.dragMotion !== 'fold' || state.dragReopened || state.dragAltFree || !isHandMode() || state.handFlapAction === 'crease') return;
-    const near = (p, px = 16) => { const q = projectPoint(worldToCamera(p, lastCam), w, h); return Math.hypot(q.x - sx, q.y - sy) < px; };
+    // (there with the corner, or with the spot of the paper beside it that the finger took)
+    const taken = spotTaken(w, h), near = (p, px = 16) => {
+      const q = projectPoint(worldToCamera(p, lastCam), w, h), gone = taken && wayOfCorner(taken.beside, taken.way, { x: q.x - taken.home.x, y: q.y - taken.home.y });
+      return Math.hypot(q.x - sx, q.y - sy) < px || (!!gone && Math.hypot(taken.home.x + gone.x - q.x, taken.home.y + gone.y - q.y) < px);
+    };
     const hg = state.dragHinge;
     if (hg) hg.openAt ||= materialPointAt(hg.compiled.evaluate(0, { progress: 0, bend: false }).faces, state.dragHeldSpot || state.dragPickedFaceUV, 0.05);
     if (hg?.openAt && near(hg.openAt)) {
@@ -4413,7 +4431,7 @@ export function initOrigamiStudio() {
 
   /** Is the hand on its way to where the flap lies open? */
   function opensFlap(home, open, x, y, w, h) {
-    return readFlapPull({ home, ends: openSpots(home, open, w, h), startX: dragStartX, startY: dragStartY, x, y }).opens;
+    return readFlapPull({ home, ends: openSpots(home, open, w, h), ...pullOfHand(x, y, w, h) }).opens;
   }
 
   /** Which way the held edge runs on the screen, and how far it may drift along under a hand that opens the flap. */
@@ -4430,11 +4448,38 @@ export function initOrigamiStudio() {
     return [open, ...(u ? [-most, most].map(d => ({ x: open.x + u.x * d, y: open.y + u.y * d })) : [])];
   }
 
-  /** Where the hand is on the way this flap swings, as if the edge it holds had not drifted along. */
+  /**
+   * Where the hand is on the way this flap swings, and where on that way it came from: as if it had taken
+   * the very corner, and as if the edge it holds had not drifted along.
+   */
   function onSwingRoute(scr, x, y, w, h) {
     const [open, shut] = [scr[0], scr[scr.length - 1]], { u, most } = driftOfEdge(shut, open, w, h) || {};
     // (an edge that turns on its way over has no such direction)
-    return u && Math.abs((open.x - shut.x) * u.x + (open.y - shut.y) * u.y) < 0.6 * most ? withoutDrift(scr, x, y, u, most) : { x, y };
+    const drifts = u && Math.abs((open.x - shut.x) * u.x + (open.y - shut.y) * u.y) < 0.6 * most, on = (q) => (drifts ? withoutDrift(scr, q.x, q.y, u, most) : q);
+    // The finger stays on the spot of the paper it took, or it takes the corner itself to its place
+    const taken = spotTaken(w, h), home = taken?.home, isShut = home && Math.hypot(home.x - shut.x, home.y - shut.y) < 3;
+    const gone = taken && wayOfCorner(taken.beside, taken.way, isShut ? { x: open.x - shut.x, y: open.y - shut.y } : { x: 0, y: 0 });
+    const itself = { ...on({ x, y }), from: { x: dragStartX, y: dragStartY } };
+    if (!gone) return itself;
+    const kept = { ...on({ x: home.x + gone.x, y: home.y + gone.y }), from: home };
+    const more = swingRouteGap(scr, kept.x, kept.y) - swingRouteGap(scr, itself.x, itself.y);
+    if (state.dragKeepsSpot === null || Math.abs(more) > 6) state.dragKeepsSpot = more <= 0;
+    return state.dragKeepsSpot ? kept : itself;
+  }
+
+  /** The finger on the spot of the paper where it came down: how far `beside` the corner that is, and which `way` it has gone since. */
+  function spotTaken(w, h) {
+    const { dragTaken: p, dragFinger: f, dragStart } = state;
+    if (!p || !f || p.at !== dragStart || Math.hypot(p.dx, p.dy) < 3) return null;
+    const home = projectPoint(worldToCamera(dragStart, lastCam), w, h);
+    return { home, beside: { x: p.dx, y: p.dy }, way: { x: f.x - home.x - p.dx, y: f.y - home.y - p.dy } };
+  }
+
+  /** The pull of the hand on the screen, from where to where: that of the finger itself, if it still holds what it took. */
+  function pullOfHand(sx, sy, w, h) {
+    const { home, beside, way } = spotTaken(w, h) || {};
+    const from = home ? { x: home.x + beside.x, y: home.y + beside.y } : { x: dragStartX, y: dragStartY };
+    return { startX: from.x, startY: from.y, x: home ? from.x + way.x : sx, y: home ? from.y + way.y : sy };
   }
 
   /**
@@ -4452,7 +4497,7 @@ export function initOrigamiStudio() {
     if (Math.hypot(sx - home.x, sy - home.y) <= reach) return false;
     const X = screenToPlane(sx, sy, w, h, lastCam, v3(0, 0, 0), v3(0, 0, 1));
     const crease = X && creaseFromTip(at, X);
-    return readFlapPull({ home, ends: openSpots(home, end, w, h), startX: home.x, startY: home.y, x: sx, y: sy }).opens
+    return readFlapPull({ home, ends: openSpots(home, end, w, h), startX: home.x, startY: home.y, x: sx, y: sy, ...(spotTaken(w, h) && pullOfHand(sx, sy, w, h)) }).opens
       || (!!crease && !pullsFoldAlong(sheet, at, crease, inside, w, h, share));
   }
 
@@ -4461,9 +4506,10 @@ export function initOrigamiStudio() {
     if (!slid) return;
     const home = projectPoint(worldToCamera(slid.at, lastCam), w, h), way = { x: sx - home.x, y: sy - home.y };
     if (Math.hypot(way.x, way.y) <= slid.reach) return;
-    // Asked again when the hand turns another way after all; if it is not a sharp turn that has to be plain
+    // Asked again when the hand turns another way after all, or has gone a good deal farther: the first bit of a
+    // pull tells little about its direction. If it is not a sharp turn that has to be plain
     const turned = slid.sure ? handAngleBetween(way.x, way.y, slid.sure.x, slid.sure.y) : 90;
-    if (turned < 20) return;
+    if (turned < 20 && Math.hypot(way.x, way.y) < 1.6 * Math.hypot(slid.sure.x, slid.sure.y)) return;
     slid.sure = goesOver(slid, slid.held.dragInside, sx, sy, w, h, turned < 50 ? 0.25 : undefined) ? null : way;
     if (slid.sure) return;
     takeBackReopened();
@@ -4707,7 +4753,7 @@ export function initOrigamiStudio() {
 
       const readPull = (pair, was) => {
         const [home, open] = [pair.folded, pair.unfolded].map(p => projectPoint(worldToCamera(p, lastCam), w, h));
-        return readFlapPull({ home, ends: openSpots(home, open, w, h), startX: dragStartX, startY: dragStartY, x: sx, y: sy, was });
+        return readFlapPull({ home, ends: openSpots(home, open, w, h), ...pullOfHand(sx, sy, w, h), was });
       };
 
       if (state.dragIsUnfold && state.dragUnfoldArc && state.dragUnfoldArc.hint) {
@@ -4798,7 +4844,6 @@ export function initOrigamiStudio() {
           const deg = (hit.phi * 180) / Math.PI;
           const scr = unfoldArcOnScreen(arc, w, h), go = trackFlapOpening(arc.opening ||= {}, {
             scr, ...onSwingRoute(scr, sx, sy, w, h), deg, now: performance.now(), reach: withFinger() ? 34 : 26, drift: isEyeMoving(),
-            from: { x: dragStartX, y: dragStartY },
           });
           if (go === 'aside') {
             foldAsItLies();
@@ -6931,6 +6976,10 @@ export function initOrigamiStudio() {
     state.dragCancelZone = false;
     state.lastSnapId = '';
     state.dragStart = startPt;
+    const corner = projectPoint(worldToCamera(startPt, lastCam), cw, ch);
+    state.dragTaken = isHandMode() ? { at: startPt, x: sx, y: sy, dx: sx - corner.x, dy: sy - corner.y } : null;
+    state.dragFinger = { x: sx, y: sy };
+    state.dragKeepsSpot = null;
     state.dragPressPt = isHandMode() && snap ? screenToPlane(sx, sy, cw, ch, lastCam, startPt, v3(0, 0, 1)) : null;
     state.dragCurrent = startPt;
     state.dragSnapLabel = '';
@@ -7177,6 +7226,14 @@ export function initOrigamiStudio() {
     return { grab: opens < 50 ? (opens + 8 < askew ? over.grab : null) : over.askew + 35 < askew ? over.grab : null };
   }
 
+  /** Is this corner or edge pulled off its paper, and not the way it opens either? */
+  function leavesPaper(grab, dx, dy, w, h) {
+    if (!grab.face) return false;
+    const off = askewFrom(grab, dx, dy, w, h);
+    if (grab.edge?.a || off <= 95) return off > 110;
+    return (off > 110 || widthAt(flapOf(state.compiledPlanar.finalState.faces, grab.face), grab.pt) > 80) && askewOpening(grab, dx, dy, w, h) > 60;
+  }
+
   /** How far (deg) a pull is off the straight way from one spot to another, if that is far enough to tell. */
   function askewTo(from, to, dx, dy, w, h) {
     const [a, b] = [from, to].map(p => projectPoint(worldToCamera(p, lastCam), w, h));
@@ -7249,10 +7306,10 @@ export function initOrigamiStudio() {
       gestureMode = 'orbit';
       return;
     }
-    if (nook && nook.askew + 10 < besideGrab(hp.sx, hp.sy, x, y, w, h)?.askew) Object.assign(hp, { grab: nook.grab, beside: nook });
+    if (nook?.askew < 90 && nook.askew + 10 < besideGrab(hp.sx, hp.sy, x, y, w, h)?.askew) Object.assign(hp, { grab: nook.grab, beside: nook });
     if (flap?.grab) hp.grab = flap.grab;
     // Neither edge nor corner folds off the paper; but pulled that way over its ridge the flap in question opens
-    else if (hp.grab.face && !hp.grab.picked && !hp.chosen && !hp.beside && !useAll && askewFrom(hp.grab, dx, dy, w, h) > 110 && (hp.grab.edge?.a || askewOpening(hp.grab, dx, dy, w, h) > 60)) hp.grab = flapOpenedBy(hp.sx, hp.sy, x, y, Infinity, w, h) || hp.grab;
+    else if (!hp.grab.picked && !hp.chosen && !hp.beside && !useAll && leavesPaper(hp.grab, dx, dy, w, h)) hp.grab = flapOpenedBy(hp.sx, hp.sy, x, y, w, h) || hp.grab;
     liftPaper(hp, useAll, e, x, y, w, h);
   }
 
@@ -7271,6 +7328,7 @@ export function initOrigamiStudio() {
       dragStartY = hp.sy - beside.dy;
     }
     const q = underFinger(x, y);
+    state.dragFinger = { x, y };
     updateDirectDragFold(q.x, q.y, w, h);
     updateFreeBanner();
     if (stack && !fanHintShown) {
@@ -7834,6 +7892,7 @@ export function initOrigamiStudio() {
       state.dragAltFree = !!e.altKey;
       if (Math.hypot(x - dragStartX, y - dragStartY) > 6) dragMoved = true;
       const hold = underFinger(x, y);
+      state.dragFinger = { x, y };
       const nowT = performance.now();
       const dtMove = Math.max(4, nowT - state.dragLastMoveT);
       const prev = state.dragPointer || { x, y };
@@ -8009,7 +8068,7 @@ export function initOrigamiStudio() {
           return;
         }
         const ms = performance.now() - handTurn.at;
-        const flap = flapOpenedBy(dragStartX, dragStartY, x, y, ms, w, h);
+        const flap = flapOpenedBy(dragStartX, dragStartY, x, y, w, h, ms);
         if (flap && far < 22 && flap.askew >= 28) return; // not clear yet
         const opens = flap?.askew < 32, beside = opens || e.pointerType === 'mouse' ? null : grabBeside(dragStartX, dragStartY, x, y, ms, w, h);
         if (beside && far < 22 && beside.askew >= 35 && beside.askew < 60) return; // nor yet

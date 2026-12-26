@@ -23,7 +23,7 @@ import {
   swingRouteGap, trackFlapOpening, HAND_OPEN_REST_MS, trackCarry, carriesOver, shareOfSwing, liesAlike, readFlapPull, coverTest, edgesMeetingAt, marksAcross,
   pullsOffPaper, pullsTipAside, landingsAhead, snapDoubt, cleanPullTolerance, paperOutlineAngles, settleSpin,
   trackHandRest, thirdLineAlong, middlesAlong, cornerHalves, slantLandings, mirrorLines, halvingSpots, halfBeside, twinCreases, slideReach, swingUnderHand,
-  layOnTable, twinsOnSheet, hingeOfArc, endUnderHand, withoutDrift,
+  layOnTable, twinsOnSheet, hingeOfArc, endUnderHand, withoutDrift, wayOfCorner, askewOfSwing, widthAt,
 } from '../src/handFold.js';
 import { UI_STRINGS } from '../src/i18n.js';
 
@@ -2683,6 +2683,14 @@ console.log('\n=== 33. Fold by Hand: Pinch, Align, Swing, Rub, Turn & Carry-Alon
     assert(g && Math.abs(g.pt.y - 0.3) < 0.08 && Math.abs(g.pt.x + 1) < 1e-6 && Math.abs(g.pt.z) < 1e-6, `33e: pinching ${what} starts from its resting place`);
     assert(g && near(g.shown.pt, { ...lifted, y: g.pt.y }, 1e-3), `33e: pinching ${what} highlights the flap where it is drawn`);
   }
+  // Its ridge can be pinched too, though the round back of the fold is drawn over it
+  const flatOnly = camSpring.paperItems.filter(it => !it.isBendStrip);
+  assert(flatOnly.length < camSpring.paperItems.length, '33e: the back of the springy fold is round');
+  for (const [dx, y] of [[0, 0.4], [6, 0.3], [-4, -0.2], [10, -0.5]]) {
+    const q = scrOf({ x: 0, y, z: 0 }, camSpring), got = findPaperEdgeGrab(camSpring.paperItems, q.x + dx, q.y, 18, camSpring, (px, py, key, margin, flat) => isScreenPointOccluded(px, py, key, flat ? flatOnly : camSpring.paperItems, margin));
+    const g = got && restingEdgeGrab(got, drawnFaces, tlBook.finalState.faces, 1);
+    assert(g && Math.abs(g.a.x) + Math.abs(g.b.x) < 1e-6 && Math.abs(g.pt.y - y) < 0.05, `33e: the ridge of a springy fold is pinched (${dx}, ${y})`);
+  }
 
   // 33f. Rubbing along the ridge
   const ridge = ridgeOnPaper({ p1: { x: 0, y: 9, z: 0 }, p2: { x: 0, y: -9, z: 0 } }, tlBook.finalState.faces);
@@ -3256,6 +3264,17 @@ console.log('\n=== 38. One Sheet out of a Stack, and Folding On after Opening ==
   const upright = { x: 0, y: 1 }, drifted = withoutDrift(scr, 300, 230, upright, 40), farther = withoutDrift(scr, 300, 260, upright, 40), within = withoutDrift(scr, 300, 180, upright, 40);
   assert(Math.abs(drifted.x - 300) < 1e-6 && swingRouteGap(scr, drifted.x, drifted.y) < 1e-6 && Math.abs(farther.y - 220) < 1e-6 && within.x === 300 && within.y === 180, '38: a hand beside the way, the edge drifts along');
   assert(Math.abs(withoutDrift(scr, 440, 200, upright, 40).x - 440) < 1e-6, '38: past its end that makes no difference');
+  // A finger beside the corner it took stays on that spot of the paper: laid open the spot lies as far beyond the corner as it was behind it
+  const across = { x: -100, y: 0 }, lies = (beside, way) => { const q = wayOfCorner(beside, way, across); return q && [Math.round(q.x), Math.round(q.y)].join(); };
+  assert(lies({ x: 0, y: 25 }, { x: -100, y: 0 }) === '-100,0' && lies({ x: 0, y: 25 }, { x: -50, y: -20 }) === '-50,-20', '38: beside the way: it goes along with the corner');
+  assert(lies({ x: -20, y: 5 }, { x: -60, y: 0 }) === '-100,0' && lies({ x: -20, y: 5 }, { x: 0, y: 0 }) === '0,0' && lies({ x: -20, y: 5 }, { x: -30, y: 3 }) === '-50,3', '38: closer to the crease it goes less far');
+  assert(lies({ x: 15, y: 0 }, { x: -130, y: 0 }) === '-100,0' && lies({ x: 15, y: 0 }, { x: -150, y: 0 }) === '-120,0', '38: off the paper farther, and on past that place it goes on');
+  assert(wayOfCorner({ x: -45, y: 0 }, { x: -10, y: 0 }, across) === null && wayOfCorner({ x: 9, y: 9 }, { x: 5, y: 6 }, { x: 0, y: 0 }).y === 6, '38: right at the crease nothing moves; a flap that stands is taken as it comes');
+  // Pulled by its face: towards where it will lie, or up where it goes on its way there
+  const homeAt = { x: 100, y: 100 }, halfWay = { x: 150, y: 60 }, laid = { x: 200, y: 100 };
+  assert(askewOfSwing(homeAt, halfWay, laid, 10, 0) === 0 && askewOfSwing(homeAt, halfWay, laid, 10, -4) === 0 && Math.abs(askewOfSwing(homeAt, halfWay, laid, 10, 10) - 45) < 1e-6 && Math.abs(askewOfSwing(homeAt, halfWay, laid, 0, -10) - 51.34) < 0.01, '38: how far a pull is off the way of a flap');
+  const spot = (x, y) => ({ x, y, z: 0 }), tri = (...pts) => ({ pts: pts.map(([x, y]) => spot(x, y)) }), halves = [tri([0, 0], [1, 0], [1, 1]), tri([0, 0], [1, 1], [0, 1])];
+  assert(Math.abs(widthAt(halves, spot(0, 0)) - 90) < 1e-6 && Math.abs(widthAt(halves.slice(0, 1), spot(0, 0)) - 45) < 1e-6 && widthAt(halves, spot(0.5, 0)) === 0 && Math.abs(widthAt([...halves, tri([0, 0], [0, 1], [-1, 0])], spot(0, 0)) - 180) < 1e-6, '38: a sheet ends in a corner, or goes on there');
   const drag = (moves, opts = {}) => {
     const track = {};
     let now = 1000;

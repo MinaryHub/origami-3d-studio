@@ -410,6 +410,21 @@ export function withoutDrift(scr, x, y, u, most) {
   return { x: x - d * u.x, y: y - d * u.y };
 }
 
+/**
+ * The finger mostly comes down a little `beside` the corner it takes and stays on that very spot of the
+ * paper. It has gone `way`; how far has the corner gone then, whose flap swings over by `over` (all px on
+ * the screen)? Paper closer to the crease does not go as far. Null right at the crease, where hardly
+ * anything moves.
+ */
+export function wayOfCorner(beside, way, over) {
+  const L = Math.hypot(over.x, over.y);
+  if (L < 1) return way;
+  const n = { x: over.x / L, y: over.y / L }, ahead = beside.x * n.x + beside.y * n.y, own = L - 2 * ahead;
+  if (own < 24) return null;
+  const gone = Math.max(0, Math.min(1, (way.x * n.x + way.y * n.y) / own));
+  return { x: way.x + 2 * ahead * gone * n.x, y: way.y + 2 * ahead * gone * n.y };
+}
+
 /** Pulling a flap within this many degrees of the way it opens means opening it. */
 const HAND_OPEN_CONE = 28;
 
@@ -462,7 +477,7 @@ export function trackFlapOpening(track, { scr, x, y, deg, now, reach, drift = fa
   track.scr = scr;
   track.slack = Math.min(track.slack || 0, route);
   const gap = route - track.slack;
-  const open = scr[0], shut = scr[scr.length - 1];
+  const open = scr[0], shut = scr[scr.length - 1], askew = from ? handAngleBetween(x - from.x, y - from.y, open.x - shut.x, open.y - shut.y) : 180;
   // A small flap leaves the hand less room before it is clearly somewhere else
   reach = Math.min(reach, Math.max(14, (width || Math.hypot(shut.x - open.x, shut.y - open.y)) * 0.15));
   const d = Math.hypot(x - open.x, y - open.y);
@@ -472,7 +487,7 @@ export function trackFlapOpening(track, { scr, x, y, deg, now, reach, drift = fa
     if (gap < reach * 0.5) track.led = Math.max(track.led || 0, track.way);
     // (a finger that has left the flap far behind means it, even if it does not go that much aside)
     const limit = gap > reach * 2.2 ? HAND_OPEN_CONE - 8 : HAND_OPEN_CONE + 5;
-    if ((track.led || 0) < 0.4 && gap > reach * 0.6 && handAngleBetween(x - from.x, y - from.y, cx, cy) > limit) return 'aside';
+    if ((track.led || 0) < 0.4 && gap > reach * 0.6 && askew > limit) return 'aside';
   }
   if (drift) track.open = false;
   else if (deg <= 12) {
@@ -487,8 +502,10 @@ export function trackFlapOpening(track, { scr, x, y, deg, now, reach, drift = fa
     const limit = reach * (0.8 + 0.7 * Math.min(1, deg / 60));
     return gap > limit && d > track.near + reach * 0.8 ? 'open' : '';
   }
-  // (a hand that has been off the way from early on shows a little later what it is after)
-  return gap > reach * 1.5 && !(from && (track.led || 0) < 0.4 && track.way < 0.8) ? 'away' : '';
+  // (a hand that has been off the way from early on shows a little later what it is after; a flap
+  // that is all but open already has nowhere else to go, the view only has to come to rest)
+  // (nor has the hand left a small flap that it still pulls roughly the way it opens)
+  return gap > reach * 1.5 && (gap > 40 || askew > HAND_OPEN_CONE + 4) && !(drift && deg <= 12) && !(from && (track.led || 0) < 0.4 && track.way < 0.8) ? 'away' : '';
 }
 
 /** Do two sets of faces show the same folded paper: every spot in the same place, stacked alike? */
@@ -537,7 +554,8 @@ export function handPathSag(scr) {
 /**
  * Nearest graspable paper edge (raw border or folded ridge) to the finger.
  * `isHidden(px, py, layerKey, marginPx)` lets the caller reject edges covered by other layers;
- * the margin says how far inside a cover a spot has to be to count as covered.
+ * the margin says how far inside a cover a spot has to be to count as covered. With a fifth argument
+ * true only the flat of the sheets covers, not the round back a fresh fold has at its ridge.
  */
 export function findPaperEdgeGrab(paperItems, sx, sy, radiusPx, cam, isHidden = null) {
   if (!Array.isArray(paperItems)) return null;
@@ -547,11 +565,13 @@ export function findPaperEdgeGrab(paperItems, sx, sy, radiusPx, cam, isHidden = 
     return (a.y > y) !== (b.y > y) && x < a.x + ((b.x - a.x) * (y - a.y)) / (b.y - a.y) ? !odd : odd;
   }, false);
   const isUnder = ({ item }) => isOn(item, sx, sy);
-  // A sheet that lies all under others and only just reaches their edge does not show there: look right beside the spot
+  // A sheet that lies all under others and only just reaches their edge does not show there: look right beside the
+  // spot. (Under paper folded over it this edge is the rim of both, with nothing but its own round back beyond it.)
   const showsBeside = (it, a, ux, uy, at, L) => {
     const inward = it.scrPts.reduce((sum, p) => sum + (p.y - a.y) * ux - (p.x - a.x) * uy, 0) > 0 ? 3 : -3;
-    const spots = [-4, 4].map(d => Math.max(2, Math.min(L - 2, at + d))).map(s => ({ x: a.x + ux * s - uy * inward, y: a.y + uy * s + ux * inward })).filter(q => isOn(it, q.x, q.y));
-    return !spots.length || spots.some(q => !isHidden(q.x, q.y, it.layerKey, 0));
+    const beside = (d) => [-4, 4].map(k => Math.max(2, Math.min(L - 2, at + k))).map(s => ({ x: a.x + ux * s - uy * d, y: a.y + uy * s + ux * d }));
+    const inside = beside(inward).filter(q => isOn(it, q.x, q.y));
+    return !inside.length || inside.some(q => !isHidden(q.x, q.y, it.layerKey, 0)) || beside(-inward).some(q => !isHidden(q.x, q.y, it.layerKey, 0, true));
   };
   for (let i = paperItems.length - 1; i >= 0; i--) {
     const it = paperItems[i];
