@@ -2,7 +2,7 @@ import fs from 'fs';
 import { ORIGAMI_CATALOG } from '../src/kinematicModels.js';
 import { compilePlanarTimeline, compactLayers, computeSnapPoints, computeAngleBisectorTargets, getScaleTicks, analyzeLineFoldSides, compilePlanarStep, createInitialPaper, estimateBendRadius, bendTipOffset, paperAreaBySide, suggestGrabLayer, analyzeGrabPoint, findUnfoldTargetForUV,
   findHeldFace, reachPinchedPaper, limitFoldReach, sheetsLiftedWith, sheetsBoundTo, paperPassesThroughItself, coversStandingFlap, stackOrderBroken, listSheetsAt, sheetAndCovers, withoutStep, foldedLast, stepsWithout, stepsWith, sheetsOverlap, isFlatPaper,
-  bodiesAtTip, bodiesBeside, foldVariants } from '../src/planarEngine.js';
+  bodiesAtTip, bodiesBeside, foldVariants, ridgesOfSheet } from '../src/planarEngine.js';
 import { localizeModel } from '../src/i18n.js';
 import { GifEncoder, buildGifWorkerSource } from '../src/gifEncoder.js';
 import { analyzeCreasePatternKawasaki, buildFoldFileObject, parseFoldFileText, hitTestCrease2D } from '../src/origamiAnalysis.js';
@@ -4394,6 +4394,65 @@ console.log('\n=== 47. An Earlier Fold Laid Another Way ===');
   assert(liesAlike(at([ear, other]), at([other, ear])), '47e: in either order');
   assert(!liesAlike(at(wide), at([wide[1], wide[0]])), '47e: but not where they overlap');
   console.log('  [OK] The paper does not show in which order its flaps were folded, unless one lies on another');
+}
+
+console.log('\n=== 48. One Sheet Drawn Out of a Stack ===');
+{
+  const square = { width: 2, height: 2 };
+  const fold = (p1, p2, side) => ({ type: 'valley', p1, p2, side, angleDeg: 180, layerScope: 'all' });
+  const near = (a, b, eps = 1e-3) => Math.abs(a - b) <= eps;
+  /** The sheet held at `heldUV`, its corner S pulled to X: the pocket behind it opens. */
+  const draw = (steps, S, X, heldUV) => {
+    const d = [X[0] - S[0], X[1] - S[1]], l = Math.hypot(...d), mid = [(S[0] + X[0]) / 2, (S[1] + X[1]) / 2], across = [-d[1] / l * 3, d[0] / l * 3];
+    return { type: 'petal', pull: true, foldDir: 'valley', p1: [mid[0] - across[0], mid[1] - across[1]], p2: [mid[0] + across[0], mid[1] + across[1]], side: 1, angleDeg: 180, layerScope: 'top', heldUV };
+  };
+  const done = (steps, step) => compilePlanarStep(compilePlanarTimeline(square, steps).finalState, step);
+  const holds = (f, x, y) => { let s = 0; return f.pts.every((a, i) => { const b = f.pts[(i + 1) % f.pts.length], c = (b.x - a.x) * (y - a.y) - (b.y - a.y) * (x - a.x); if (Math.abs(c) < 1e-9) return true; if (!s) s = Math.sign(c); return Math.sign(c) === s; }); };
+  /** The sheets that lie on one another at a spot, the uppermost first; each by a point of the paper it holds there. */
+  const pile = (faces, x, y) => faces.filter(f => holds(f, x, y)).sort((a, b) => b.layer - a.layer);
+  const showsBack = (f) => f.uvs.reduce((m, p, i) => { const q = f.uvs[(i + 1) % f.uvs.length]; return m + p.u * q.v - q.u * p.v; }, 0) * polyNormal(f.pts).z < 0;
+
+  // 48a. Doors shut, top and bottom to the middle: the four corners in between are drawn out sideways
+  const steps = [fold([-0.5, -2], [-0.5, 2], 1), fold([0.5, -2], [0.5, 2], -1), fold([-2, 0.5], [2, 0.5], 1), fold([-2, -0.5], [2, -0.5], -1)];
+  const lines = ridgesOfSheet(compilePlanarTimeline(square, steps).finalState.faces, [0.01, 0.99]);
+  assert(lines.length === 2 && lines.some(q => near(q.a.x, -0.5) && near(q.d.x, 0)) && lines.some(q => near(q.a.y, 0.5) && near(q.d.y, 0)), `48a: such a corner hangs on two ridges (${lines.length})`);
+  for (const [dx, dy] of [[0, 0], [-0.1, 0], [-0.1, 0.02], [-0.06, -0.02], [-0.02, 0.01], [-0.3, 0]]) {
+    const c = done(steps, draw(steps, [0, 0], [-1 + dx, dy], [0.01, 0.99])), at = `48a (${dx}, ${dy})`;
+    assert(!c.blocked && c.sides === 1, `${at}: the pocket opens (${c.blocked || c.sides})`);
+    if (c.blocked) continue;
+    const faces = c.endState.faces, tip = materialPointAt(faces, { u: 0, v: 1 });
+    assert(near(tip.x, -1) && near(tip.y, 0) && faces.length === 11, `${at}: as far as its ridge, exactly (${tip.x.toFixed(3)}, ${tip.y.toFixed(3)}; ${faces.length} sheets)`);
+    // What was the outside of the strip above carries on into the point; the paper folded in with it lies underneath
+    const [point, under, ...more] = pile(faces, -0.6, 0.1), [strip] = pile(faces, -0.4, 0.1);
+    assert(point && under && !more.length && showsBack(point) && showsBack(strip) && !showsBack(under), `${at}: the point shows the same side as the strip it comes from`);
+    assert(!stackOrderBroken(faces) && !paperPassesThroughItself(faces), `${at}: no paper runs through another`);
+  }
+  const askew = done(steps, draw(steps, [0, 0], [-0.8, -0.12], [0.01, 0.99]));
+  assert(!askew.blocked && pile(askew.endState.faces, -0.6, 0)[0] && showsBack(pile(askew.endState.faces, -0.6, 0)[0]), '48a: drawn less far, it comes out from below as well');
+  for (const [u, v, x] of [[0, 1, -1], [1, 1, 1], [0, 0, -1], [1, 0, 1]]) steps.push({ ...draw(steps, [0, 0], [x, 0], [u ? 0.99 : 0.01, v ? 0.99 : 0.01]), type: 'squash' });
+  const base = compilePlanarTimeline(square, steps);
+  assert(base.compiledSteps.every(c => !c.blocked) && base.finalState.faces.length === 17, `48a: all four (${base.compiledSteps.map(c => c.blocked || '-').join('')}, ${base.finalState.faces.length} sheets)`);
+  const outline = base.finalState.faces.flatMap(f => f.pts);
+  assert(near(Math.max(...outline.map(p => p.x)), 1) && near(Math.min(...outline.map(p => p.x)), -1) && near(Math.max(...outline.map(p => Math.abs(p.y))), 0.5), '48a: two points on either side');
+  assert([[-0.6, 0.1], [0.6, 0.1], [-0.6, -0.1], [0.6, -0.1], [0.1, 0.2], [0.1, -0.2]].every(([x, y]) => showsBack(pile(base.finalState.faces, x, y)[0])), '48a: one side of the paper shows all over');
+
+  // 48b. The upper sheet of a quarter square opens over the others; the lower ones are shut in by it
+  const quarter = [fold([-2, 0], [2, 0], 1), fold([0, -2], [0, 2], -1)];
+  const roof = done(quarter, draw(quarter, [-1, -1], [1, -1], [0.99, 0.01]));
+  assert(!roof.blocked && roof.sides === 1 && near(materialPointAt(roof.endState.faces, { u: 1, v: 0 }).x, 1), `48b: the uppermost sheet drawn across (${roof.blocked || roof.sides})`);
+  assert(['collide', 'tear'].includes(done(quarter, draw(quarter, [-1, -1], [1, -1], [0.01, 0.99])).blocked), '48b: one that lies inside another ridge cannot get past it');
+
+  // 48c. Hardly beside a corner where other paper is folded: what cannot be there is not there within a hair's breadth either
+  const corner = [fold([2, -3], [-3, 2], 1), fold([0, -5], [0, 5], -1)].map(q => ({ ...q, layerScope: 'top' }));
+  for (const slip of [0, 0.003, -0.003, 0.01]) {
+    const c = done(corner, { type: 'petal', pull: true, foldDir: 'valley', p1: [-2.9225 + slip, 1.9017 + slip], p2: [-0.0824 + slip, -0.915 + slip], side: 1, angleDeg: 180, layerScope: 'top', heldUV: [0.99625, 0.9925] });
+    assert(c.blocked, `48c: the flap below keeps the pocket shut (${slip})`);
+  }
+
+  // 48d. A saved pull whose crease no longer meets the held sheet does nothing
+  const beside = done(steps.slice(0, 4), { ...draw(steps, [0, 0], [-1, 0], [0.01, 0.99]), side: -1 });
+  assert(beside.blocked === 'notPetal' && beside.endState.faces.length === 9, `48d: nothing to fold (${beside.blocked})`);
+  console.log('  [OK] A sheet drawn out from among others lies where real paper would');
 }
 
 console.log(`\nSUMMARY: ${passed} passed, ${failed} failed`);

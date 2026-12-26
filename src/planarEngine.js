@@ -495,6 +495,17 @@ export function findHeldFace(faces, heldUV) {
   return idx;
 }
 
+/** The ridges on which the sheet held at `heldUV` hangs on others, longest first: the line of each as { a, d }. */
+export function ridgesOfSheet(faces, heldUV) {
+  const held = findHeldFace(faces, heldUV), sheet = held < 0 ? [] : flatSheets(faces), joints = jointsOf(faces), lines = [];
+  const runs = sheet.flatMap((id, i) => (id !== sheet[held] ? [] : [...joints[i]].flatMap(([j, list]) => (sheet[j] === id ? [] : list))));
+  for (const { a, b, len } of runs.sort((p, q) => q.len - p.len)) {
+    const isOn = (line, p) => { const w = sub(p, line.a); return dist(w, scale(line.d, dot(w, line.d))) < 4e-3; };
+    if (len > 0.03 && !lines.some(line => isOn(line, a) && isOn(line, b))) lines.push({ a, d: scale(sub(b, a), 1 / len) });
+  }
+  return lines;
+}
+
 /** The sheets a step was pinched by: the held one, and those that were lifted along with it. */
 function pinchOf(step) {
   return step.heldUV ? { uv: step.heldUV, also: step.heldWith || [] } : null;
@@ -2170,7 +2181,7 @@ function stackRules(faces) {
         const m = cross(meta[i].n, d);
         const si = Math.sign(dot(sub(meta[i].c, a), m));
         const sj = Math.sign(dot(sub(meta[j].c, a), m));
-        edges.push({ i, j, a, d, m, si, sj, len, box: boxOf([a, b]) });
+        edges.push({ i, j, a, d, m, n: meta[i].n, si, sj, len, box: boxOf([a, b]) });
         if (si !== sj) flat.push([i, j]);
       });
     }
@@ -2201,7 +2212,72 @@ function stackRules(faces) {
       else swaps.push(qi === r.si ? [r.i, r.j, q.i, q.j] : [r.i, r.j, q.j, q.i]);
     }
   }
-  return { through, nests, swaps, flat };
+  return { through, nests, swaps, flat, edges, pieces, coplanar };
+}
+
+/**
+ * stackRules, and what ridges hardly apart ask of each other. The sliver of paper between two such
+ * ridges is too narrow to count as a sheet there, and could hide that the sheets beyond it cross. So
+ * every sheet is followed along a short cut across both ridges, from fold to fold, until it leaves
+ * the cut: how it is joined there is what must be possible.
+ */
+function closeStackRules(faces) {
+  const rules = stackRules(faces), { edges, pieces, coplanar } = rules, HALF = 0.025;
+  const folds = edges.filter(r => r.si === r.sj && r.len > 0.05);
+  const cutAt = (r, X) => {
+    const sideOf = [0, 1], meet = [];
+    for (const q of edges) {
+      const turn = dot(cross(q.d, r.m), r.n);
+      if (Math.abs(turn) < 1e-3 || !coplanar(r.i, q.i)) continue;
+      const w = sub(X, q.a), s = -dot(cross(q.d, w), r.n) / turn, t = dot(add(w, scale(r.m, s)), q.d);
+      if (Math.abs(s) <= HALF && t > -1e-6 && t < q.len + 1e-6) meet.push({ s, i: q.i, j: q.j });
+    }
+    const stretch = pieces.map((p, k) => {
+      if (!coplanar(r.i, k) || !boxesMeet(boxOf([X]), p.box, HALF)) return null;
+      const run = lineInsidePiece(X, r.m, p, 0);
+      return run && Math.min(run[1], HALF) - Math.max(run[0], -HALF) > 1e-6 ? run : null;
+    });
+    const leaves = (k, side) => (side ? stretch[k][1] >= HALF : stretch[k][0] <= -HALF);
+    const threads = [], done = new Set();
+    for (let k = 0; k < faces.length; k++) for (const side of sideOf) {
+      if (!stretch[k] || !leaves(k, side) || done.has(k * 2 + side)) continue;
+      let at = k, from = side;
+      for (let guard = 0; guard < 40; guard++) {
+        const to = 1 - from;
+        if (leaves(at, to)) {
+          done.add(at * 2 + to);
+          threads.push([[k, side], [at, to]]);
+          break;
+        }
+        const s = stretch[at][to], next = meet.filter(q => Math.abs(q.s - s) < 1e-4 && (q.i === at || q.j === at)).map(q => (q.i === at ? q.j : q.i));
+        // The rim of the paper, or a corner where it is not clear how it goes on
+        if (new Set(next).size !== 1 || !stretch[next[0]]) break;
+        at = next[0];
+        from = Math.abs(stretch[at][0] - s) < 1e-4 ? 0 : 1;
+      }
+    }
+    const back = threads.filter(([a, b]) => a[1] === b[1]);
+    const across = threads.filter(([a, b]) => a[1] !== b[1]).map(([a, b]) => (a[1] ? [b[0], a[0]] : [a[0], b[0]]));
+    back.forEach(([a, b], u) => {
+      for (const go of across) if (go[a[1]] !== a[0] && go[a[1]] !== b[0]) rules.through.push([go[a[1]], a[0], b[0]]);
+      for (const [c, d] of back.slice(u + 1)) if (c[1] === a[1]) rules.nests.push([a[0], b[0], c[0], d[0]]);
+    });
+    across.forEach((go, u) => { for (const on of across.slice(u + 1)) rules.swaps.push([go[0], go[1], on[0], on[1]]); });
+  };
+  for (let u = 0; u < folds.length; u++) {
+    for (let v = u + 1; v < folds.length; v++) {
+      const r = folds[u], q = folds[v], along = dot(q.d, r.d);
+      if (Math.abs(along) < 0.9 || !boxesMeet(r.box, q.box, HALF) || !coplanar(r.i, q.i)) continue;
+      const w = sub(q.a, r.a), t0 = dot(w, r.d), t1 = t0 + q.len * along;
+      const from = Math.max(0, Math.min(t0, t1)), to = Math.min(r.len, Math.max(t0, t1));
+      if (to - from < 0.05) continue;
+      for (const k of [0.27, 0.5, 0.77]) {
+        const t = from + (to - from) * k, gap = Math.abs(dot(add(w, scale(q.d, (t - t0) / along)), r.m));
+        if (gap > 5e-4 && gap < HALF * 0.8) cutAt(r, add(r.a, scale(r.d, t)));
+      }
+    }
+  }
+  return rules;
 }
 
 const LAYER_EPS = 1e-3;
@@ -2561,7 +2637,7 @@ function finishTechnique(baseState, move, addedCreases, { plans = [{}], settle =
   };
   const end = move(1, { progress: 1, bend: false });
   const torn = foldTears(evaluate);
-  const rules = stackRules(end.faces);
+  const rules = closeStackRules(end.faces);
   let stacked = !settle;
   const settled = (plan) => {
     const wished = end.faces.map((f, i) => (plan.layers ? { ...f, layer: plan.layers[i] } : f));
@@ -2594,7 +2670,7 @@ function finishTechnique(baseState, move, addedCreases, { plans = [{}], settle =
 
   let blocked = '';
   if (torn) blocked = 'tear';
-  else if ((!stacked || stackOrderBroken(endState.faces, rules)) && !stackOrderBroken(baseState.faces)) blocked = reason;
+  else if ((!stacked || stackOrderBroken(endState.faces, rules)) && !stackOrderBroken(baseState.faces, closeStackRules(baseState.faces))) blocked = reason;
   else if (!isFlatPaper(baseState.faces) && foldCollides(evaluate)) blocked = 'collide';
   else if ((checkSwing ? [1, 0.5, 0.15, 0.3, 0.7, 0.88] : [1]).some(p => paperPassesThroughItself(evaluate(p, { progress: p, bend: false }).faces))
     && !paperPassesThroughItself(baseState.faces)) blocked = 'collide';
@@ -2780,8 +2856,9 @@ function openSquash(baseState, { p1, axis, inward, lift, angleDeg, seed, progres
  *
  * `pulled` ({ held, spot }): the hand pulls the sheet `held` further than it can be folded alone.
  * Only a side that is joined to other paper folds in then; with one such side the pocket opens and
- * is pressed flat. The result says how far the hinge had to give way (`gaveWay`) and how many
- * `sides` came in; null if the paper does not go that way.
+ * is pressed flat. A hinge that comes to lie along a ridge of the sheet opens that ridge, and a sheet
+ * drawn out from among others may come round below its own hinge. The result says how far the hinge
+ * had to give way (`gaveWay`) and how many `sides` came in; null if the paper does not go that way.
  */
 function petalPocket(baseState, { p1, axis, inward, lift, angleDeg, eligible, progressOf, pulled = null }) {
   const faces = baseState.faces;
@@ -2789,19 +2866,22 @@ function petalPocket(baseState, { p1, axis, inward, lift, angleDeg, eligible, pr
   if (lead === undefined) return null;
   const sheet = flatSheets(faces);
   const top = [...eligible].filter(i => sheet[i] === sheet[lead]);
+  if (!top.length) return null;
   const N = scale(upOf(faces[top[0]]), lift);
   const inPlane = (i) => Math.abs(dot(polyNormal(faces[i].pts), N)) > 0.9995;
   if (!top.every(inPlane)) return null;
   const tipReach = Math.max(...top.flatMap(i => faces[i].pts.map(p => dot(sub(p, p1), inward))));
   if (tipReach < 0.12) return null;
   // Where the pulled sheet is joined to others: those ridges have to fold in, or it would tear
-  const ridges = !pulled ? [] : top.flatMap(i => [...jointsOf(faces)[i]].flatMap(([j, runs]) => (sheet[j] === sheet[lead] ? [] : runs)));
+  const height = (i) => faces[i].layer * dot(upOf(faces[i]), N);
+  const ridges = !pulled ? [] : top.flatMap(i => [...jointsOf(faces)[i]].flatMap(([j, runs]) => (sheet[j] === sheet[lead] ? []
+    : runs.map(r => ({ ...r, isOver: height(i) > height(j) })))));
   /** How much of a ridge lies ahead of all these lines ({ at, n })? */
   const lengthAhead = ({ a, b, len }, lines) => {
     let lo = 0, hi = 1;
     for (const { at, n } of lines) {
       const da = dot(sub(a, at), n), db = dot(sub(b, at), n);
-      if (da <= 0 && db <= 0) return 0;
+      if (da <= 1e-5 && db <= 1e-5) return 0;
       if (da < 0) lo = Math.max(lo, da / (da - db));
       if (db < 0) hi = Math.min(hi, da / (da - db));
     }
@@ -2834,7 +2914,7 @@ function petalPocket(baseState, { p1, axis, inward, lift, angleDeg, eligible, pr
         });
       }
       // (a side that hangs on nothing just comes along)
-      const hangs = pulled && edge && ridges.some(({ a, b }) => {
+      const hangs = pulled && edge && ridges.find(({ a, b }) => {
         const [s, e] = [a, b].map(p => dot(sub(p, K), edge));
         return Math.min(s, e) < 4e-3 && Math.max(s, e) > 0.012 && [[a, s], [b, e]].every(([p, at]) => dist(p, add(K, scale(edge, at))) < 4e-3);
       });
@@ -2842,7 +2922,7 @@ function petalPocket(baseState, { p1, axis, inward, lift, angleDeg, eligible, pr
       if (!edge || widest < 0.18 || widest > Math.PI - 0.02) return null;
       const spin = dot(cross(h, edge), N) >= 0 ? 1 : -1;
       const c = rotateAroundAxis(h, ORIGIN, N, spin * widest / 2), n = cross(N, c);
-      return { K, h, edge, c, n: dot(n, edge) >= 0 ? n : scale(n, -1) };
+      return { K, h, edge, c, n: dot(n, edge) >= 0 ? n : scale(n, -1), isOver: !hangs || hangs.isOver };
     };
     const left = end(KL, axis), right = end(KR, scale(axis, -1));
     if (!left || !right) return null;
@@ -2883,9 +2963,41 @@ function petalPocket(baseState, { p1, axis, inward, lift, angleDeg, eligible, pr
     gaveWay = hi;
   }
 
+  if (pulled && !pulled.alongRidge) {
+    // As well as a hand can tell the hinge lies along a ridge of the sheet: then it is that ridge
+    const offLine = (r, p) => Math.abs(dot(cross(norm(sub(r.b, r.a)), sub(p, r.a)), N));
+    const covers = (r) => ridges.reduce((sum, q) => {
+      if (offLine(r, q.a) > 4e-3 || offLine(r, q.b) > 4e-3) return sum;
+      const [s, e] = [q.a, q.b].map(p => dot(sub(p, plan.KL), axis)).sort((m, n) => m - n);
+      return sum + Math.max(0, Math.min(e, dist(plan.KL, plan.KR)) - Math.max(s, 0));
+    }, 0);
+    const ridge = ridges.filter(r => r.len > 0.05 && offLine(r, plan.KL) < 0.03 && offLine(r, plan.KR) < 0.03 && covers(r) > dist(plan.KL, plan.KR) / 2)
+      .sort((q, r) => r.len - q.len)[0];
+    if (ridge) {
+      const d = norm(sub(ridge.b, ridge.a)), line = dot(d, axis) < 0 ? scale(d, -1) : d, across = cross(N, line);
+      const opened = petalPocket(baseState, {
+        p1: ridge.a, axis: line, inward: dot(across, inward) < 0 ? scale(across, -1) : across, lift, angleDeg, eligible, progressOf,
+        pulled: { ...pulled, alongRidge: true },
+      });
+      if (opened?.sides) return { ...opened, gaveWay };
+    }
+  }
+
   const { o, KL, KR, left, right } = plan;
   const folding = [left, right].filter(end => !end.free);
-  const valley = lift > 0 ? 'valley' : 'mountain';
+  const valley = lift > 0 ? 'valley' : 'mountain', mountain = lift > 0 ? 'mountain' : 'valley';
+  const maxL = Math.max(...faces.map(f => f.layer * lift));
+  const isTop = new Set(top);
+  const joined = (a, b) => {
+    let len = 0;
+    forEachUVSeam(a, b, (e, lo, hi) => { len += dist(a.pts[e], a.pts[(e + 1) % a.pts.length]) * (hi - lo); });
+    return len > 1e-2;
+  };
+  for (const end of folding) end.half = Math.acos(Math.max(-1, Math.min(1, dot(end.c, end.edge))));
+  const swing = dot(cross(axis, inward), N) >= 0 ? 1 : -1;
+
+  /** Laid down over its hinge (`way` 1), or round below it (-1). */
+  const laid = (way) => {
   const pieces = [], creases = [], above = [];
   const put = (part, f, role, end = null) => {
     if (!part) return -1;
@@ -2893,24 +3005,23 @@ function petalPocket(baseState, { p1, axis, inward, lift, angleDeg, eligible, pr
     return pieces.length - 1;
   };
   const over = (hi, lo) => { if (hi >= 0 && lo >= 0) above.push(lift > 0 ? [hi, lo] : [lo, hi]); };
-  const mark = (seg) => { if (seg) creases.push({ ...seg, type: valley }); };
-  const isTop = new Set(top);
+  const mark = (seg, type) => { if (seg) creases.push({ ...seg, type }); };
   faces.forEach((f, i) => {
     if (!isTop.has(i)) return;
     const atHinge = cutAlong(f, o, inward);
-    mark(atHinge.crease);
+    mark(atHinge.crease, way > 0 ? valley : mountain);
     const still = put(atHinge.behind, f, 'still');
     if (!atHinge.ahead) return;
     const cutOff = (part, end) => (!part || end.free ? { behind: part, ahead: null } : cutAlong(part, end.K, end.n));
     const atLeft = cutOff(atHinge.ahead, left);
-    mark(atLeft.crease);
+    mark(atLeft.crease, way > 0 ? mountain : valley);
     const inner = atLeft.behind && cutOff(atLeft.behind, right);
-    if (inner) mark(inner.crease);
+    if (inner) mark(inner.crease, way > 0 ? mountain : valley);
     const core = inner ? put(inner.behind, f, 'core') : -1;
-    over(core, still);
+    if (way > 0) over(core, still); else over(still, core);
     for (const [part, end] of [[atLeft.ahead, left], [inner && inner.ahead, right]]) {
       const w = put(part, f, 'wing', end);
-      over(w, core);
+      if (way > 0) over(w, core); else over(core, w);
     }
   });
   if (!pieces.some(q => q.role === 'core')) return null;
@@ -2918,11 +3029,6 @@ function petalPocket(baseState, { p1, axis, inward, lift, angleDeg, eligible, pr
   // Paper joined to a wing along the flap's folded edge has to fold in with it
   const rest = [];
   faces.forEach((f, i) => { if (!isTop.has(i)) rest.push({ f, end: null, cut: null }); });
-  const joined = (a, b) => {
-    let len = 0;
-    forEachUVSeam(a, b, (e, lo, hi) => { len += dist(a.pts[e], a.pts[(e + 1) % a.pts.length]) * (hi - lo); });
-    return len > 1e-2;
-  };
   for (const end of folding) {
     let grown = pieces.filter(q => q.role === 'wing' && q.end === end);
     while (grown.length) {
@@ -2940,18 +3046,15 @@ function petalPocket(baseState, { p1, axis, inward, lift, angleDeg, eligible, pr
   }
   for (const r of rest) {
     if (!r.end) { put(r.f, r.f, 'still'); continue; }
-    mark(r.cut.crease);
-    over(put(r.cut.ahead, r.f, 'mate', r.end), put(r.cut.behind, r.f, 'still'));
+    mark(r.cut.crease, r.end.isOver ? valley : mountain);
+    const mate = put(r.cut.ahead, r.f, 'mate', r.end), rests = put(r.cut.behind, r.f, 'still');
+    if (r.end.isOver) over(mate, rests); else over(rests, mate);
   }
 
-  const layers = faces.map(f => f.layer * lift);
-  const maxL = Math.max(...layers);
   const guides = [{ p1: KL, p2: KR, type: valley }];
-  for (const end of folding) end.half = Math.acos(Math.max(-1, Math.min(1, dot(end.c, end.edge))));
-  const swing = dot(cross(axis, inward), N) >= 0 ? 1 : -1;
   const move = (t, opts) => {
     const e = progressOf(t, opts);
-    const phi = (angleDeg * Math.PI / 180) * e;
+    const phi = (angleDeg * Math.PI / 180) * e * way;
     const landed = e > 0.51 && angleDeg >= 179;
     const raise = (d) => rotateAroundAxis(d, ORIGIN, axis, swing * phi);
     const frames = new Map();
@@ -2978,15 +3081,24 @@ function petalPocket(baseState, { p1, axis, inward, lift, angleDeg, eligible, pr
       return {
         pts: pc.pts.map(place),
         uvs: pc.uvs,
-        layer: !landed ? pc.layer : (pc.role === 'mate' ? pc.layer + lift * 0.1 : lift * (maxL + (pc.role === 'core' ? 1 : 2))),
+        layer: !landed ? pc.layer : (pc.role === 'mate' ? pc.layer + lift * (pc.end.isOver ? 0.1 : -0.1)
+          : (way > 0 ? lift * (maxL + (pc.role === 'core' ? 1 : 2)) : pc.layer - lift * (pc.role === 'core' ? 0.2 : 0.3))),
         up: landed ? pc.up : (fr ? fr.turn(pc.up) : raise(pc.up)),
         moving: true,
       };
     });
     return { faces: outFaces, guides, landed };
   };
-  const done = finishTechnique(baseState, move, creases, { plans: [{ above }], settle: angleDeg >= 179 });
-  return pulled ? { ...done, gaveWay, sides: folding.length } : done;
+  return finishTechnique(baseState, move, creases, { plans: [{ above }], settle: angleDeg >= 179, checkSwing: way > 0 });
+  };
+  if (!pulled) return laid(1);
+  let done = laid(1);
+  const isCovered = () => faces.some((f, j) => sheet[j] !== sheet[lead] && top.some(i => height(j) > height(i) && sheetsOverlap(f.pts, faces[i].pts)));
+  if (done.blocked && isCovered()) {
+    const below = laid(-1);
+    if (!below.blocked) done = below;
+  }
+  return { ...done, gaveWay, sides: folding.length };
 }
 
 /**
