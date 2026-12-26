@@ -1,7 +1,8 @@
 import fs from 'fs';
 import { ORIGAMI_CATALOG } from '../src/kinematicModels.js';
 import { compilePlanarTimeline, compactLayers, computeSnapPoints, computeAngleBisectorTargets, getScaleTicks, analyzeLineFoldSides, compilePlanarStep, createInitialPaper, estimateBendRadius, bendTipOffset, paperAreaBySide, suggestGrabLayer, analyzeGrabPoint, findUnfoldTargetForUV,
-  findHeldFace, reachPinchedPaper, limitFoldReach, sheetsLiftedWith, sheetsBoundTo, paperPassesThroughItself, coversStandingFlap, stackOrderBroken, listSheetsAt, sheetAndCovers, withoutStep, sheetsOverlap, isFlatPaper } from '../src/planarEngine.js';
+  findHeldFace, reachPinchedPaper, limitFoldReach, sheetsLiftedWith, sheetsBoundTo, paperPassesThroughItself, coversStandingFlap, stackOrderBroken, listSheetsAt, sheetAndCovers, withoutStep, sheetsOverlap, isFlatPaper,
+  bodiesAtTip, bodiesBeside, foldVariants } from '../src/planarEngine.js';
 import { localizeModel } from '../src/i18n.js';
 import { GifEncoder, buildGifWorkerSource } from '../src/gifEncoder.js';
 import { analyzeCreasePatternKawasaki, buildFoldFileObject, parseFoldFileText, hitTestCrease2D } from '../src/origamiAnalysis.js';
@@ -20,7 +21,7 @@ import {
   middleLineAlong, computeHandAlignTargets, snapStandingAngle, resolveHingeRelease, createCreaseRub,
   advanceCreaseRub, rubbedSpans, ridgeOnPaper, isRubMotion, HAND_HOME_PITCH, resolveTurnRelease, deskVisibility,
   swingRouteGap, trackFlapOpening, HAND_OPEN_REST_MS, trackCarry, carriesOver, shareOfSwing, liesAlike, readFlapPull, coverTest, edgesMeetingAt, marksAcross,
-  pullsOffPaper, landingsAhead, snapDoubt, cleanPullTolerance, paperOutlineAngles, settleSpin,
+  pullsOffPaper, pullsTipAside, landingsAhead, snapDoubt, cleanPullTolerance, paperOutlineAngles, settleSpin,
   trackHandRest, thirdLineAlong, cornerHalves, slantLandings, mirrorLines, twinCreases, slideReach, swingUnderHand,
 } from '../src/handFold.js';
 import { UI_STRINGS } from '../src/i18n.js';
@@ -2677,6 +2678,7 @@ console.log('\n=== 33. Fold by Hand: Pinch, Align, Swing, Rub, Turn & Carry-Alon
   advanceCreaseRub(rub, 101, 400);
   assert(rub.coverage > 0.9, '33f: the whole ridge is pressed');
   assert(isRubMotion([seg], 3, 40) && !isRubMotion([seg], 40, 3), '33f: along the ridge rubs, across it lifts');
+  assert(isRubMotion([seg], 20, 30) && !isRubMotion([seg], 20, 30, 0.95) && isRubMotion([seg], 5, 30, 0.95), '33f: a finger that came down beside the ridge has to go straight along it');
 
   // 33g. Turning the sheet over
   const turn = (o) => resolveTurnRelease({ yaw: 0, pitch: HAND_HOME_PITCH, startYaw: 0, vx: 0, vy: 0, dx: 0, flat: true, ...o });
@@ -3665,8 +3667,17 @@ console.log('\n=== 40. Folding by Eye, and Letting Go Without a Jolt ===');
   assert(behind.some(c => close(over(tip, c), goal.x, goal.y)), `40f: the sheet behind goes up as the one in front did (${behind.map(c => pair(over(tip, c)).map(v => v.toFixed(2)))})`);
   // a gate: the second edge goes in as far as the one across
   const gated = facesOf([fold('valley', [0.4, 1.5], [0.4, -1.5], 1)]), left = gated.find(f => f.pts.some(p => near(p.x, -1)));
-  const gate = twinCreases(at(-1, 0.1), left, [{ faces: flat, p1: at(0.4, 1.5), p2: at(0.4, -1.5), side: 1, from: at(1, 0.2) }], true);
+  const gate = twinCreases(at(-1, 0.1), left, [{ faces: flat, p1: at(0.4, 1.5), p2: at(0.4, -1.5), side: 1, from: at(1, 0.2) }], { a: at(-1, -1), b: at(-1, 1) });
   assert(gate.length === 1 && near(gate[0].a.x, -0.4) && near(gate[0].b.x, -0.4), `40f: an edge goes in as far as the one across (${gate.map(c => c.a.x.toFixed(2))})`);
+
+  // a kite: the second side goes to the middle like the first one, wherever along its edge either was taken
+  const T8 = Math.tan(Math.PI / 8), half = { p1: at(-1, -1), p2: at(1, -1 + 2 * T8), side: -1 }, kited = facesOf([fold('valley', pair(half.p1), pair(half.p2), half.side)]);
+  const upright = kited.find(f => f.pts.some(p => near(p.x, -1) && near(p.y, 1)));
+  for (const [taken, y] of [[0.2, 0.2], [0.2, -0.4], [-0.3, 0.7]]) {
+    const kite = twinCreases(at(-1, y), upright, [{ faces: flat, ...half, from: at(taken, -1) }], { a: at(-1, -1), b: at(-1, 1) });
+    assert(kite.some(({ a, b }) => Math.abs((b.x - a.x) * (at(-1, -1).y - a.y) - (b.y - a.y) * (-1 - a.x)) < 1e-6 && Math.abs((b.x - a.x) - T8 * (b.y - a.y)) < 1e-6), `40f: the other side of a kite, taken at ${y} after one at ${taken} (${kite.length})`);
+  }
+  assert(!twinCreases(at(-1, 0.2), upright, [{ faces: flat, ...half, from: at(0.2, -0.7) }], { a: at(-1, -1), b: at(-1, 1) }).length, '40f: not when it was no edge that was held then');
 
   // 40g. Which of them is meant: the plain places first, the fine ones only right under the finger
   const doubt = (kind, px) => snapDoubt(kind, px, 9);
@@ -3963,6 +3974,165 @@ console.log('\n=== 43. Any Flap Can Be Left Standing ===');
     assert(half === Math.sign(dx), `43i: ${dx} px beside the seam the flap under the finger is taken (${half})`);
   }
   console.log('  [OK] Flaps stand where the hand leaves them, and steps taken out leave possible paper');
+}
+
+console.log('\n=== 44. A Whole Crane by Hand, Without a Tool ===');
+{
+  const at = (x, y) => ({ x, y, z: 0 });
+  const near = (a, b, tol = 1e-3) => Math.abs(a - b) <= tol;
+  const paper = { width: 2, height: 2 };
+  const work = (steps) => compilePlanarTimeline(paper, steps);
+  const crease = (p1, p2, side) => ({ type: 'valley', p1, p2, side, angleDeg: 180, layerScope: 'all' });
+  const isIn = ({ pts }, x, y) => new Set(pts.map((p, i) => { const r = pts[(i + 1) % pts.length]; return Math.sign(Math.round(((r.x - p.x) * (y - p.y) - (r.y - p.y) * (x - p.x)) * 1e7)); }).filter(v => v)).size === 1;
+  const topAt = (faces, x, y) => faces.filter(f => isIn(f, x, y)).sort((a, b) => b.layer - a.layer)[0];
+  /** The hand takes the corner (or edge) at S, on the sheet seen at `on`, and pulls it to X. */
+  const pull = (state, S, X, { on = S, byEdge = false, also = [], ...more } = {}) => {
+    const dx = X[0] - S[0], dy = X[1] - S[1], L = Math.hypot(dx, dy), n = at(-dx / L, -dy / L);
+    const mid = [(S[0] + X[0]) / 2, (S[1] + X[1]) / 2], uv = materialUVOnFace(topAt(state.faces, ...on), at(...on));
+    const step = { type: 'valley', foldDir: 'valley', p1: [mid[0] - n.y * 1.8, mid[1] + n.x * 1.8], p2: [mid[0] + n.y * 1.8, mid[1] - n.x * 1.8], side: 1, angleDeg: 180, layerScope: 'top', heldUV: [uv.u, uv.v], ...more };
+    const heldWith = sheetsLiftedWith(state, step, at(...S), n, 0.25, { byEdge, also });
+    return heldWith.length ? { ...step, heldWith } : step;
+  };
+  const areaOf = (faces) => faces.reduce((sum, f) => sum + Math.abs(f.uvs.reduce((m, p, i) => { const q = f.uvs[(i + 1) % f.uvs.length]; return m + p.u * q.v - q.u * p.v; }, 0)) / 2, 0);
+  const poseAt = (c, e) => c.evaluate(e, { progress: e, bend: false }).faces;
+  const where = (faces, [u, v]) => materialPointAt(faces, { u, v });
+
+  // 44a. A square base: a triangle, once more, and the pocket of each half opened and pressed flat
+  const steps = [crease([-1, 1], [1, -1], 1), crease([-1, -1], [1, 1], 1)];
+  const squashed = (S, X, on) => {
+    const { finalState } = work(steps), step = pull(finalState, S, X, { on }), ways = foldVariants(finalState, step);
+    const way = ways.find(w => w.way === 'squash');
+    assert(way && !way.compiled.blocked, `44a: the flap just folded over can be opened and pressed flat (${ways.map(w => w.way).join()})`);
+    // Nothing may leap in the last moment, when the ridge comes to lie on its new crease
+    const [a, b] = [0.999, 1].map(e => poseAt(way.compiled, e));
+    const leap = Math.max(...a.flatMap((f, i) => f.pts.map((p, k) => dist(p, b[i].pts[k]))));
+    assert(leap < 0.02, `44a: it lies down without a leap (${leap.toFixed(3)})`);
+    steps.push(way.step);
+  };
+  squashed([1, -1], [-1, -1], [0.95, -0.98]);
+  steps.push({ type: 'flip', axis: 'y' });
+  squashed([-1, -1], [1, -1], [-0.95, -0.98]);
+  const square = work(steps).finalState;
+  assert(square.faces.length === 8 && near(Math.min(...square.faces.flatMap(f => f.pts.map(p => p.x))), 0) && near(Math.max(...square.faces.flatMap(f => f.pts.map(p => p.y))), 0), '44a: a square base is left');
+
+  // 44b. The upper sheet at its open corner pulled on when it is taut: a petal fold, as far as the paper goes
+  const k = Math.SQRT2 - 1;
+  const petal = (S, X, on) => {
+    const { finalState } = work(steps), step = pull(finalState, S, X, { on }), n = at((S[0] - X[0]) / Math.hypot(S[0] - X[0], S[1] - X[1]), (S[1] - X[1]) / Math.hypot(S[0] - X[0], S[1] - X[1]));
+    const far = Math.hypot(S[0] - X[0], S[1] - X[1]) / 2, alone = limitFoldReach(finalState, step, at(...S), n, far);
+    assert(near(alone, Math.SQRT1_2, 0.01) && far > 0.99, `44b: the sheet alone is taut long before (${alone.toFixed(2)} of ${far.toFixed(2)})`);
+    const c = compilePlanarStep(finalState, { ...step, type: 'petal', pull: true });
+    const to = !c.blocked && where(poseAt(c, 1), step.heldUV), up = 2 * ((on[0] - (S[0] + X[0]) / 2) * n.x + (on[1] - (S[1] + X[1]) / 2) * n.y);
+    assert(!c.blocked && c.sides === 2 && c.gaveWay < 0.01, `44b: both sides fold in (${c.blocked || c.sides})`);
+    assert(to && near(to.x, on[0] - up * n.x) && near(to.y, on[1] - up * n.y), '44b: and the corner goes where the hand is');
+    // Pulled less far or askew it is still paper that can be, and further than it goes the hinge gives way
+    for (const [f, turn] of [[0.75, 0], [0.9, 0], [0.85, 0.2], [0.85, -0.2], [1.1, 0]]) {
+      const [vx, vy] = [(X[0] - S[0]) * f, (X[1] - S[1]) * f], Y = [S[0] + vx * Math.cos(turn) - vy * Math.sin(turn), S[1] + vx * Math.sin(turn) + vy * Math.cos(turn)];
+      const d = compilePlanarStep(finalState, { ...pull(finalState, S, Y, { on }), type: 'petal', pull: true });
+      assert(!d.blocked && (f <= 1 || d.gaveWay > 0.05), `44b: ${f} of the way, ${turn}: ${d.blocked || d.gaveWay}`);
+      if (d.blocked) continue;
+      assert([0.2, 0.5, 0.8, 1].every(e => { const g = poseAt(d, e); return near(areaOf(g), 1) && !paperPassesThroughItself(g); }) && !stackOrderBroken(d.endState.faces), `44b: ${f} of the way, ${turn}: nothing tears or gets caught`);
+    }
+    steps.push({ ...step, type: 'petal', pull: true });
+  };
+  petal([1, -1], [-k, k], [0.95, -0.97]);
+  steps.push({ type: 'flip', axis: 'y' });
+  petal([-1, -1], [k, k], [-0.95, -0.97]);
+
+  // 44c. The lower edges to the middle, each taken halfway along: only the upper half of the leg comes along
+  const legs = (turned) => {
+    const a = turned ? [Math.SQRT1_2, -Math.SQRT1_2] : [-Math.SQRT1_2, -Math.SQRT1_2];
+    return (t, w) => [a[0] * t - a[1] * w, a[1] * t + a[0] * w]; // t along the middle line, w beside it
+  };
+  for (const turned of [false, true]) {
+    const P = legs(turned), q = Math.SQRT2, slope = Math.tan(Math.PI / 8);
+    for (const w of [1, -1]) {
+      const { finalState } = work(steps), step = pull(finalState, P(q - 0.5, w * 0.5 * slope), P(q - 0.5 / Math.cos(Math.PI / 8), 0), { byEdge: true, on: P(q - 0.5, w * (0.5 * slope - 0.02)) });
+      const c = compilePlanarStep(finalState, step), moved = poseAt(c, 0).filter(f => f.moving).length;
+      assert(!c.blocked && moved === 5, `44c: the front half of a leg folds in by itself (${c.blocked || moved})`);
+      steps.push(step);
+    }
+    if (!turned) steps.push({ type: 'flip', axis: 'y' });
+  }
+
+  // 44d. Two legs side by side, each a body of its own
+  const P = legs(true), q = Math.SQRT2, tip = P(q, 0), slim = work(steps).finalState;
+  const ends = bodiesAtTip(slim.faces, at(...tip));
+  assert(ends?.bodies.length === 2 && ends.bodies.every(b => b.sheets.length === 8), `44d: two legs end in the tip (${ends?.bodies.map(b => b.sheets.length).join()})`);
+  const mine = ends.bodies[0].sheets[0], [other] = bodiesBeside(ends, mine);
+  assert(bodiesBeside(ends, mine).length === 1 && other.side === 1 && near(other.parts, 0, 0.02), '44d: they part along the middle line');
+  const corner = bodiesAtTip(square.faces, at(1, -1));
+  assert(corner.bodies.length === 4 && bodiesBeside(corner, square.faces.indexOf(topAt(square.faces, 0.95, -0.97))).length === 0, '44d: the upper sheet of a square base covers the others, it is not beside them');
+  const movedBy = (state, step) => poseAt(compilePlanarStep(state, step), 0).filter(f => f.moving);
+  const neckTo = P(q - 1.5, -0.62), one = pull(slim, tip, neckTo, { on: P(q - 0.2, -0.015) });
+  assert(movedBy(slim, one).length === 8, `44d: the leg that is held goes alone (${movedBy(slim, one).length})`);
+  const upright = pull(slim, tip, P(q - 1.5, 0), { on: P(q - 0.2, -0.015), also: slim.faces.flatMap((_, i) => (bodiesBeside(ends, slim.faces.indexOf(topAt(slim.faces, ...P(q - 0.2, -0.015)))).some(b => b.sheets.includes(i)) ? [i] : [])) });
+  assert(movedBy(slim, upright).length === 16, `44d: both go if both are taken (${movedBy(slim, upright).length})`);
+
+  // 44e. Neck, tail and head: the crease just made, pushed in between the sheets of the leg
+  const inside = (S, X, on) => {
+    const { finalState } = work(steps), step = pull(finalState, S, X, { on }), ways = foldVariants(finalState, step);
+    const way = ways.find(w => w.way === 'inside');
+    assert(way, `44e: it can be tucked inside (${ways.map(w => w.way).join()})`);
+    const plain = where(compilePlanarStep(finalState, step).endState.faces, step.heldUV), tucked = way && where(way.compiled.endState.faces, step.heldUV);
+    assert(tucked && dist(at(plain.x, plain.y), at(tucked.x, tucked.y)) < 2e-3, '44e: it lands where the plain fold does');
+    if (way) steps.push(way.step);
+  };
+  inside(tip, neckTo, P(q - 0.2, -0.015));
+  inside(tip, P(q - 1.5, 0.62), P(q - 0.2, 0.015));
+  const neck = work(steps).finalState;
+  assert(neck.faces.filter(f => f.pts.some(p => dist(p, at(...neckTo)) < 0.01)).length >= 2, '44e: the neck stands where it was pulled to');
+
+  // 44f. The wings down, and all of it once more: possible paper from the first fold to the last
+  for (const w of [0, 1]) {
+    const { finalState } = work(steps), Q = legs(!w), S = Q(q - 2, 0), step = pull(finalState, S, Q(q - 0.75, 0), { on: Q(q - 1.95, 0.002) });
+    assert(!compilePlanarStep(finalState, step).blocked, '44f: a wing comes down');
+    steps.push(step);
+    if (!w) steps.push({ type: 'flip', axis: 'y' });
+  }
+  const crane = work(steps);
+  crane.compiledSteps.forEach((c, i) => {
+    const sound = !c.blocked && [0.25, 0.5, 0.75, 1].every(e => near(areaOf(poseAt(c, e)), 1) && !paperPassesThroughItself(poseAt(c, e)));
+    assert(sound && !stackOrderBroken(c.endState.faces), `44f: step ${i + 1} (${c.step.type}) is something real paper does (${c.blocked || ''})`);
+  });
+
+  // 44g. No other ways where there are none, and what was folded with the tools stays as it was
+  const flat = work([]).finalState;
+  assert(foldVariants(flat, crease([-1, 0], [1, 0], 1)).length === 0, '44g: a single sheet only folds over');
+  assert(foldVariants(square, { ...pull(square, [1, -1], [0, 0], { on: [0.95, -0.97] }), angleDeg: 90 }).length === 0, '44g: nor does a flap that is left standing');
+  const byTool = ORIGAMI_CATALOG.find(m => m.id === 'model-crane').steps;
+  assert(byTool.some(s => s.type === 'petal' && !s.pull) && work(byTool).compiledSteps.every(c => !c.blocked), '44g: petal folds of old works are folded as before');
+
+  // 44h. A hand that leaves the way of a flap while the view moves: the hand counts, the view does not
+  const arc = (dx = 0, s = 1) => Array.from({ length: 25 }, (_, i) => ({ x: 300 + dx + 100 * s * Math.cos((Math.PI * i) / 24), y: 200 - 60 * s * Math.sin((Math.PI * i) / 24) }));
+  const follow = (moves) => { const track = {}; for (const [x, y, scr, drift] of moves) { const got = trackFlapOpening(track, { scr, x, y, deg: 90, now: 0, reach: 26, drift, from: { x: 200, y: 200 } }); if (got) return got; } return ''; };
+  assert(follow([[260, 165, arc()], [300, 150, arc()], [300, 150, arc(70, 0.6), true], [300, 150, arc(120, 0.5), true], [300, 150, arc(120, 0.5)]]) === '', '44h: the paper slid away under a resting hand');
+  assert(follow([[260, 165, arc()], [300, 150, arc()], [300, 100, arc(2), true], [300, 60, arc(4), true]]) === 'away', '44h: the hand went somewhere else meanwhile');
+  for (const key of ['pullPetalLabel', 'pullSquashLabel', 'foldWaysTitle', 'foldWayNames', 'foldWayTitles']) {
+    assert(UI_STRINGS.en[key] && UI_STRINGS.ko[key], `44h: "${key}" is there in both languages`);
+  }
+  for (const way of ['plain', 'inside', 'outside', 'squash', 'tuck']) {
+    assert(['en', 'ko'].every(l => UI_STRINGS[l].foldWayNames[way] && UI_STRINGS[l].foldWayTitles[way]), `44h: the way "${way}" has a name and an explanation`);
+  }
+
+  // 44i. The neck set at another angle afterwards: its tip is pulled aside and the crease goes along
+  const turnedIn = (X) => compilePlanarStep(slim, { ...pull(slim, tip, X, { on: P(q - 0.2, -0.015) }), type: 'insideReverse', way: 'inside' });
+  assert(turnedIn(P(q - 1.5, -0.95)).blocked, '44i: so far down it would slip out of its pocket');
+  for (const w of [-0.3, -0.45, -0.62, -0.75, -0.85]) {
+    const c = turnedIn(P(q - 1.5, w)), end = where(c.endState.faces, one.heldUV), want = where(compilePlanarStep(slim, { ...pull(slim, tip, P(q - 1.5, w), { on: P(q - 0.2, -0.015) }) }).endState.faces, one.heldUV);
+    assert(!c.blocked && !paperPassesThroughItself(poseAt(c, 1)) && !stackOrderBroken(c.endState.faces), `44i: turned inside it can point there, too (${w}: ${c.blocked || ''})`);
+    assert(end && want && dist(at(end.x, end.y), at(want.x, want.y)) < 2e-3, `44i: and it does so just where the hand is (${w})`);
+  }
+  const held = turnedIn(neckTo).endState.faces, end = at(...neckTo), ply = sheetAndCovers(held, findHeldFace(held, one.heldUV)).sheet.map(i => held[i]);
+  const mid = ply.flatMap(f => f.pts).reduce((m, p, _, all) => at(m.x + p.x / all.length, m.y + p.y / all.length), at(0, 0)), into = Math.atan2(mid.y - end.y, mid.x - end.x);
+  const pulledAt = (deg, slack) => { const a = into + (deg * Math.PI) / 180; return pullsTipAside(ply, end, at(-Math.cos(a), -Math.sin(a)), slack); }; // 0: along the neck, towards the body
+  assert([85, 100, 130, 180, -85, -100, -130].every(d => pulledAt(d)), '44i: aside or outwards it turns the neck');
+  assert([0, 25, 45, -25, -45].every(d => !pulledAt(d)), '44i: towards the neck it folds the tip over: a head');
+  assert(!pulledAt(70, 15) && pulledAt(70) && !pulledAt(50) && pulledAt(50, 45), '44i: a hand already on its way is believed for longer');
+  const flatEar = work([crease([-1, 0], [1, 0], 1)]).finalState.faces;
+  assert([0, 45, 90, 180].every(d => !pullsTipAside([topAt(flatEar, 0.9, -0.9)], at(1, -1), at(Math.cos(d * Math.PI / 180), Math.sin(d * Math.PI / 180)))), '44i: a square corner is not a slender tip');
+  assert(['en', 'ko'].every(l => UI_STRINGS[l].toastWayHint), '44i: and the hand is told so, in both languages');
+  console.log(`  [OK] ${crane.compiledSteps.length} steps from a blank sheet to a crane, each one as a hand would do it`);
 }
 
 console.log(`\nSUMMARY: ${passed} passed, ${failed} failed`);

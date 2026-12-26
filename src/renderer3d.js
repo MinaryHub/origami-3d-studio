@@ -623,7 +623,7 @@ function pointInScrPoly(px, py, pts) {
   return inside;
 }
 
-function distToSegmentSq2D(px, py, ax, ay, bx, by) {
+export function distToSegmentSq2D(px, py, ax, ay, bx, by) {
   const vx = bx - ax, vy = by - ay;
   const lenSq = vx * vx + vy * vy;
   if (lenSq < 1e-6) return (px - ax) * (px - ax) + (py - ay) * (py - ay);

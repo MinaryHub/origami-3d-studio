@@ -10,7 +10,7 @@
 // plus turning the whole sheet over        -> resolveTurnRelease
 // ============================================================================
 
-import { v3, sub, dot, cross, norm, worldToCamera, projectPoint, splitPolygonByPlane, polyArea3D, polyCentroid, convexOutline } from './math3d.js';
+import { v3, add, sub, scale, dot, cross, norm, worldToCamera, projectPoint, splitPolygonByPlane, polyArea3D, polyCentroid, convexOutline } from './math3d.js';
 
 const HF_DEG = 180 / Math.PI;
 
@@ -815,9 +815,10 @@ function mirrorOver(p, { x, y, dx, dy }) {
  * The same fold once more: a second ear like the first one, the back like the front. `S` is the spot
  * held on the face `held`; `done` are the folds made so far, the latest first, as { faces, p1, p2,
  * side, from }: the paper before the fold, its crease and, if known, the spot that was held then.
+ * Whoever holds an `edge` may take it anywhere along its length.
  * Returns the creases { a, b } that make S go the way its counterpart went.
  */
-export function twinCreases(S, held, done, byEdge = false) {
+export function twinCreases(S, held, done, edge = null) {
   const out = [];
   const [i0, i1, i2] = hfFaceTriangle(held) || [];
   if (i2 === undefined) return out;
@@ -841,9 +842,15 @@ export function twinCreases(S, held, done, byEdge = false) {
     if (beyond(was) > 0.02 && gap(mirrorOver(was, crease), S) < 0.03) continue; // this very fold took it here
     const all = faces.flatMap(f => f.pts);
     const tip = from || all.reduce((m, p) => (beyond(p) > beyond(m) ? p : m));
+    const isAlong = (p, axis) => {
+      const [a, b] = [edge.a, edge.b].map(q => put(inFrame(q, Q0, Q1, Q2), P0, P1, P2)).map(q => (axis ? mirrorOver(q, axis) : q));
+      const dx = b.x - a.x, dy = b.y - a.y, k = Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / (dx * dx + dy * dy || 1)));
+      return Math.hypot(a.x + dx * k - p.x, a.y + dy * k - p.y) < 0.03;
+    };
     for (const axis of [null, ...mirrorLines(all)]) {
       const like = axis ? mirrorOver(was, axis) : was;
-      const same = byEdge ? Math.abs(beyond(like) - beyond(tip)) < 0.03 && gap(like, tip) < 1.6 : gap({ ...like, z: 0 }, { x: tip.x, y: tip.y, z: 0 }) < 0.06;
+      const same = edge ? (Math.abs(beyond(like) - beyond(tip)) < 0.03 && gap(like, tip) < 1.6) || isAlong(tip, axis)
+        : gap({ ...like, z: 0 }, { x: tip.x, y: tip.y, z: 0 }) < 0.06;
       if (!same || beyond(like) < 0.05) continue;
       const [a, b] = [p1, p2].map(p => put(inFrame(axis ? mirrorOver(p, axis) : p, P0, P1, P2), Q0, Q1, Q2));
       const n = { x: -(b.y - a.y) / L, y: (b.x - a.x) / L }, off = (p) => (p.x - a.x) * n.x + (p.y - a.y) * n.y;
@@ -877,6 +884,22 @@ export function pullsOffPaper(sheet, S, { foot, u }, inside = false, most = null
   }, 0) / all;
   if (most !== null) return behind(foot) > most;
   return behind(S) > (inside || out > Math.sin(45 / HF_DEG) ? 0.52 : 0.6) || behind(foot) > 0.8;
+}
+
+/**
+ * A slender tip pulled aside is not folded lengthwise, it is to point another way. `sheet`: the faces
+ * in the hand, `S`: the tip held, `u`: the way back from the hand to it, `slack`: how many degrees off
+ * a right angle the pull may lean towards the paper.
+ */
+export function pullsTipAside(sheet, S, u, slack = 24) {
+  let axis = v3(0, 0, 0);
+  const ways = [];
+  for (const { pts } of sheet) {
+    axis = add(axis, scale(sub(polyCentroid(pts), S), polyArea3D(pts)));
+    for (const p of pts) if (Math.hypot(p.x - S.x, p.y - S.y, p.z - S.z) > 0.02) ways.push(norm(sub(p, S)));
+  }
+  axis = norm(axis);
+  return ways.length > 0 && ways.every(d => dot(d, axis) > Math.cos(25 / HF_DEG)) && -dot(axis, u) < Math.sin(slack / HF_DEG);
 }
 
 /** What a hand is likely to aim at: a corner or an edge at once, a quarter mark nobody sees hardly ever. */
@@ -1029,14 +1052,14 @@ export function ridgeOnPaper(line, faces, tol = 2e-3) {
   return { p1: v3(lo.p.x, lo.p.y, lo.p.z || 0), p2: v3(hi.p.x, hi.p.y, hi.p.z || 0) };
 }
 
-/** Is the finger moving along the ridge (rub) rather than away from it (lift the paper)? */
-export function isRubMotion(segs, dx, dy) {
+/** Is the finger moving along the ridge (rub) rather than away from it (lift the paper)? `along`: cosine of the angle allowed. */
+export function isRubMotion(segs, dx, dy, along = 0.8) {
   const L = Math.hypot(dx, dy);
   if (L < 1) return false;
   return (segs || []).some((s) => {
     const sx = s.s2.x - s.s1.x, sy = s.s2.y - s.s1.y;
     const sl = Math.hypot(sx, sy) || 1;
-    return Math.abs(dx * sx + dy * sy) / (L * sl) > 0.8;
+    return Math.abs(dx * sx + dy * sy) / (L * sl) > along;
   });
 }
 
