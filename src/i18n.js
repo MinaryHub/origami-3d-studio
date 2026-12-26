@@ -448,6 +448,11 @@ export const UI_STRINGS = {
     freeStepUnfoldLast: (lbl) => (lbl ? `Unfold (${lbl})` : 'Unfold Last Fold'),
     freeStepUnfoldLastDesc: 'Smoothly unfolds the most recent fold while keeping its crease mark.',
     freeStepUnfoldTech: 'Unfold',
+    freeStepStand: (deg) => `Stand Flap (${deg}°)`,
+    freeStepLayFlat: 'Lay Flap Flat',
+    freeStepDescStand: (deg) => `Raises the flap on its crease and leaves it standing at ${deg}°.`,
+    freeStepDescLayFlat: 'Lays the standing flap down flat again.',
+    freeStepTurnTech: 'Turn Flap',
     paperNames: {
       vermilion: 'Vermilion',
       celadon: 'Celadon',
@@ -1153,6 +1158,11 @@ export const UI_STRINGS = {
     freeStepUnfoldLast: (lbl) => (lbl ? `펼치기 (${lbl})` : '직전 접기 펼치기'),
     freeStepUnfoldLastDesc: '가장 최근에 접은 겹을 접기 자국을 유지한 채 부드럽게 펼칩니다.',
     freeStepUnfoldTech: '펼치기',
+    freeStepStand: (deg) => `날개 세우기 (${deg}°)`,
+    freeStepLayFlat: '날개 눕히기',
+    freeStepDescStand: (deg) => `날개를 접힌 선에서 들어 올려 ${deg}°로 세워 둡니다.`,
+    freeStepDescLayFlat: '세워 둔 날개를 다시 납작하게 눕힙니다.',
+    freeStepTurnTech: '날개 움직이기',
     paperNames: {
       vermilion: '홍지 (Vermilion)',
       celadon: '청자 (Celadon)',

@@ -10,7 +10,7 @@
 // plus turning the whole sheet over        -> resolveTurnRelease
 // ============================================================================
 
-import { v3, sub, dot, cross, worldToCamera, projectPoint, splitPolygonByPlane, polyArea3D } from './math3d.js';
+import { v3, sub, dot, cross, norm, worldToCamera, projectPoint, splitPolygonByPlane, polyArea3D, polyCentroid } from './math3d.js';
 
 const HF_DEG = 180 / Math.PI;
 
@@ -471,6 +471,10 @@ export function handPathSag(scr) {
 export function findPaperEdgeGrab(paperItems, sx, sy, radiusPx, cam, isHidden = null) {
   if (!Array.isArray(paperItems)) return null;
   let best = null;
+  const isUnder = ({ item }) => item.scrPts.reduce((odd, a, i, pts) => {
+    const b = pts[(i + 1) % pts.length];
+    return (a.y > sy) !== (b.y > sy) && sx < a.x + ((b.x - a.x) * (sy - a.y)) / (b.y - a.y) ? !odd : odd;
+  }, false);
   for (let i = paperItems.length - 1; i >= 0; i--) {
     const it = paperItems[i];
     if (it.isSpine || !it.origFace || it.isBendStrip) continue;
@@ -496,11 +500,14 @@ export function findPaperEdgeGrab(paperItems, sx, sy, radiusPx, cam, isHidden = 
       const px = a.x + dx * k, py = a.y + dy * k;
       const distPx = Math.hypot(sx - px, sy - py);
       if (distPx > radiusPx) continue;
-      // Nearest edge wins; for coincident edges in a stack the front-most sheet wins
-      if (best && distPx > best.distPx - 0.75) continue;
+      // Nearest edge wins; for coincident edges in a stack the front-most sheet wins, and where two
+      // flaps meet edge to edge the one under the finger
+      const meets = best && Math.abs(distPx - best.distPx) <= 0.75 && best.item !== it && !isUnder(best) && isUnder({ item: it });
+      if (best && !meets && distPx > best.distPx - 0.75) continue;
       if (isHidden && isHidden(px, py, it.layerKey)) continue;
       const s = paperK();
       best = {
+        item: it,
         distPx,
         kind: kinds[e],
         face: it.origFace,
@@ -513,6 +520,7 @@ export function findPaperEdgeGrab(paperItems, sx, sy, radiusPx, cam, isHidden = 
       };
     }
   }
+  if (best) delete best.item;
   return best;
 }
 
@@ -531,6 +539,13 @@ export function restingEdgeGrab(grab, drawnFaces, restFaces, viewSign = 1) {
   const len = (m, n) => Math.hypot(n.x - m.x, n.y - m.y, (n.z || 0) - (m.z || 0));
   const AB = len(A, B);
   if (AB < 1e-6) return grab;
+  // The flap on the other side of the edge, met there edge to edge, is not under the finger
+  const { uvs } = grab.face, mid = materialPointAt(restFaces, uvs.reduce((m, q) => ({ u: m.u + q.u / uvs.length, v: m.v + q.v / uvs.length }), { u: 0, v: 0 }));
+  const inward = (c) => {
+    const k = ((c.x - A.x) * (B.x - A.x) + (c.y - A.y) * (B.y - A.y) + ((c.z || 0) - (A.z || 0)) * ((B.z || 0) - (A.z || 0))) / (AB * AB);
+    return norm(v3(c.x - A.x - (B.x - A.x) * k, c.y - A.y - (B.y - A.y) * k, (c.z || 0) - (A.z || 0) - ((B.z || 0) - (A.z || 0)) * k));
+  };
+  const own = mid && inward(mid);
   let best = null;
   for (const f of restFaces) {
     if (!f?.uvs || f.uvs.length !== f.pts.length) continue;
@@ -539,7 +554,7 @@ export function restingEdgeGrab(grab, drawnFaces, restFaces, viewSign = 1) {
       const L = len(a, b);
       if (L < 1e-6 || len(a, P) + len(P, b) - L > 1e-4) continue;
       const along = Math.abs(((b.x - a.x) * (B.x - A.x) + (b.y - a.y) * (B.y - A.y) + ((b.z || 0) - (a.z || 0)) * ((B.z || 0) - (A.z || 0))) / (L * AB));
-      if (along < 0.9999) continue;
+      if (along < 0.9999 || (own && dot(inward(polyCentroid(f.pts)), own) < -0.5)) continue;
       if (!best || (f.layer || 0) * viewSign > (best.face.layer || 0) * viewSign) best = { face: f, a, b };
     }
   }
