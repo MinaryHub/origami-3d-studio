@@ -1273,6 +1273,20 @@ export function resolveTurnRelease({ yaw, pitch, startYaw, vx, vy, dx, flat = fa
 }
 
 /**
+ * Did the hand flick sideways over the paper? It lets go at full speed soon after it came down; who folds
+ * takes aim and slows down. `trail`: the places { x, y, t } of the hand since it came down, `now`: when it
+ * let go. Returns its speed in px/ms, to the right if positive, or 0.
+ */
+export function flickOver(trail, now) {
+  const from = trail[0], to = trail[trail.length - 1];
+  if (!from || now - from.t > 260 || Math.abs(to.x - from.x) <= 40) return 0;
+  // (it left its last place up to a moment before the screen could tell)
+  const p = [...trail].reverse().find(q => now - q.t >= 50) || from, ms = Math.max(8, now - 16 - p.t, to.t - p.t);
+  const vx = (to.x - p.x) / ms, vy = (to.y - p.y) / ms;
+  return Math.abs(vx) > 0.75 && Math.abs(vx) > Math.abs(vy) * 1.4 && vx * (to.x - from.x) > 0 ? vx : 0;
+}
+
+/**
  * A finger slips a few pixels while it is lifted, a mouse jolts when its button springs up. Once the
  * hand has come to rest, the paper follows small moves a moment later; if the hand lets go in the
  * meantime, the paper stays as it was shown. When the hand sets out again, the paper goes with it.

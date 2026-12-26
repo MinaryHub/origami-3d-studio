@@ -19,7 +19,7 @@ import {
   materialPointAt, materialUVOnFace, sampleMaterialPath, sampleHandFrames, trackSpotPath, pickCarryCorner,
   carriedFraction, projectHandPath, closestOnHandPath, trackHandSwing, handPathSag, findPaperEdgeGrab, restingEdgeGrab, collectFlatPaperLines,
   middleLineAlong, computeHandAlignTargets, snapStandingAngle, resolveHingeRelease, createCreaseRub,
-  advanceCreaseRub, rubbedSpans, ridgeOnPaper, isRubMotion, HAND_HOME_PITCH, resolveTurnRelease, deskVisibility,
+  advanceCreaseRub, rubbedSpans, ridgeOnPaper, isRubMotion, HAND_HOME_PITCH, resolveTurnRelease, flickOver, deskVisibility,
   swingRouteGap, trackFlapOpening, HAND_OPEN_REST_MS, trackCarry, carriesOver, shareOfSwing, liesAlike, readFlapPull, coverTest, edgesMeetingAt, marksAcross,
   pullsOffPaper, pullsTipAside, landingsAhead, snapDoubt, cleanPullTolerance, paperOutlineAngles, settleSpin,
   trackHandRest, thirdLineAlong, middlesAlong, cornerHalves, slantLandings, mirrorLines, halvingSpots, halfBeside, twinCreases, slideReach, swingUnderHand,
@@ -2713,6 +2713,14 @@ console.log('\n=== 33. Fold by Hand: Pinch, Align, Swing, Rub, Turn & Carry-Alon
   assert(turn({ yaw: -0.3, vx: 1.4, dx: 80 }).flipped, '33g: a flick turns it over');
   assert(Math.abs(turn({ yaw: -Math.PI - 1.2, startYaw: -Math.PI }).yaw + 2 * Math.PI) < 1e-9, '33g: and over again to the front');
   assert(turn({ yaw: -1.2, flat: false }) === null, '33g: a standing model stays as held');
+  // A flick lets go at full speed; a hand that folds, however quickly, slows down where it wants the paper
+  const strokeOf = (dx, dy, ms, ease = (u) => u) => Array.from({ length: Math.round(ms / 12) + 1 }, (_, i) => Math.min(ms, i * 12)).map(t => ({ x: 50 + dx * ease(t / ms), y: 80 + dy * ease(t / ms), t: 1000 + t }));
+  const minJerk = (u) => u ** 3 * (10 - 15 * u + 6 * u * u);
+  assert(flickOver(strokeOf(110, 12, 110), 1118) > 0.75 && flickOver(strokeOf(-90, -20, 100), 1112) < -0.75, '33g: a flick to either side');
+  assert(flickOver(strokeOf(110, 12, 110), 1190) === 0, '33g: not if the hand stopped before it let go');
+  assert(flickOver(strokeOf(30, 0, 40), 1048) === 0 && flickOver(strokeOf(90, 90, 110), 1118) === 0 && flickOver(strokeOf(0, 120, 110), 1118) === 0, '33g: nor a twitch, nor across or up the paper');
+  assert(flickOver(strokeOf(260, 0, 300), 1306) === 0 && flickOver([], 5) === 0, '33g: nor a long pull');
+  for (const ms of [170, 220, 250]) assert(flickOver(strokeOf(190, 20, ms, minJerk), 1000 + ms + 8) === 0, `33g: a quick fold is no flick (${ms} ms)`);
   assert(deskVisibility(desk) > 0.99 && deskVisibility(buildCamera(Math.PI, HAND_HOME_PITCH, 4.4)) > 0.99, '33g: desk under both sides');
   assert(deskVisibility(buildCamera(Math.PI / 2, 0, 4.4)) === 0, '33g: no desk when the sheet is held edge-on');
 
