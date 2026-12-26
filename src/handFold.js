@@ -1034,7 +1034,7 @@ export function layOnTable(faces, idx, at) {
 }
 
 /** What a hand is likely to aim at: a corner or an edge at once, a quarter mark nobody sees hardly ever. */
-const HAND_SNAP_DOUBT = { vertex: 0, scar: 0.1, twin: 0.15, edge: 0.2, center: 0.35, half: 0.35, marks: 0.7, intersect: 0.9, midpoint: 1.1, third: 1.2, slant: 1.8, clean: 2.2, faint: 2.2, quarter: 3.2, tenth: 3.5, face: 3.7 };
+const HAND_SNAP_DOUBT = { vertex: 0, scar: 0.1, twin: 0.15, edge: 0.2, center: 0.35, half: 0.35, tip: 0.5, marks: 0.7, intersect: 0.9, midpoint: 1.1, third: 1.2, slant: 1.8, clean: 2.2, faint: 2.2, quarter: 3.2, tenth: 3.5, face: 3.7 };
 
 /**
  * The places a hand on its way is likely to be headed for, the likeliest first. `S`: the spot held,

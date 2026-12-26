@@ -6,7 +6,7 @@
 // ============================================================================
 
 import { buildCamera, focalPixels, turnFlat, v3, add, sub, scale, dot, cross, norm, polyNormal, polyCentroid, polyArea3D, screenToPlane, worldToCamera, projectPoint, splitPolygonByPlane } from './math3d.js';
-import { BEND_FACE_BUDGET, compilePlanarTimeline, compilePlanarStep, computeSnapPoints, computeAngleBisectorTargets, getScaleTicks, analyzeLineFoldSides, createInitialPaper, paperAreaBySide, findHeldFace, reachPinchedPaper, foldsAsFarAs, sheetsLiftedWith, bodiesAtTip, bodiesBeside, sheetsBoundTo, foldVariants, isFlatPaper, analyzeGrabPoint, suggestGrabLayer, listSheetsAt, sheetAndCovers, sheetsOverlap, findUnfoldTargetForUV, uvPolyCentroid, withoutStep, foldedLast, stepsWithout, stepsWith, ridgesOfSheet } from './planarEngine.js';
+import { BEND_FACE_BUDGET, compilePlanarTimeline, compilePlanarStep, computeSnapPoints, computeAngleBisectorTargets, getScaleTicks, analyzeLineFoldSides, createInitialPaper, paperAreaBySide, findHeldFace, reachPinchedPaper, foldsAsFarAs, sheetsLiftedWith, bodiesAtTip, bodiesBeside, tipAxis, wanderingCreases, sheetsBoundTo, foldVariants, isFlatPaper, analyzeGrabPoint, suggestGrabLayer, listSheetsAt, sheetAndCovers, sheetsOverlap, findUnfoldTargetForUV, uvPolyCentroid, withoutStep, foldedLast, stepsWithout, stepsWith, ridgesOfSheet } from './planarEngine.js';
 import { ORIGAMI_CATALOG, PAPER_PRESETS } from './kinematicModels.js';
 import { renderOrigami3D, sheetsOverlap2D, drawDragBadge, renderCreasePattern2D, computeLayerThick, isScreenPointOccluded, distToSegmentSq2D, pick3DCreaseAtPoint, PAPER_PATTERNS } from './renderer3d.js';
 import { GifEncoder, createGifWorker } from './gifEncoder.js';
@@ -188,7 +188,7 @@ export function initOrigamiStudio() {
     dragUnfoldArc: null,
     dragLiveKey: '',
     dragRefAngle: 0,
-    dragAngleSnap: 0, // 0 = none, 45 = diagonal (45°/135°), 90 = edge-aligned (0°/90°), 22 = halfway between
+    dragAngleSnap: 0, // 0 = none, 45 = diagonal (45°/135°), 90 = edge-aligned (0°/90°), 22 = halfway between, 1 = a tip straight back
     dragMotion: '', // 'swing' | 'unfold' | 'fold' once the hand has clearly started one of them
     dragGrips: null, // flaps that meet in the pinched corner; the pull decides which one is held
     dragLegs: null, // separate bodies of paper that end side by side in the pinched tip
@@ -225,6 +225,7 @@ export function initOrigamiStudio() {
     dragPoints: null, // the points in sight that a held corner can land on
     dragHeldEdge: null, // the edge the paper is held by, if it is
     dragTable: null, // a standing or leaning flap laid out as if it lay on the table, and what it can be aimed at there
+    dragTurn: null, // the flaps that can still be turned about their root by the sheet in the hand
     dragAlignLine: null, // the line the held edge is currently lined up with
     dragGrabPairs: null, // unfold arcs through the exact spot the hand holds
     dragWayBack: null, // a closed tip that only opens once it is back where its fold took it from
@@ -1639,6 +1640,7 @@ export function initOrigamiStudio() {
     state.dragPoints = null;
     state.dragHeldEdge = null;
     state.dragTable = null;
+    state.dragTurn = null;
     state.dragAhead = [];
     state.dragAlignLine = null;
     state.dragGrabPairs = null;
@@ -1769,6 +1771,7 @@ export function initOrigamiStudio() {
         petal: 'Petal Fold',
         tuck: 'Tuck Fold',
         swivel: 'Swivel Fold',
+        reangle: 'Flap Turned',
       },
       ko: {
         valley: '계곡 접기',
@@ -1783,6 +1786,7 @@ export function initOrigamiStudio() {
         petal: '꽃잎 접기',
         tuck: '끼워 넣기',
         swivel: '회전 접기',
+        reangle: '날개 각도 바꾸기',
       },
     };
   }
@@ -1808,6 +1812,7 @@ export function initOrigamiStudio() {
       notPetal: 'toastBlockedNotPetal',
       noPocket: 'toastBlockedNoPocket',
       notPocket: 'toastBlockedNotPocket',
+      notFlap: 'toastBlockedNotFlap',
       notBoat: 'toastBlockedNotBoat',
     }[reason] || 'toastBlockedCollide';
   }
@@ -2937,12 +2942,21 @@ export function initOrigamiStudio() {
 
   /**
    * Angle snap: if the crease direction is near a multiple of 45° relative to the paper
-   * edge, return the snapped unit direction (with hysteresis), else null.
+   * edge, return the snapped unit direction (with hysteresis), else null. A slender tip
+   * is folded back along its own middle, `tip`, rather than square to one of its edges.
    */
-  function snapCreaseDirection(dir, pulledPx) {
+  function snapCreaseDirection(dir, pulledPx, tip = null) {
     const step = Math.PI / 4;
     const ang = Math.atan2(dir.y, dir.x) - state.dragRefAngle;
     const k = Math.round(ang / step);
+    if (tip !== null) {
+      const turn = Math.atan2(dir.y, dir.x) - tip - Math.PI / 2, aside = Math.abs(turn - Math.round(turn / Math.PI) * Math.PI);
+      const room = Math.min(8, cleanPullTolerance(pulledPx, { kept: state.dragAngleSnap === 1 })) * (1 - 0.5 * state.dragHurry);
+      if (aside < Math.abs(ang - k * step) - 0.01 && (aside * 180) / Math.PI <= room) {
+        const to = v3(-Math.sin(tip), Math.cos(tip), 0);
+        return { dir: dot(to, dir) < 0 ? scale(to, -1) : to, kind: 1, slack: room };
+      }
+    }
     // An edge pulled roughly straight should fold straight; the hand is never that exact
     const slack = cleanPullTolerance(pulledPx, { edge: state.dragByEdge && k % 4 === 0, kept: !!state.dragAngleSnap }) * (1 - 0.5 * state.dragHurry);
     if (Math.abs(ang - k * step) * 180 / Math.PI > slack) return null;
@@ -4426,6 +4440,7 @@ export function initOrigamiStudio() {
 
   /** Add the fold just made, unless it only put an opened flap back where it had been. */
   function addDraggedFold(step, endState, before) {
+    if (step.type === 'reangle') return addTurn(step, endState.faces);
     const { slid } = before || {}, at = slid ? before.steps.indexOf(slid) : -1;
     if (!before || !liesAlike(endState?.faces, before.faces)) {
       const was = slid && at < before.steps.length - 1 ? { ...slid, at } : slid;
@@ -4498,7 +4513,7 @@ export function initOrigamiStudio() {
         if (!sameDir) limit = radiusPx * (tg.isTwin ? 0.75 : 0.45);
       }
       const doubt = snapDoubt(tg.kind, d, tremor) - (tg.isTwin ? 0.8 : 0);
-      if (d < limit && (!best || doubt < best.doubt) && accept(tg)) best = { d, doubt, tg };
+      if (d < limit && (!best || doubt < best.doubt) && accept(tg, doubt)) best = { d, doubt, tg };
     }
     return best;
   }
@@ -4882,6 +4897,8 @@ export function initOrigamiStudio() {
     const S = state.dragStart;
     // A snap may nudge the crease, but not carry it off to another part of the paper
     const MINOR_SNAPS = new Set(['quarter', 'intersect', 'midpoint', 'tenth', 'face']);
+    const heldAt = state.dragPickedFaceUV ? findHeldFace(faces, [state.dragPickedFaceUV.u, state.dragPickedFaceUV.v]) : -1;
+    const tip = state.dragByEdge || heldAt < 0 ? null : tipAxis(faces, [heldAt, ...(state.dragLegs?.also || [])], S);
     const alignKinds = { scar: 'alignScar', center: 'center', marks: 'alignMarks', twin: 'twin', third: 'third', half: 'half', slant: 'slant' };
     const snapIdOf = (kind, x, y) => `${kind}:${x.toFixed(2)},${y.toFixed(2)}`;
     const toScr = (p) => projectPoint(worldToCamera(p, lastCam), w, h);
@@ -4915,7 +4932,7 @@ export function initOrigamiStudio() {
         // Lining edges up may turn a long crease a little about the place where it already is
         return !minor && off(crease.foot) <= room * 0.7 && dot(f.u, crease.u) > Math.cos((maxTurn * Math.PI) / 180);
       };
-      let ang = snapCreaseDirection(crease.dir, pulledPx);
+      let ang = snapCreaseDirection(crease.dir, pulledPx, tip);
       if (ang && !isNudge(creaseFromTip(S, lockToDir(X, ang.dir)), false, state.dragAngleSnap ? state.lastSnapId : '', ang.slack + 1)) ang = null;
 
       // Point-snap candidates vs angle snap. Folded models are dense with midpoints,
@@ -4925,16 +4942,21 @@ export function initOrigamiStudio() {
       // A corner lands on points; a held edge lands on lines (its grip point is arbitrary).
       const points = state.dragByEdge ? [] : findSnapCandidates(px, py, w, h, snapRadius, S, hurry < 0.5, false, state.dragPoints || state.snapPoints)
         .filter(({ sp }) => isNudge(creaseFromTip(S, v3(sp.x, sp.y, 0)), MINOR_SNAPS.has(sp.kind), snapIdOf(sp.kind, sp.x, sp.y)));
-      const align = findAlignTarget(px, py, w, h, snapRadius, tremor, ang,
-        (tg) => isNudge(creaseFromTip(S, v3(tg.x, tg.y, 0)), false, snapIdOf(alignKinds[tg.kind] || 'alignEdge', tg.x, tg.y), turnRoom * (tg.isTwin ? 1.5 : 1)));
-      const aim = { ang, target: null, line: null, doubt: Infinity };
+      // (a slender tip goes straight back unless some other place is the more likely one)
+      const clean = ang?.kind === 1 ? null : ang, aside = ang ? sub(X, lockToDir(X, ang.dir)) : null;
+      const byAngle = ang ? snapDoubt(clean ? 'clean' : 'tip', Math.hypot(aside.x, aside.y) * landScale, tremor) : Infinity, straight = clean ? Infinity : byAngle;
+      const turnsTip = (q) => !(Math.abs(dot(creaseFromTip(S, v3(q.x, q.y, 0))?.dir || ang.dir, ang.dir)) > Math.cos((1.2 * Math.PI) / 180));
+      const align = findAlignTarget(px, py, w, h, snapRadius, tremor, clean,
+        (tg, doubt) => isNudge(creaseFromTip(S, v3(tg.x, tg.y, 0)), false, snapIdOf(alignKinds[tg.kind] || 'alignEdge', tg.x, tg.y), turnRoom * (tg.isTwin ? 1.5 : 1))
+          && !(straight < doubt && turnsTip(tg)));
+      const aim = { ang, target: null, line: null, doubt: Infinity, byAngle };
       for (const { sp, d } of points) {
         // While the hand aims at a clean angle, a point that would turn the crease has to be hit squarely
-        const f = ang && creaseFromTip(S, v3(sp.x, sp.y, 0));
-        const turns = ang && !(f && Math.abs(dot(f.dir, ang.dir)) > Math.cos((1.2 * Math.PI) / 180));
+        const f = clean && creaseFromTip(S, v3(sp.x, sp.y, 0));
+        const turns = clean && !(f && Math.abs(dot(f.dir, clean.dir)) > Math.cos((1.2 * Math.PI) / 180));
         if (turns && d >= (withFinger() ? 12 : 9)) continue;
         const doubt = snapDoubt(sp.isFaint ? 'faint' : sp.kind, d, tremor) + (turns ? 1.5 : 0);
-        if (doubt < aim.doubt) Object.assign(aim, { doubt, target: sp });
+        if (doubt < aim.doubt && !(straight < doubt && turnsTip(sp))) Object.assign(aim, { doubt, target: sp });
       }
       if (align && align.doubt < aim.doubt) {
         Object.assign(aim, { doubt: align.doubt, target: { kind: alignKinds[align.tg.kind] || 'alignEdge', x: align.tg.x, y: align.tg.y }, line: align.tg.line });
@@ -4967,7 +4989,8 @@ export function initOrigamiStudio() {
       const across = firm?.ang && firm.ang.kind !== 22 ? lockToDir(X, firm.ang.dir) : null;
       const acrossAt = across && toScr(across);
       for (const other of [firm, across && readAim(across, acrossAt.x, acrossAt.y)]) {
-        if (other?.target && other.doubt + 1.2 < (aim?.doubt ?? Infinity)) aim = { ...other, doubt: other.doubt + 1.2 };
+        // (the corner itself comes along at a clean angle: that says something, too)
+        if (other?.target && other.doubt + 1.2 < Math.min(aim?.doubt ?? Infinity, aim?.byAngle ?? Infinity)) aim = { ...other, doubt: other.doubt + 1.2 };
       }
       if (firm?.ang && aim && !aim.target && !aim.ang) aim.ang = firm.ang;
     }
@@ -4977,6 +5000,125 @@ export function initOrigamiStudio() {
       kind: on ? creaseAngleKind(creaseFromTip(S, on)) : 0, id: on ? snapIdOf(target.kind, target.x, target.y) : '',
       ahead: on ? [] : landingsAhead(S, X, [...(state.dragByEdge ? [] : state.dragPoints || state.snapPoints), ...(state.dragAlignTargets || [])]),
     };
+  }
+
+  /** Flaps the held sheet belongs to that can still be drawn to another angle, with their roots seen from the hand. */
+  function turnsInHand(faces, uv) {
+    const known = state.dragTurn, S = state.dragStart;
+    if (known && known.of === faces && known.uv === uv && known.S === S) return known;
+    const from = state.dragPressPt || S, far = (p, q) => Math.hypot(p.x - q.x, p.y - q.y);
+    const areaOf = (list) => list.reduce((sum, f) => sum + polyArea3D(f.pts), 0), all = areaOf(faces);
+    const ways = wanderingCreases(faces, findHeldFace(faces, [uv.u, uv.v])).filter(c => c.pivot).flatMap(c => {
+      const own = [...c.moving].map(i => faces[i]), pts = own.flatMap(f => f.pts), length = Math.max(...pts.map(p => far(p, c.pivot))), arm = far(S, c.pivot);
+      // Nobody turns a flap close to its root or by its crease, or the whole model by one of its flaps …
+      if (arm < Math.max(0.12, length * 0.35) || Math.abs(dot(sub(S, c.pivot), c.inward)) < arm * 0.25 || areaOf(own) > all * 0.5) return [];
+      // … and only a slender one points somewhere
+      const offLine = (p) => handAngleBetween(p.x - c.pivot.x, p.y - c.pivot.y, S.x - c.pivot.x, S.y - c.pivot.y);
+      return pts.some(p => far(p, c.pivot) > length * 0.5 && offLine(p) > 40) ? [] : [{ crease: c, isEnd: arm > length * 0.6, good: 0, stuck: 0 }];
+    });
+    return state.dragTurn = { of: faces, uv, S, from, ways, on: null };
+  }
+
+  /** The step that turns a flap: its crease goes from `hinge` to the line p1-p2. */
+  function turnStep({ p1, p2, hinge: [a, b], heldUV }) {
+    const between = Math.atan2((b[0] - a[0]) * (p2[1] - p1[1]) - (b[1] - a[1]) * (p2[0] - p1[0]), (b[0] - a[0]) * (p2[0] - p1[0]) + (b[1] - a[1]) * (p2[1] - p1[1]));
+    const deg = Math.round(Math.abs(Math.atan(Math.tan(between))) * 360 / Math.PI), { label, labelKo, ...step } = namedFold({ type: 'reangle', p1, p2, hinge: [a, b], heldUV, angleDeg: 180, foldDir: 'valley', layerScope: 'top' }, 'reangle');
+    return { ...step, label: `${label} · ${deg}°`, labelEn: `${label} · ${deg}°`, labelKo: `${labelKo} · ${deg}°` };
+  }
+
+  /** Turned once more it is still one turn: a single step says where the flap points, and Undo knows where it pointed before. */
+  function addTurn(step, faces) {
+    const { freeSteps: steps, freePaper } = state, last = steps[steps.length - 1];
+    if (last?.type === 'reangle') {
+      const { note, was, ...first } = last, whole = turnStep({ ...step, hinge: first.hinge, heldUV: first.heldUV });
+      const joined = compilePlanarStep(compilePlanarTimeline(freePaper, steps.slice(0, -1)).finalState, whole);
+      if (!joined.blocked && liesAlike(joined.endState.faces, faces)) {
+        state.freeSteps = steps.slice(0, -1);
+        if (addFreeStep({ ...whole, ...(note ? { note } : {}), was: last }, 0, true) !== false) return true;
+        state.freeSteps = steps;
+        rebuildCompiledTimeline();
+      }
+    }
+    return addFreeStep(step, 0, true);
+  }
+
+  /** This flap turned about its root by `turn`, or as far as it goes that way: { angle, step, compiled, p1, p2, limited }, or null. */
+  function turnFlapBy(base, uv, way, turn) {
+    const { pivot: A, dir, ends } = way.crease, side = Math.sign(turn);
+    if (Math.abs(turn) < 0.02 || way.stuck === side) return null;
+    const at = (angle) => {
+      const [c, s] = [Math.cos(angle / 2), Math.sin(angle / 2)], along = v3(dir.x * c - dir.y * s, dir.x * s + dir.y * c, 0);
+      const p1 = sub(A, scale(along, 1.6)), p2 = add(A, scale(along, 1.6));
+      const step = turnStep({ p1: [p1.x, p1.y], p2: [p2.x, p2.y], hinge: ends.map(p => [p.x, p.y]), heldUV: [uv.u, uv.v] });
+      const compiled = compilePlanarStep(base, step);
+      return compiled.blocked ? null : { angle, step, compiled, p1, p2, limited: '' };
+    };
+    let got = at(turn);
+    if (!got) {
+      // Something is in the way: as far as it goes, from where it was a moment ago
+      let [lo, hi] = [way.good * side > 0 && Math.abs(way.good) < Math.abs(turn) ? way.good : 0, turn];
+      for (let i = 0; i < 4 && Math.abs(hi - lo) > 0.02; i++) {
+        const next = at((lo + hi) / 2);
+        if (next) [got, lo] = [next, next.angle];
+        else hi = (lo + hi) / 2;
+      }
+      got ||= lo ? at(lo) : null;
+      if (got) got.limited = 'blocked';
+      else way.stuck = side;
+    }
+    if (got) way.good = got.angle;
+    return got;
+  }
+
+  /**
+   * The end of a neck or a tail led about its root: the whole flap turns and its crease goes along, also
+   * if other folds were made since. True if that is what the hand does.
+   */
+  function turnPinchedFlap(rawPt, pxScale) {
+    const { dragStart: S, dragPickedFaceUV: uv } = state, base = state.compiledPlanar.finalState;
+    if (!uv || state.dragAltFree || state.dragPicked) return false;
+    const held = turnsInHand(base.faces, uv), { from, on } = held, pulled = Math.hypot(rawPt.x - from.x, rawPt.y - from.y);
+    const meant = held.ways.map(way => {
+      const A = way.crease.pivot, a = [from.x - A.x, from.y - A.y], b = [rawPt.x - A.x, rawPt.y - A.y];
+      // Along the arc about its root the end is turned, straight back along itself it is folded over
+      const off = Math.abs(Math.hypot(...a) - Math.hypot(...b)) / (pulled || 1), room = way.isEnd || state.dragInside ? 0.55 : state.dragOutwards ? 0.7 : 0;
+      return { way, off: way === on ? off * 0.77 : off, room, reach: Math.hypot(...b), turn: Math.atan2(a[0] * b[1] - a[1] * b[0], a[0] * b[0] + a[1] * b[1]) };
+    }).filter(q => q.off < q.room).sort((p, q) => p.off - q.off);
+    const key = [uv.u, uv.v, rawPt.x, rawPt.y].map(v => v.toFixed(4)).join('|');
+    if (held.key !== key || !held.shown) {
+      let best = null;
+      for (const { way, reach, turn: free } of meant) {
+        // (an even angle between flap and body is easy to hit)
+        const { bent } = way.crease, step = Math.PI / 12, even = bent === null ? free : Math.round((bent + free) / step) * step - bent;
+        const isEven = bent !== null && Math.abs(even - free) * Math.min(1.2 * reach * pxScale, 400) < (withFinger() ? 12 : 9);
+        const got = turnFlapBy(base, uv, way, isEven ? even : free);
+        if (got && (!best || !got.limited || Math.abs(got.angle) > Math.abs(best.got.angle))) best = { way, got, even: isEven && !got.limited ? Math.round((bent + even) / step) : null };
+        if (got && !got.limited) break;
+      }
+      Object.assign(held, { key, shown: best });
+    }
+    held.on = held.shown?.way || null;
+    if (!held.shown || !meant.length) {
+      held.shown = null;
+      return false;
+    }
+    const { way: { crease: { pivot: A } }, got, even } = held.shown, [c, s] = [Math.cos(got.angle), Math.sin(got.angle)], w = sub(S, A);
+    const landing = v3(A.x + w.x * c - w.y * s, A.y + w.x * s + w.y * c, 0), id = even === null ? '' : `turn:${even}`;
+    const shortPx = Math.hypot(landing.x - rawPt.x, landing.y - rawPt.y) * pxScale;
+    if (got.limited && !state.dragPlaced?.limited) triggerHaptic([10, 30, 10]);
+    if (id && state.lastSnapId !== id) {
+      triggerHaptic(8);
+      paperAudio.snapTick();
+    }
+    markAhead([]);
+    Object.assign(state, {
+      dragPlaced: { p1: got.p1, p2: got.p2, landing, step: got.step, limited: got.limited, turned: got.angle, shortPx },
+      dragLiveCompiled: got.compiled, dragLiveKey: key, dragLiveStep: got.step, dragCurrent: landing, dragCrease: got.compiled.evaluate(1).guides[0] || null, dragMirrorCrease: null, dragAlignLine: null,
+      lastSnapId: id, dragSnapped: !!id, dragAngleSnap: 0, dragOutwards: false, dragCancelZone: false, dragEdgeOn: false, dragLimited: got.limited, dragBlocked: '', dragSheets: null,
+      dragSnapLabel: got.limited && shortPx > 16 ? t('foldStopLabel') : `${t('pullTurnLabel')} · ${Math.round(Math.abs(got.angle) * 180 / Math.PI)}°`,
+      dragProgress: 0.999,
+    });
+    return true;
   }
 
   /** Make a new fold with the pinched paper: the crease lies halfway between corner and finger. */
@@ -5079,6 +5221,7 @@ export function initOrigamiStudio() {
     }
     // Back where the finger came down nothing is folded, also if that was a little beside the corner
     const hasReturned = !slid && !state.settle && gone < (withFinger() ? 9 : 7);
+    if (isHandMode() && !slid && !tilt && freeCrease && !hasReturned && uiTool === uiDir && foldAngle === 180 && !mirror && !isWholeStackGrip() && turnPinchedFlap(rawPt, pxScale)) return;
     if (targetDist < minDrag || hasReturned || state.dragOutwards) {
       state.dragAngleSnap = 0;
       state.dragSnapLabel = '';
@@ -5102,7 +5245,7 @@ export function initOrigamiStudio() {
     const fold = aimAt ? creaseTo(lift(aimAt)) : freeCrease;
     if (newAngleKind && state.dragAngleSnap !== newAngleKind) clicks = true;
     state.dragAngleSnap = newAngleKind;
-    if (newAngleKind && !state.dragAlignLine) labelKeys.push({ 45: 'snapAngle45', 22: 'snapAngle22' }[newAngleKind] || 'snapAngle90');
+    if (newAngleKind && !state.dragAlignLine) labelKeys.push({ 45: 'snapAngle45', 22: 'snapAngle22', 1: 'snapAngleTip' }[newAngleKind] || 'snapAngle90');
     // Sheets joined to the picked one where the hand holds it have to come along
     const joined = state.dragPicked && (state.dragSheets || []).some(m => !state.dragPicked.sheet.includes(findHeldFace(state.compiledPlanar.finalState.faces, m)));
     const pickedLabel = (lang) => (state.dragPicked && state.dragScopeMode !== 'all'
@@ -5796,6 +5939,7 @@ export function initOrigamiStudio() {
       dragPoints: state.dragPoints,
       dragHeldEdge: state.dragHeldEdge,
       dragTable: state.dragTable,
+      dragTurn: state.dragTurn,
       dragMotion: 'fold',
       dragPicked: state.dragPicked,
       dragKeep: state.dragKeep,
@@ -9104,6 +9248,8 @@ export function initOrigamiStudio() {
           textEl.textContent = t('bannerDragUnfoldActive');
         } else if (state.dragSlid && !state.dragLiveCompiled?.blocked) {
           textEl.textContent = t(withFinger() ? 'bannerSlideMobile' : 'bannerSlide');
+        } else if (state.dragPlaced?.turned) {
+          textEl.textContent = t('bannerTurn');
         } else {
           const note = state.dragLiveCompiled?.physicsNote;
           const blockedNote = state.dragLiveCompiled?.blocked;

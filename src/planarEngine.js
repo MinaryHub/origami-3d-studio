@@ -952,11 +952,10 @@ function goOverSomeWay(baseState, step, tip, n, q, list, goesOver) {
 const middleOfFace = ({ uvs }) => [uvs.reduce((a, c) => a + c.u, 0) / uvs.length, uvs.reduce((a, c) => a + c.v, 0) / uvs.length];
 
 /**
- * Separate bodies of paper that end side by side in the tip `pt`, like the two legs of a bird base:
- * from one side to the other, the sheets of each (indices) and the angles between which it lies
- * there, measured from the direction `mid`. Null if all of it is one body.
+ * The bodies of paper that end in the spot `pt`, from one side to the other: the sheets of each
+ * (indices) and the angles between which it lies there, measured from the direction `mid`.
  */
-export function bodiesAtTip(faces, pt) {
+function bodiesAt(faces, pt) {
   const isAt = (p) => Math.hypot(p.x - pt.x, p.y - pt.y, (p.z || 0) - (pt.z || 0)) < 0.012;
   const arms = [];
   faces.forEach((f, i) => {
@@ -969,7 +968,6 @@ export function bodiesAtTip(faces, pt) {
     const a = arm(1), b = arm(-1);
     if (a !== null) arms.push({ i, a, b });
   });
-  if (arms.length < 2) return null;
   const sum = (fn) => arms.reduce((s, { a, b }) => s + fn(a) + fn(b), 0);
   const mid = Math.atan2(sum(Math.sin), sum(Math.cos));
   const off = (a) => Math.atan2(Math.sin(a - mid), Math.cos(a - mid));
@@ -988,7 +986,20 @@ export function bodiesAtTip(faces, pt) {
     bodies.push({ sheets: body.map(x => x.i), from: Math.min(...at), to: Math.max(...at) });
   }
   bodies.sort((x, y) => x.from + x.to - y.from - y.to);
-  return bodies.length > 1 && bodies.every(b => b.from > -1.8 && b.to < 1.8) ? { mid, bodies } : null;
+  return { mid, bodies };
+}
+
+/** Separate bodies of paper that end side by side in the tip `pt`, like the two legs of a bird base; null if all of it is one body. */
+export function bodiesAtTip(faces, pt) {
+  const ends = bodiesAt(faces, pt);
+  return ends.bodies.length > 1 && ends.bodies.every(b => b.from > -1.8 && b.to < 1.8) ? ends : null;
+}
+
+/** The angle at which the tip `pt` of the flap with the sheets `held` runs back along its own middle; null where it is too blunt to have one. */
+export function tipAxis(faces, held, pt) {
+  const { mid, bodies } = bodiesAt(faces, pt), own = bodies.filter(b => b.sheets.some(i => held.includes(i)));
+  const from = Math.min(...own.map(b => b.from)), to = Math.max(...own.map(b => b.to));
+  return own.length && to - from > 0.05 && to - from < 2 ? mid + (from + to) / 2 : null;
 }
 
 /** Those of the bodies at a tip that lie beside the one `sheet` belongs to, with the angle at which the two part. */
@@ -2194,6 +2205,7 @@ function stackRules(faces) {
     }
   }
   const through = [], nests = [], swaps = [];
+  let narrow = false;
   for (const r of edges) {
     for (let k = 0; k < faces.length; k++) {
       if (k === r.i || k === r.j || !boxesMeet(r.box, pieces[k].box, 5e-3) || !coplanar(r.i, k)) continue;
@@ -2209,9 +2221,15 @@ function stackRules(faces) {
       const from = Math.max(0, Math.min(t0, t1)), to = Math.min(r.len, Math.max(t0, t1));
       if (to - from < 0.012) continue;
       // On one line where they run side by side? (Further out, two long edges may drift apart.)
-      const away = (t) => dist(add(q.a, scale(q.d, (t - t0) / (t1 - t0) * q.len)), add(r.a, scale(r.d, t))) > 3e-3;
-      if (away(from) || away(to)) continue;
-      const qi = Math.sign(dot(sub(meta[q.i].c, r.a), r.m)), qj = Math.sign(dot(sub(meta[q.j].c, r.a), r.m));
+      const away = Math.max(...[from, to].map(t => dist(add(q.a, scale(q.d, (t - t0) / (t1 - t0) * q.len)), add(r.a, scale(r.d, t)))));
+      if (away > 3e-3) continue;
+      const same = Math.sign(dot(q.m, r.m)), qi = q.si * same, qj = q.sj * same;
+      // A sliver that ends between the two lines does not meet the paper beyond the other one
+      const beyond = (k, side, { a, m }) => faces[k].pts.some(p => side * dot(sub(p, a), m) > 1e-4);
+      if (away > 1e-4 && !(beyond(r.i, r.si * same, q) && beyond(r.j, r.sj * same, q) && beyond(q.i, qi, r) && beyond(q.j, qj, r))) {
+        narrow = true;
+        continue;
+      }
       if (r.si === r.sj && qi === qj) {
         if (qi === r.si) nests.push([r.i, r.j, q.i, q.j]);
       } else if (r.si === r.sj) through.push([qi === r.si ? q.i : q.j, r.i, r.j]);
@@ -2219,7 +2237,7 @@ function stackRules(faces) {
       else swaps.push(qi === r.si ? [r.i, r.j, q.i, q.j] : [r.i, r.j, q.j, q.i]);
     }
   }
-  return { through, nests, swaps, flat, edges, pieces, coplanar };
+  return { through, nests, swaps, flat, edges, pieces, coplanar, narrow };
 }
 
 /**
@@ -2228,8 +2246,8 @@ function stackRules(faces) {
  * every sheet is followed along a short cut across both ridges, from fold to fold, until it leaves
  * the cut: how it is joined there is what must be possible.
  */
-function closeStackRules(faces) {
-  const rules = stackRules(faces), { edges, pieces, coplanar } = rules, HALF = 0.025;
+function closeStackRules(faces, rules = stackRules(faces)) {
+  const { edges, pieces, coplanar } = rules, HALF = 0.025;
   const folds = edges.filter(r => r.si === r.sj && r.len > 0.05);
   const cutAt = (r, X) => {
     const sideOf = [0, 1], meet = [];
@@ -2298,8 +2316,14 @@ const interleaves = (L, [i, j, p, q]) => {
 const swapsSides = (L, [i, j, p, q]) => (L[i] - L[p] > LAYER_EPS && L[j] - L[q] < -LAYER_EPS)
   || (L[i] - L[p] < -LAYER_EPS && L[j] - L[q] > LAYER_EPS);
 
+/** stackRules, with a closer look where slivers leave something open. */
+function orderRules(faces) {
+  const rules = stackRules(faces);
+  return rules.narrow ? closeStackRules(faces, rules) : rules;
+}
+
 /** Is the stacking order impossible for real paper? */
-export function stackOrderBroken(faces, rules = stackRules(faces)) {
+export function stackOrderBroken(faces, rules = orderRules(faces)) {
   const backwards = countedBackwards(faces);
   const L = faces.map((f, i) => (backwards?.[i] ? -f.layer : f.layer));
   return rules.through.some(r => liesBetween(L, r))
@@ -2313,7 +2337,7 @@ export function stackOrderBroken(faces, rules = stackRules(faces)) {
  * away from it, the others keep their order. `above` lists [upper, lower] face pairs the
  * technique insists on. Returns the new heights, or null when real paper has no such order.
  */
-function settleSheets(faces, loose, above = [], accept = null, rules = stackRules(faces)) {
+function settleSheets(faces, loose, above = [], accept = null, rules = orderRules(faces)) {
   // One unfolded sheet moves as one unit
   const unit = faces.map((_, i) => i);
   const root = (i) => (unit[i] === i ? i : (unit[i] = root(unit[i])));
@@ -3179,6 +3203,118 @@ function petalPocket(baseState, { p1, axis, inward, lift, angleDeg, eligible, pr
   }
   return { ...done, gaveWay, sides: folding.length };
 }
+
+/** The ridges of flat paper by the line they lie on, longest first: { a, d, ridges: [{ i, j, a, b, m }] }, `m` pointing to where both sheets lie. */
+function ridgeLines(faces) {
+  const { c } = factsOf(faces), ridges = [], lines = [];
+  jointsOf(faces).forEach((list, i) => {
+    for (const [j, runs] of list) {
+      for (const { a, b, len } of j > i ? runs : []) {
+        if (len < 0.012) continue;
+        const d = scale(sub(b, a), 1 / len), m = cross(Z_UP, d), [si, sj] = [i, j].map(k => Math.sign(dot(sub(c[k], a), m)));
+        if (si === sj) ridges.push({ i, j, a, b, d, len, m: scale(m, si) });
+      }
+    }
+  });
+  for (const r of ridges.sort((p, q) => q.len - p.len)) {
+    const line = lines.find(q => liesAlong(q, r));
+    if (line) line.ridges.push(r); else lines.push({ a: r.a, d: r.d, ridges: [r] });
+  }
+  return lines;
+}
+const liesAlong = ({ a, d }, r) => [r.a, r.b].every(p => Math.abs(dot(sub(p, a), cross(Z_UP, d))) < 4e-3);
+
+/** How high a sheet of flat paper lies, counted from below. */
+const heightOf = (f) => (upOf(f).z < 0 ? -f.layer : f.layer);
+
+/**
+ * The creases that can still wander although other folds were made since: where a flap leaves the body
+ * across one line, some of its sheets over the body and some under it, like the neck of a swan once the
+ * body was folded in half. It cannot be folded back, but it can be drawn up: strips of paper on both sides
+ * of the crease change over. For the sheet `held`, the smallest flap first, each as { at, dir, inward,
+ * ends, pivot, bent, moving, pairs }: the crease with its ends, the side of it where all the paper lies,
+ * the place where the ridge of the flap meets it, the angle there between flap and body (null if there is
+ * no such place), the sheets of the flap and how they hang on the body.
+ */
+export function wanderingCreases(faces, held) {
+  if (held < 0 || !isFlatPaper(faces)) return [];
+  const joints = jointsOf(faces), lines = ridgeLines(faces), out = [];
+  const sheets = flatSheets(faces); // (a strip that has changed over is still one with the sheet beside it)
+  for (const line of lines) {
+    const moving = new Set([held]);
+    for (const k of moving) for (const [j, runs] of joints[k]) if (!runs.every(r => liesAlong(line, r))) moving.add(j);
+    if (moving.size === faces.length) continue;
+    const pairs = line.ridges.filter(r => moving.has(r.i) !== moving.has(r.j))
+      .map(({ i, j, a, b, m }) => (moving.has(i) ? { own: i, body: j, a, b, m } : { own: j, body: i, a, b, m }));
+    const isOver = pairs.map(q => heightOf(faces[q.own]) > heightOf(faces[q.body]));
+    if (new Set(isOver).size < 2 || pairs.some(q => dot(q.m, pairs[0].m) < 0.99)) continue;
+    // (a sheet that runs on flat across the line is held by it)
+    if ([...moving].some(k => [...joints[k]].some(([j, runs]) => !moving.has(j) && runs.some(r => r.len >= 0.012 && !pairs.some(q => q.own === k && q.body === j))))) continue;
+    const along = pairs.flatMap(q => [q.a, q.b]).map(p => dot(sub(p, line.a), line.d)), spot = (k) => add(line.a, scale(line.d, k));
+    const ends = [spot(Math.min(...along)), spot(Math.max(...along))];
+    // The ridges that join a sheet over the body to one under it, on the flap and on the body
+    const backOf = (side) => {
+      const [over, under] = [true, false].map(want => new Set(pairs.filter((_, k) => isOver[k] === want).map(q => sheets[q[side]])));
+      return lines.flatMap(q => (q === line ? [] : q.ridges)).filter(({ i, j }) => [[i, j], [j, i]].some(([p, q]) => over.has(sheets[p]) && under.has(sheets[q]) && moving.has(p) === (side === 'own') && moving.has(q) === (side === 'own')))
+        .map(({ a, b }) => (Math.abs(dot(sub(a, line.a), pairs[0].m)) < 4e-3 ? [a, b] : [b, a])).find(([a]) => Math.abs(dot(sub(a, line.a), pairs[0].m)) < 4e-3);
+    };
+    const [pivot, back] = backOf('own') || [], [root, rest] = backOf('body') || [];
+    // (the angle between the backs of the two: how far the flap stands off the body)
+    const bent = pivot && root && dist(pivot, root) < 0.012 ? Math.atan2(cross(sub(rest, root), sub(back, pivot)).z, dot(sub(rest, root), sub(back, pivot))) : null;
+    out.push({ at: line.a, dir: line.d, inward: pairs[0].m, ends, pivot: pivot || null, bent, moving, pairs });
+  }
+  return out.sort((p, q) => p.moving.size - q.moving.size);
+}
+
+/**
+ * That flap with its crease along another line: `o` lies on it, `n` points to the body. Every sheet is
+ * still one piece: what lay between the two lines goes over to the other side, the flap turns along.
+ * `ridge`: spots all along the crease in its new place.
+ */
+function creaseMoved(faces, { at, inward, moving, pairs }, o, n) {
+  const mirror = (q, m) => (p) => sub(p, scale(m, 2 * dot(sub(p, q), m)));
+  const across = mirror(at, inward), anew = mirror(o, n), turned = (p) => anew(across(p));
+  // (on the flap, where it lies now, the new line runs like this)
+  const seen = { o: across(o), n: sub(n, scale(inward, 2 * dot(n, inward))) };
+  const cuts = faces.map((f, i) => {
+    const cut = moving.has(i) ? cutAlong(f, seen.o, seen.n) : cutAlong(f, o, n);
+    return moving.has(i) ? { goes: cut.ahead, stays: cut.behind, crease: cut.crease } : { goes: cut.behind, stays: cut.ahead, crease: cut.crease };
+  });
+  const joined = (a, b) => {
+    let len = 0;
+    forEachUVSeam(a, b, (e, lo, hi) => { len += dist(a.pts[e], a.pts[(e + 1) % a.pts.length]) * (hi - lo); });
+    return len > 2e-3;
+  };
+  const gone = new Map();
+  for (const { own, body } of pairs) {
+    for (const [i, j] of [[own, body], [body, own]]) {
+      if (cuts[i].goes && !gone.has(i) && joined(cuts[i].goes, faces[j])) gone.set(i, { height: heightOf(faces[j]), up: upOf(faces[j]) });
+    }
+  }
+  const { n: facing } = factsOf(faces);
+  for (const [i, { height, up }] of gone) {
+    for (const j of jointsOf(faces)[i].keys()) {
+      if (gone.has(j) || moving.has(j) !== moving.has(i) || !cuts[j].goes || !joined(cuts[i].goes, cuts[j].goes)) continue;
+      // Behind a ridge the stack is counted the other way round over there
+      const isRidge = uvTurn(faces[i]) * facing[i].z * uvTurn(faces[j]) * facing[j].z < 0;
+      gone.set(j, { height: isRidge ? height - (heightOf(faces[j]) - heightOf(faces[i])) : height, up });
+    }
+  }
+  const pieces = [], creases = [], ridge = [];
+  const put = (part, place, height, up, isMoving) => pieces.push({ pts: place ? part.pts.map(place) : part.pts, uvs: part.uvs, layer: up.z < 0 ? -height : height, up, ...(isMoving ? { moving: true } : {}) });
+  faces.forEach((f, i) => {
+    const go = gone.get(i), isOwn = moving.has(i), height = heightOf(f), rest = go ? cuts[i].stays : f;
+    if (rest) put(rest, isOwn ? turned : null, height, upOf(f), isOwn);
+    if (!go) return;
+    put(cuts[i].goes, isOwn ? across : anew, go.height, go.up, true);
+    ridge.push(...pieces[pieces.length - 1].pts.filter(p => Math.abs(dot(sub(p, o), n)) < 1e-6));
+    if (rest && cuts[i].crease) creases.push({ ...cuts[i].crease, type: (isOwn ? height > go.height : go.height > height) ? 'valley' : 'mountain' });
+  });
+  return { pieces, creases, ridge };
+}
+
+/** Which way round a sheet's outline runs on the unfolded paper. */
+const uvTurn = ({ uvs }) => Math.sign(uvs.reduce((sum, p, i) => { const q = uvs[(i + 1) % uvs.length]; return sum + p.u * q.v - q.u * p.v; }, 0));
 
 /**
  * The crease of a fold just made, folded another way: the tip pushed in between the sheets of its flap
@@ -4142,6 +4278,36 @@ function compilePlanarStepRaw(baseState, step) {
       return done;
     }
     // If only 1 layer exists on `side`, fall through gracefully to standard Valley/Mountain fold
+  }
+
+  // A flap drawn to another place together with its crease, though that was folded long ago
+  if (type === 'reangle') {
+    const { faces } = baseState, [q1, q2] = (step.hinge || []).map(q => v3(q[0], q[1], 0));
+    const o = v3(step.p1[0], step.p1[1], 0), axis = norm(sub(v3(step.p2[0], step.p2[1], 0), o));
+    const farOff = ({ ends: [a, b] }) => (q1 && q2 ? Math.min(Math.max(dist(a, q1), dist(b, q2)), Math.max(dist(a, q2), dist(b, q1))) : 0);
+    const crease = wanderingCreases(faces, findHeldFace(faces, step.heldUV)).filter(c => farOff(c) < 0.05).sort((a, b) => farOff(a) - farOff(b))[0];
+    const { at, inward } = crease || {}, across = cross(Z_UP, axis), n = crease && (dot(across, inward) < 0 ? scale(across, -1) : across);
+    const turn = crease ? Math.atan2(cross(inward, n).z, dot(inward, n)) : 0, aside = crease ? dot(sub(o, at), inward) : 0;
+    if (!crease || (Math.abs(turn) < 2e-3 && Math.abs(aside) < 2e-3)) {
+      return { evaluate: () => ({ faces, creases: baseState.creases, guides: [] }), endState: clonePaperState(baseState), physicsNote: '', blocked: 'notFlap' };
+    }
+    // The crease wanders about the place where the two lines meet, or straight across
+    const hub = Math.abs(turn) > 1e-3 ? add(o, scale(axis, -dot(sub(o, at), inward) / dot(axis, inward))) : null;
+    const lineAt = (e) => (hub ? [hub, rotateAroundAxis(inward, ORIGIN, Z_UP, turn * e)] : [add(at, scale(inward, aside * e)), inward]);
+    const { creases, ridge } = creaseMoved(faces, crease, ...lineAt(1)), along = ridge.map(p => dot(sub(p, o), axis));
+    const guides = ridge.length ? [{ p1: add(o, scale(axis, Math.min(...along) - 0.04)), p2: add(o, scale(axis, Math.max(...along) + 0.04)), type: 'valley' }] : [];
+    const move = (t, opts) => {
+      const e = progressOf(t, opts);
+      if (e < 1e-3) return { faces: faces.map((f, i) => ({ ...f, ...(crease.moving.has(i) ? { moving: true } : {}) })), guides, landed: false };
+      return { faces: creaseMoved(faces, crease, ...lineAt(e)).pieces, guides, landed: e > 0.999 };
+    };
+    // It keeps its place in the stack: what lies over it, under it or between its sheets stays there …
+    const done = finishTechnique(baseState, move, creases, { settle: false, checkSwing: false });
+    // … and may not be in the way before it gets there, either (the first hair's breadth tells nothing)
+    const far = hub ? Math.abs(turn) : Math.abs(aside) * 2, n0 = Math.max(4, Math.ceil(far / 0.13));
+    const onTheWay = Array.from({ length: n0 }, (_, i) => i / n0).concat(0.1).filter(p => far * p > 0.012);
+    if (!done.blocked && !stackOrderBroken(faces) && onTheWay.some(p => stackOrderBroken(move(p, { progress: p, bend: false }).faces))) done.blocked = 'collide';
+    return done;
   }
 
   // A single sheet pulled further than it folds alone: the paper joined to its sides folds in with it
@@ -6455,7 +6621,8 @@ function computeUnfoldHint(curState, entry, targetSubFoldIdx = null, isTop = tru
   const candidates = [];
   let maxDist = 0;
 
-  const count = Math.min(f0.length, f1.length, fMid.length);
+  // (a flap that was turned is turned back, not pulled open)
+  const count = entry.step.type === 'reangle' ? 0 : Math.min(f0.length, f1.length, fMid.length);
   for (let i = 0; i < count; i++) {
     const pts0 = f0[i].pts;
     const pts1 = f1[i].pts;

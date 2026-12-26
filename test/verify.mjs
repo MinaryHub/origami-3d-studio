@@ -2,7 +2,7 @@ import fs from 'fs';
 import { ORIGAMI_CATALOG } from '../src/kinematicModels.js';
 import { compilePlanarTimeline, compactLayers, computeSnapPoints, computeAngleBisectorTargets, getScaleTicks, analyzeLineFoldSides, compilePlanarStep, createInitialPaper, estimateBendRadius, bendTipOffset, paperAreaBySide, suggestGrabLayer, analyzeGrabPoint, findUnfoldTargetForUV,
   findHeldFace, reachPinchedPaper, limitFoldReach, sheetsLiftedWith, sheetsBoundTo, paperPassesThroughItself, coversStandingFlap, stackOrderBroken, listSheetsAt, sheetAndCovers, withoutStep, foldedLast, stepsWithout, stepsWith, sheetsOverlap, isFlatPaper,
-  bodiesAtTip, bodiesBeside, foldVariants, ridgesOfSheet } from '../src/planarEngine.js';
+  bodiesAtTip, bodiesBeside, foldVariants, ridgesOfSheet, wanderingCreases, tipAxis } from '../src/planarEngine.js';
 import { localizeModel } from '../src/i18n.js';
 import { GifEncoder, buildGifWorkerSource } from '../src/gifEncoder.js';
 import { analyzeCreasePatternKawasaki, buildFoldFileObject, parseFoldFileText, hitTestCrease2D } from '../src/origamiAnalysis.js';
@@ -4501,6 +4501,92 @@ console.log('\n=== 48. One Sheet Drawn Out of a Stack ===');
   const onRidge = ridgesOfSheet(compilePlanarTimeline(square, [...doors, fold([-2, 0.5], [2, 0.5], 1), { type: 'unfoldLast' }]).finalState.faces, [0.01, 0.99]);
   assert(onRidge.length === 1 && onRidge[0].ends.length === 3 && onRidge[0].ends.some(q => near(q.x, -0.5) && near(q.y, 0.5)), '48f: an old crease leaves a mark on the ridge where the new one can start');
   console.log('  [OK] A sheet drawn out from among others lies where real paper would');
+}
+
+console.log('\n=== 49. A Neck Turned About Its Root ===');
+{
+  const square = { width: 2, height: 2 }, RAD = Math.PI / 180;
+  const near = (a, b, eps = 1e-3) => Math.abs(a - b) <= eps;
+  const through = ([x, y], deg, l = 3) => [[x - Math.cos(deg * RAD) * l, y - Math.sin(deg * RAD) * l], [x + Math.cos(deg * RAD) * l, y + Math.sin(deg * RAD) * l]];
+  const fold = ([p1, p2], side, more = {}) => ({ type: 'valley', p1, p2, side, angleDeg: 180, layerScope: 'all', ...more });
+  const onAxis = (d) => [1 - d * Math.SQRT1_2, -1 + d * Math.SQRT1_2];
+  // A swan from a blank sheet: a kite, made slender once more, its neck and its beak laid back, folded in half
+  const swan = [fold(through([-1, -1], 22.5), -1), fold(through([-1, -1], 67.5), 1), { type: 'flip' }, fold(through([1, -1], 123.75), -1), fold(through([1, -1], 146.25), 1),
+    fold(through(onAxis(1.5), 45), -1), fold(through(onAxis(2.7), 45), 1, { heldUV: [0.02, 0.02], layerScope: 'top' }), { type: 'flip' }, fold(through([0, 0], 45), 1)];
+  const laid = compilePlanarTimeline(square, swan), halved = laid.finalState;
+  assert(laid.compiledSteps.every(c => !c.blocked) && halved.faces.length === 24, `49: a swan folded in half (${laid.compiledSteps.map(c => c.blocked || '-').join('')}, ${halved.faces.length} sheets)`);
+  const flapsAt = (state, uv, root) => wanderingCreases(state.faces, findHeldFace(state.faces, uv)).filter(c => c.pivot && near(c.pivot.x, root.x, 0.01) && near(c.pivot.y, root.y, 0.01));
+  /** The step that turns such a flap by so many degrees. */
+  const turned = (way, deg, heldUV) => {
+    const [p1, p2] = through([way.pivot.x, way.pivot.y], Math.atan2(way.dir.y, way.dir.x) / RAD + deg / 2);
+    return { type: 'reangle', p1, p2, hinge: way.ends.map(p => [p.x, p.y]), heldUV, angleDeg: 180, foldDir: 'valley', layerScope: 'top' };
+  };
+  const about = (p, o, deg) => ({ x: o.x + (p.x - o.x) * Math.cos(deg * RAD) - (p.y - o.y) * Math.sin(deg * RAD), y: o.y + (p.x - o.x) * Math.sin(deg * RAD) + (p.y - o.y) * Math.cos(deg * RAD) });
+  const isWhole = (faces) => near(faces.reduce((sum, f) => sum + Math.abs(f.uvs.reduce((m, p, i) => { const q = f.uvs[(i + 1) % f.uvs.length]; return m + p.u * q.v - q.u * p.v; }, 0)) / 2, 0), 1)
+    && faces.every(f => f.pts.every((p, i) => { const k = (i + 1) % f.pts.length, [a, b, q] = [f.uvs[i], f.uvs[k], f.pts[k]]; return near(Math.hypot(p.x - q.x, p.y - q.y), Math.hypot(a.u - b.u, a.v - b.v) * 2, 2e-3); }));
+  const holdsUp = (faces) => isWhole(faces) && !stackOrderBroken(faces) && !paperPassesThroughItself(faces);
+
+  // 49a. Held by the neck, the neck and the beak are found, each with its root on the back of the bird
+  const NECK = [0.2, 0.2], TIP = [0.01, 0.01], [rx, ry] = onAxis(1.5), [hx, hy] = onAxis(2.7), ROOT = { x: -rx, y: ry }, HEAD = { x: -hx, y: hy };
+  const [neck, ...more] = flapsAt(halved, NECK, ROOT), [beak] = flapsAt(halved, TIP, HEAD);
+  assert(neck?.moving.size === 16 && !more.length && near(neck.bent, 0), `49a: the neck by itself (${neck?.moving.size} sheets)`);
+  assert(beak?.moving.size === 8 && flapsAt(halved, TIP, ROOT)[0]?.moving.size === 16, `49a: held by the beak, the beak or the whole neck (${beak?.moving.size})`);
+  assert(!flapsAt(halved, NECK, HEAD).some(c => c.moving.size === 8), '49a: held by the neck, the beak only comes along');
+
+  // 49b. The neck stands up at any angle; every sheet stays whole and in its place, on the way as well
+  const up = (state, way, deg, uv = NECK) => compilePlanarStep(state, turned(way, deg, uv));
+  const tipOf = (state, u = 0, v = 0) => materialPointAt(state.faces, { u, v });
+  for (const deg of [1.5, 5, 15, 30, 60, 90, 120, 160]) {
+    const c = up(halved, neck, deg), tip = tipOf(c.endState), goal = about(tipOf(halved), neck.pivot, deg);
+    assert(!c.blocked && near(tip.x, goal.x) && near(tip.y, goal.y), `49b: neck up by ${deg} deg (${c.blocked || [tip.x, tip.y].map(v => v.toFixed(3))})`);
+    assert(holdsUp(c.endState.faces), `49b: at ${deg} deg every sheet is whole and in its place`);
+    for (const [u, v] of deg > 120 ? [[1, 1]] : [[1, 1], [1, 0], [0.9, 0.7]]) {
+      const [a, b] = [tipOf(halved, u, v), tipOf(c.endState, u, v)];
+      assert(near(a.x, b.x) && near(a.y, b.y), `49b: at ${deg} deg the body stays where it was (${u}, ${v})`);
+    }
+    for (const p of [0.25, 0.5, 0.75]) assert(holdsUp(c.evaluate(p, { progress: p, bend: false }).faces), `49b: up to ${deg} deg nothing is in the way (${p})`);
+  }
+  assert([-2, -10, -45, -90].every(deg => up(halved, neck, deg).blocked === 'collide'), '49b: down through the body it cannot go');
+
+  // 49c. Turned further it is as if turned at once, and it can be laid back
+  const at60 = up(halved, neck, 60).endState, [again] = flapsAt(at60, NECK, ROOT);
+  assert(again && near(Math.abs(again.bent) / RAD, 60, 0.01) && near(again.pivot.x, neck.pivot.x) && near(again.pivot.y, neck.pivot.y), `49c: it knows how far it stands off the body (${(again?.bent / RAD).toFixed(2)} deg)`);
+  assert(liesAlike(up(at60, again, 35).endState.faces, up(halved, neck, 95).endState.faces), '49c: by 60 and 35 deg is by 95 deg');
+  assert(liesAlike(up(at60, again, -60).endState.faces, halved.faces), '49c: and back by 60 deg it lies as before');
+  assert(up(at60, again, -75).blocked === 'collide', '49c: but not beyond');
+
+  // 49d. Then the beak points ahead; the step list keeps both, and opening the last fold brings the head back
+  const [bill] = flapsAt(at60, TIP, about(HEAD, ROOT, 60)), steps = [...swan, turned(neck, 60, NECK), turned(bill, -90, TIP)], bird = compilePlanarTimeline(square, steps);
+  const [head, end] = [bill.pivot, tipOf(bird.finalState)];
+  assert(bird.compiledSteps.every(c => !c.blocked) && holdsUp(bird.finalState.faces), `49d: a swan with its head up (${bird.compiledSteps.at(-1).blocked || 'ok'})`);
+  assert(end.x < head.x - 0.2 && end.y > head.y - 0.1, `49d: that looks ahead (${(end.x - head.x).toFixed(3)}, ${(end.y - head.y).toFixed(3)})`);
+  for (const deg of [-1, -4, -8, -12, -33]) assert(!up(at60, bill, deg, TIP).blocked, `49d: a narrow beak turns by little as well (${deg} deg)`);
+  assert(up(at60, bill, 20, TIP).blocked === 'collide', '49d: not through the neck');
+  const back = compilePlanarTimeline(square, [...steps, { type: 'unfoldLast' }]);
+  assert(!back.compiledSteps.at(-1).blocked && liesAlike(back.finalState.faces, at60.faces), '49d: undone, only the head goes back');
+  assert(back.compiledSteps.at(-1).evaluate && [0.3, 0.7].every(p => isWhole(back.compiledSteps.at(-1).evaluate(p, { progress: p, bend: false }).faces)), '49d: the way it came');
+
+  // 49e. Nothing to turn: a flap of its own, a crease that is not there
+  assert(up(halved, neck, 0).blocked === 'notFlap', '49e: by nothing at all');
+  const flap = compilePlanarTimeline(square, [fold(through([0, 0], 90), 1)]).finalState;
+  assert(!wanderingCreases(flap.faces, 0).length && compilePlanarStep(flap, { ...turned(neck, 30, NECK) }).blocked === 'notFlap', '49e: a plain flap is just folded elsewhere');
+  assert(!wanderingCreases(createInitialPaper(square).faces, 0).length, '49e: a blank sheet has no neck');
+
+  // 49f. A slender tip knows its own middle, so that it can be folded straight back
+  const thin = compilePlanarTimeline(square, swan.slice(0, 5)).finalState, held = findHeldFace(thin.faces, [0.01, 0.01]);
+  const middle = tipAxis(thin.faces, [held], tipOf(thin));
+  assert(middle !== null && near(Math.abs(Math.sin(middle - 135 * RAD)), 0, 0.02), `49f: the middle of the tip (${middle === null ? middle : (middle / RAD).toFixed(1)} deg)`);
+  assert(tipAxis(thin.faces, [held], { x: 0, y: 0 }) === null, '49f: there is none where no tip is');
+
+  // 49g. A strip as thin as a hair neither hides a sheet that runs through a ridge nor makes one up
+  const mountain = (p1, p2, side, more) => fold([p1, p2], side, { type: 'mountain', ...more });
+  const pleat = [fold([[-5, 5], [5, -5]], -1), mountain([-2, 3], [3, -2], 1), mountain([-5, -3.828], [5, 3.242], 1),
+    fold([[1.48329, -0.48684], [0.27063, 0.72582]], 1, { layerScope: 'top', heldUV: [0.99919, 0.78969] })];
+  const hair = compilePlanarTimeline(square, pleat);
+  assert(hair.compiledSteps.every(c => !c.blocked) && isWhole(hair.finalState.faces), `49g: a crease a hair beside another (${hair.compiledSteps.map(c => c.blocked || '-').join('')})`);
+  const shut = [mountain([-3.828, -5], [3.242, 5], -1), mountain([-0.5, -5], [-0.5, 5], 1), fold([[0, -5], [0, 5]], -1), mountain([-0.49873, 4.48], [-0.49873, -3.475], 1, { layerScope: 'top' })];
+  assert(compilePlanarTimeline(square, shut).compiledSteps.at(-1).blocked === 'collide', '49g: but where paper runs on behind the hair, it does not go');
+  console.log('  [OK] A neck and a head turn about their roots as in real paper');
 }
 
 console.log(`\nSUMMARY: ${passed} passed, ${failed} failed`);
