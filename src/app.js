@@ -18,7 +18,7 @@ import {
   saveDraftToStorage, loadDraftFromStorage, clearDraftFromStorage,
   loadGalleryWorks, saveWorkToGallery, deleteWorkFromGallery,
   buildPortableWorkPayload, encodeWorkShareHash, decodeWorkShareHash, parseWorkJsonText,
-  getSavedThemePref, saveThemePref, hasSeenCoachmark, markCoachmarkSeen,
+  getSavedThemePref, saveThemePref, hasSeenCoachmark, markCoachmarkSeen, undoDepth,
 } from './studioStorage.js';
 import {
   renderSnapshotPng, downloadDataUrl, downloadCreasePatternSvg, downloadWorkJson, downloadFoldFile,
@@ -90,7 +90,7 @@ export function initOrigamiStudio() {
     freeSteps: [],
     freeRedo: [],
     activeWorkId: null,
-    freeResetBackup: null, // enables 1-step Undo right after New Sheet or Fork!
+    freeResetBackup: null, // the work a new sheet, a fork or a loaded model took the place of; undoing brings it back
     freeTool: 'valley', // 'valley' | 'mountain' | 'precrease' | 'pleat' | 'insideReverse' | 'outsideReverse' | 'sink' | 'rabbitEar' | 'squash' | 'petal' | 'tuck' | 'swivel'
     freeFoldDir: 'valley', // 'valley' (toward Front +Z) | 'mountain' (toward Back -Z)
     freeInteractMode: 'hand', // 'hand' | 'smart' (draw line) | 'line' | 'drag' | 'orbit' | 'cut'
@@ -524,9 +524,45 @@ export function initOrigamiStudio() {
     const copy = (v) => JSON.parse(JSON.stringify(v));
     const { frontColor, backColor, paperPattern, paperMaterial, customFrontTexUrl, customBackTexUrl, activeWorkId } = state;
     return {
-      steps: copy(state.freeSteps), redo: copy(state.freeRedo), title: state.freeTitle, paper: copy(state.freePaper),
-      frontColor, backColor, paperPattern, paperMaterial, customFrontTexUrl, customBackTexUrl, activeWorkId,
+      steps: copy(state.freeSteps), redo: state.freeRedo.map(s => (s.work ? s : copy(s))), title: state.freeTitle, paper: copy(state.freePaper),
+      frontColor, backColor, paperPattern, paperMaterial, customFrontTexUrl, customBackTexUrl, activeWorkId, back: state.freeResetBackup,
     };
+  }
+
+  /**
+   * Something else takes the place of the present work. Undoing brings the work back when no more
+   * than `steps` of the new one are left, and what it had itself taken the place of after that.
+   */
+  function setWorkAside(steps = [], more = {}) {
+    state.freeResetBackup = { ...snapshotOfWork(), ...more, depth: undoDepth(steps) };
+    let old = state.freeResetBackup;
+    for (let n = 0; n < 12 && old; n++) old = old.back;
+    if (old) old.back = null;
+  }
+
+  function bringBackWork(snap) {
+    state.freeResetBackup = snap.back || null;
+    state.freeSteps = [...snap.steps];
+    state.freeRedo = [...snap.redo];
+    state.freeTitle = snap.title;
+    state.freePaper = snap.paper;
+    state.frontColor = snap.frontColor;
+    state.backColor = snap.backColor;
+    state.paperPattern = snap.paperPattern || 'washi';
+    state.paperMaterial = getPaperMaterial(snap.paperMaterial).id;
+    hydrateCustomTexture('front', snap.customFrontTexUrl || '');
+    hydrateCustomTexture('back', snap.customBackTexUrl || '');
+    state.activeWorkId = snap.activeWorkId || null;
+    if ($('color-front')) $('color-front').value = state.frontColor;
+    if ($('color-back')) $('color-back').value = state.backColor;
+    clearInteractiveDraft();
+    clearUnpressedSpringback();
+    rebuildCompiledTimeline();
+    state.playing = false;
+    state.playPos = snap.at ?? state.freeSteps.length;
+    renderPaperSwatches();
+    saveFreeDraft();
+    syncUI();
   }
 
   function saveFreeDraft() {
@@ -546,6 +582,12 @@ export function initOrigamiStudio() {
 
   function applyLoadedWorkData(data, { workId = null, switchToFree = false, notify = '' } = {}) {
     if (!data) return false;
+    // A saved or shared work that belongs to a moving Library model opens there and leaves the free fold alone
+    const match = switchToFree && typeof data.libraryModelId === 'string' && ORIGAMI_CATALOG.find(m => m.id === data.libraryModelId);
+    if (switchToFree && !match) {
+      putPaperDown();
+      if (state.freeSteps.length > 0) setWorkAside();
+    }
     if (typeof data.frontColor === 'string') {
       state.frontColor = data.frontColor;
       if ($('color-front')) $('color-front').value = data.frontColor;
@@ -559,20 +601,15 @@ export function initOrigamiStudio() {
     }
     hydrateCustomTexture('front', data.customFrontTexUrl || '');
     hydrateCustomTexture('back', data.customBackTexUrl || '');
-    // If this saved/shared work references a kinematic Library model, open it directly in Library mode!
-    if (switchToFree && typeof data.libraryModelId === 'string' && data.libraryModelId) {
-      const match = ORIGAMI_CATALOG.find(m => m.id === data.libraryModelId);
-      if (match) {
-        selectLibraryModel(match.id, true);
-        renderPaperSwatches();
-        syncUI();
-        if (notify) showToast(notify, 2400);
-        return true;
-      }
+    if (match) {
+      selectLibraryModel(match.id, true);
+      renderPaperSwatches();
+      syncUI();
+      if (notify) showToast(notify, 2400);
+      return true;
     }
     state.freeSteps = JSON.parse(JSON.stringify(data.steps || []));
     state.freeRedo = [];
-    state.freeResetBackup = null;
     state.activeWorkId = workId;
     if (data.paper && typeof data.paper.width === 'number') state.freePaper = { ...data.paper };
     if (typeof data.title === 'string' && data.title.trim()) state.freeTitle = data.title;
@@ -871,9 +908,7 @@ export function initOrigamiStudio() {
     const newPaper = tool === 'petal' && compilePlanarStep(createInitialPaper(
       state.freePaper?.width || 2, state.freePaper?.height || 2, state.freePaper?.rotationDeg || 0
     ), { type: 'preliminaryBase' }).blocked ? makePaperSpec(15, 15, 0, 'square') : null;
-    if (state.freeSteps.length > 0 || newPaper) {
-      state.freeResetBackup = snapshotOfWork();
-    }
+    if (state.freeSteps.length > 0 || newPaper) setWorkAside();
     if (newPaper) state.freePaper = newPaper;
     const hw = (state.freePaper?.width || 2) * 0.5;
     const hh = (state.freePaper?.height || 2) * 0.5;
@@ -1463,12 +1498,14 @@ export function initOrigamiStudio() {
       ? Math.min(model.steps.length, upToStep)
       : model.steps.length;
     exitPracticeMode(false);
+    putPaperDown();
     const loc = localizeModel(model, state.lang);
     const enLoc = localizeModel(model, 'en');
     const koLoc = localizeModel(model, 'ko');
     const mp = model.paper || { width: 2, height: 2, rotationDeg: 0 };
     const isSq = Math.abs((mp.width || 2) - (mp.height || 2)) < 1e-3;
     const rot = mp.rotationDeg || 0;
+    if (state.freeSteps.length > 0) setWorkAside();
     state.freeTitle = `${loc.displayName} ${t('customSuffix')}`;
     state.freePaper = {
       presetId: mp.presetId || (isSq ? (rot === 45 ? 'diamond' : 'square') : 'custom'),
@@ -1488,7 +1525,6 @@ export function initOrigamiStudio() {
       descKo: koLoc.displaySteps[idx]?.displayDesc || s.desc || '',
     }));
     state.freeRedo = [];
-    state.freeResetBackup = null;
     state.activeWorkId = null;
     state.mode = 'free';
     resetLook();
@@ -1686,7 +1722,6 @@ export function initOrigamiStudio() {
   function addFreeStep(step, startOffsetT = 0, alreadyFolded = false, keepRedo = false) {
     dismissCoachMark();
     clearUnpressedSpringback();
-    state.freeResetBackup = null;
     if (!alreadyFolded) finishSettleNow();
     const prevRedo = state.freeRedo;
     state.freeSteps.push(step);
@@ -1826,33 +1861,16 @@ export function initOrigamiStudio() {
     return ok;
   }
 
-  function undoFreeStep() {
+  function undoFreeStep(e) {
     putPaperDown();
-    if (state.freeResetBackup) {
-      const snap = state.freeResetBackup;
-      state.freeResetBackup = null;
-      state.freeSteps = snap.steps;
-      state.freeRedo = snap.redo || [];
-      state.freeTitle = snap.title;
-      state.freePaper = snap.paper;
-      state.frontColor = snap.frontColor;
-      state.backColor = snap.backColor;
-      state.paperPattern = snap.paperPattern || 'washi';
-      state.paperMaterial = getPaperMaterial(snap.paperMaterial).id;
-      hydrateCustomTexture('front', snap.customFrontTexUrl || '');
-      hydrateCustomTexture('back', snap.customBackTexUrl || '');
-      state.activeWorkId = snap.activeWorkId || null;
-      if ($('color-front')) $('color-front').value = state.frontColor;
-      if ($('color-back')) $('color-back').value = state.backColor;
-      clearInteractiveDraft();
-      clearUnpressedSpringback();
-      rebuildCompiledTimeline();
-      state.playing = false;
-      state.playPos = snap.at ?? state.freeSteps.length;
-      renderPaperSwatches();
-      saveFreeDraft();
+    const back = state.freeResetBackup;
+    if (back && undoDepth(state.freeSteps) <= back.depth) {
+      if (e?.repeat) return; // a key held down stops at the beginning of this sheet
+      const work = snapshotOfWork();
+      bringBackWork(back);
+      state.freeRedo.push({ work });
       syncUI();
-      showToast(t(snap.at === undefined ? 'toastNewSheetRestored' : 'toastLaterBack'), 1800);
+      showToast(t(back.at === undefined ? 'toastNewSheetRestored' : 'toastLaterBack'), 1800);
       return;
     }
     if (state.freeSteps.length === 0) return;
@@ -1873,7 +1891,7 @@ export function initOrigamiStudio() {
     if (state.mode !== 'free') return;
     const n = Math.max(0, Math.min(state.freeSteps.length, Math.floor(keepCount)));
     if (n >= state.freeSteps.length) return;
-    state.freeResetBackup = { ...snapshotOfWork(), at: n };
+    setWorkAside(state.freeSteps.slice(0, n), { at: n });
     // Redoing brings the steps back one by one, undoing all at once
     state.freeRedo = state.freeSteps.splice(n).reverse();
     clearInteractiveDraft();
@@ -1889,7 +1907,7 @@ export function initOrigamiStudio() {
   /** How many steps the paper on the desk has behind it; a fold still going on counts as made. */
   function shownSteps() {
     const all = state.freeSteps.length, pos = state.playPos;
-    return state.playing && pos > all - 1 ? all : Math.min(all, Math.round(pos));
+    return state.playing && pos >= all - 1 ? all : Math.min(all, Math.round(pos));
   }
 
   let sheetThen = {};
@@ -1946,7 +1964,7 @@ export function initOrigamiStudio() {
       syncPlaybackControls();
       return;
     }
-    state.freeResetBackup = { ...snapshotOfWork(), steps: whole.freeSteps, redo: whole.freeRedo, at: whole.playPos };
+    setWorkAside(state.freeSteps, { steps: whole.freeSteps, redo: whole.freeRedo, at: whole.playPos });
     showToast(t('toastForkedStep', whole.playPos), 2600);
     syncUI();
   }
@@ -1963,6 +1981,10 @@ export function initOrigamiStudio() {
     putPaperDown();
     if (state.freeRedo.length === 0) return;
     const step = state.freeRedo.pop();
+    if (step.work) {
+      bringBackWork(step.work);
+      return;
+    }
     if (step.was) state.freeSteps.pop();
     if (addFreeStep(step, 0, !!step.was, true) !== false) return;
     state.freeRedo.push(step);
@@ -2014,9 +2036,7 @@ export function initOrigamiStudio() {
 
   function setFreePaperSize(paperSpec, toastLabel = '') {
     putPaperDown();
-    if (state.freeSteps.length > 0) {
-      state.freeResetBackup = snapshotOfWork();
-    }
+    if (state.freeSteps.length > 0) setWorkAside();
     state.freePaper = { ...paperSpec };
     state.freeSteps = [];
     state.freeRedo = [];
@@ -2062,9 +2082,7 @@ export function initOrigamiStudio() {
 
   function resetFreeStudio() {
     putPaperDown();
-    if (state.freeSteps.length > 0) {
-      state.freeResetBackup = snapshotOfWork();
-    }
+    if (state.freeSteps.length > 0) setWorkAside();
     state.freeSteps = [];
     state.freeRedo = [];
     state.activeWorkId = null;
@@ -2084,7 +2102,6 @@ export function initOrigamiStudio() {
     putPaperDown();
     if (state.mode !== 'free') return;
     if (idx < 0 || idx >= state.freeSteps.length) return;
-    state.freeResetBackup = snapshotOfWork();
     const surviving = [];
     const origIndices = [];
     for (let i = 0; i < state.freeSteps.length; i++) {
@@ -2100,6 +2117,7 @@ export function initOrigamiStudio() {
       }
       origIndices.push(i);
     }
+    setWorkAside(surviving);
     state.freeSteps = surviving;
     state.freeRedo = [];
     clearInteractiveDraft();
@@ -3988,7 +4006,6 @@ export function initOrigamiStudio() {
     if (!re) return null;
     state.dragReopened = null;
     if (state.dragSlid) return { ...re.before, slid: state.dragSlid.step };
-    state.freeResetBackup = null;
     state.freeRedo = [];
     saveFreeDraft();
     syncUI();
@@ -6306,6 +6323,66 @@ export function initOrigamiStudio() {
     return { x: x + off.x * k, y: y + off.y * k };
   }
 
+  /** Two-finger gesture: a tap opens the last fold, otherwise the fingers zoom, turn and slide the view. */
+  function beginTwoFingers(w, h) {
+    paperAudio.stopRustle();
+    canvas.style.cursor = '';
+    clearInteractiveDraft();
+    lastLineTapFold = null;
+    lineReadyHold = null;
+    const entries = Array.from(activePointers.entries());
+    const p0 = entries[0][1], p1 = entries[1][1];
+    pinchStartDist = Math.max(10, Math.hypot(p1.x - p0.x, p1.y - p0.y));
+    startPinch(p0, p1, w, h);
+    twoFingerTap = {
+      startTime: performance.now(),
+      starts: new Map([[entries[0][0], { x: p0.x, y: p0.y }], [entries[1][0], { x: p1.x, y: p1.y }]]),
+      moved: false,
+      maxPointers: 2,
+      hadDraft: hadDraftBeforeGesture,
+      midX: (p0.x + p1.x) * 0.5,
+      midY: (p0.y + p1.y) * 0.5,
+    };
+    gestureMode = 'pinch';
+    updateFreeBanner();
+  }
+
+  // ---- One finger keeps the paper in place, another one folds ----
+  const steadyFingers = new Map(); // the ones that only rest there: pointerId -> where and since when
+
+  /**
+   * Paper is held with one hand and folded with the other. A finger that has been resting for a
+   * moment holds the sheet when another one takes a corner; one that comes down while a fold is in
+   * the hand steadies it. Returns true if the finger that just came down has nothing else to do.
+   */
+  function onlySteadies(e, x, y, w, h) {
+    if (e.pointerType === 'mouse' || activePointers.size !== 2 || state.mode !== 'free' || !isHandMode()) return false;
+    const now = performance.now();
+    if (now - pressedAt < 220) return false; // both at once: they zoom and turn
+    if (gestureMode === 'drag-fold' || gestureMode === 'crease-rub') {
+      activePointers.delete(e.pointerId);
+      steadyFingers.set(e.pointerId, { x, y, at: now });
+      return true;
+    }
+    if (dragMoved || (gestureMode !== 'hand-pending' && gestureMode !== 'orbit') || !onShownSheet(() => findHandGrab(x, y, w, h))) return false;
+    const [[first, at]] = activePointers;
+    activePointers.delete(first);
+    steadyFingers.set(first, { ...at, at: now });
+    twoFingerTap = null;
+    clearInteractiveDraft();
+    gestureMode = 'none';
+    return false;
+  }
+
+  /** A resting finger may slip a little. Setting out together with the other one, it zooms after all. */
+  function moveSteadyFinger(e, x, y, w, h) {
+    const f = steadyFingers.get(e.pointerId);
+    if (activePointers.size !== 1 || performance.now() - Math.max(f.at, pressedAt) > 450 || Math.hypot(x - f.x, y - f.y) < 18) return;
+    steadyFingers.delete(e.pointerId);
+    activePointers.set(e.pointerId, { x, y });
+    beginTwoFingers(w, h);
+  }
+
   canvas.addEventListener('pointerdown', (e) => {
     pointWith(e);
     try { canvas.setPointerCapture(e.pointerId); } catch { /* ignore uncapturable pointer */ }
@@ -6318,31 +6395,12 @@ export function initOrigamiStudio() {
       twoFingerTap = null;
     }
     activePointers.set(e.pointerId, { x, y });
+    if (onlySteadies(e, x, y, w, h)) return;
     state.targetCamera = null;
     dragStartButton = e.button;
 
-    // Two-finger gesture -> 2-Finger Tap to Unfold OR Pinch-to-Zoom + 2-Finger Orbit!
     if (activePointers.size === 2) {
-      paperAudio.stopRustle();
-      canvas.style.cursor = '';
-      clearInteractiveDraft();
-      lastLineTapFold = null;
-      lineReadyHold = null;
-      const entries = Array.from(activePointers.entries());
-      const p0 = entries[0][1], p1 = entries[1][1];
-      pinchStartDist = Math.max(10, Math.hypot(p1.x - p0.x, p1.y - p0.y));
-      startPinch(p0, p1, w, h);
-      twoFingerTap = {
-        startTime: performance.now(),
-        starts: new Map([[entries[0][0], { x: p0.x, y: p0.y }], [entries[1][0], { x: p1.x, y: p1.y }]]),
-        moved: false,
-        maxPointers: 2,
-        hadDraft: hadDraftBeforeGesture,
-        midX: (p0.x + p1.x) * 0.5,
-        midY: (p0.y + p1.y) * 0.5,
-      };
-      gestureMode = 'pinch';
-      updateFreeBanner();
+      beginTwoFingers(w, h);
       return;
     }
 
@@ -6433,10 +6491,9 @@ export function initOrigamiStudio() {
       closeSheetFan();
       gestureMode = 'orbit';
       handTurn = { startYaw: state.camera.yaw, startPitch: state.camera.pitch, vx: 0, vy: 0, at: performance.now() };
-      if (pickFrontMostFaceAt(x, y)) {
-        canvas.style.cursor = 'move';
-        maybeArmTouchUnfoldHold(e, x, y);
-      } else {
+      // (A finger that only rests on the paper holds it, it does not open anything)
+      if (pickFrontMostFaceAt(x, y)) canvas.style.cursor = 'move';
+      else {
         handTurn.beside = canTurnFromBeside();
         if (handTurn.beside) canvas.style.cursor = 'grabbing';
       }
@@ -6701,7 +6758,11 @@ export function initOrigamiStudio() {
 
   canvas.addEventListener('pointermove', (e) => {
     pointWith(e);
-    const { x, y } = getCanvasCoords(e);
+    const { x, y, w, h } = getCanvasCoords(e);
+    if (steadyFingers.has(e.pointerId)) {
+      moveSteadyFinger(e, x, y, w, h);
+      return;
+    }
     if (activePointers.has(e.pointerId)) activePointers.set(e.pointerId, { x, y });
     if (!PLACING.has(gestureMode)) {
       handRest = null;
@@ -7185,6 +7246,7 @@ export function initOrigamiStudio() {
   }
 
   function handlePointerRelease(e) {
+    if (steadyFingers.delete(e.pointerId)) return;
     const { w, h, ...at } = getCanvasCoords(e), { x, y } = letGoAt(e, at);
     activePointers.delete(e.pointerId);
     clearAngleHoldTimer();
@@ -7542,6 +7604,7 @@ export function initOrigamiStudio() {
 
   canvas.addEventListener('pointerup', handlePointerRelease);
   canvas.addEventListener('pointercancel', (e) => {
+    if (steadyFingers.delete(e.pointerId)) return;
     activePointers.delete(e.pointerId);
     twoFingerTap = null;
     state.unfoldHold = null;
@@ -7647,11 +7710,14 @@ export function initOrigamiStudio() {
       return;
     }
 
+    // Behind an open dialog the paper stays as it is
+    if (document.querySelector('.modal-backdrop.open')) return;
+
     // Undo / Redo
     if ((e.metaKey || e.ctrlKey) && (key === 'z' || key === 'y') && state.mode === 'free') {
       e.preventDefault();
       if (key === 'y' || e.shiftKey) redoFreeStep();
-      else undoFreeStep();
+      else undoFreeStep(e);
       return;
     }
     if (e.metaKey || e.ctrlKey || e.altKey) return;
@@ -9415,6 +9481,7 @@ export function initOrigamiStudio() {
 
   let lastTime = performance.now();
   function tick(now) {
+    requestAnimationFrame(tick); // asked for first: a frame that fails must not stop the ones after it
     const dt = Math.min(0.05, (now - lastTime) / 1000);
     lastTime = now;
     stepSettle(dt);
@@ -9605,9 +9672,13 @@ export function initOrigamiStudio() {
     }
 
     const began = performance.now();
-    renderAll();
+    try {
+      renderAll();
+    } catch (err) {
+      canvas.width = 0; // takes along what the broken frame left behind: clips, transforms
+      throw err;
+    }
     tuneBendDetail(performance.now() - began);
-    requestAnimationFrame(tick);
   }
 
   // ---- UNIFIED EXPORT STUDIO (GIF · 3D PNG · PRINTABLE 2D SVG) ----

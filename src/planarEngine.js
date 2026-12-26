@@ -2889,6 +2889,7 @@ function compilePlanarStepRaw(baseState, step) {
         origin: hingeInfo ? hingeInfo.origin : p1,
         axis: hingeInfo ? hingeInfo.axis : axis,
         targetAngle: sfTarget,
+        raw: sf.rawAngleDeg !== undefined,
         fType,
         angleDeg,
         radialDir: hingeInfo ? hingeInfo.rdir : scale(planeNormal, side),
@@ -2958,8 +2959,8 @@ function compilePlanarStepRaw(baseState, step) {
         e = easeInOutCubic(t);
       }
       // How far each flap has come: one that has to lie below another one goes ahead
-      const parts = [];
-      turns.forEach(({ before }) => parts.push(opts?.apart ? e : before.reduce((m, b) => Math.max(m, aheadOf(parts[b.other], b)), e)));
+      const parts = [], half = foldInfos.map(q => Math.max(1e-6, Math.abs(q.targetAngle) / Math.PI));
+      turns.forEach(({ before }, k) => parts.push(opts?.apart ? e : before.reduce((m, b) => Math.max(m, Math.min(1, aheadOf(parts[b.other] * half[b.other], b) / half[k])), e)));
       const bends = parts.map(k => resolveBend(opts, k, mfAbsTarget, { maxS: mfMaxS }, workFaces.length, mfMoving.length, paperHalf));
       const faces = [];
       for (const f of workFaces) {
@@ -3061,6 +3062,13 @@ function compilePlanarStepRaw(baseState, step) {
       if (!mfBlocked && foldTears(evaluate)) mfBlocked = 'cross';
       if (!mfBlocked && !isFlatPaper(baseState.faces) && foldCollides(evaluate)) mfBlocked = 'collide';
       if (!mfBlocked && stackOrderBroken(endState.faces) && !stackOrderBroken(baseState.faces)) mfBlocked = 'collide';
+      if (!mfBlocked && foldInfos.length > 1) {
+        // Flaps that end up flat get past each other on the way. With standing paper that is not certain
+        const pushed = foldInfos.some(q => q.pushed), looks = pushed || !isFlatPaper(baseState.faces) ? (pushed ? 48 : 10) : 1;
+        for (let k = looks; k > looks * 0.15 && !mfBlocked; k--) {
+          if (flapsCross(evaluate(k / looks, { progress: k / looks, bend: false }).faces)) mfBlocked = 'collide';
+        }
+      }
     }
     return { evaluate, endState, physicsNote: mfNote, blocked: mfBlocked, turns };
   }
@@ -5200,16 +5208,38 @@ export function paperAreaBySide(faces, p1, p2) {
  */
 function takeTurns(moving, infos) {
   const flaps = infos.map((_, k) => moving.filter(f => f.foldIdx === k));
-  const landed = infos.map((info, k) => (info.angleDeg < 165 ? [] : flaps[k].map(f => f.pts.map(p => rotateAroundAxis(p, f.hingeOrigin || info.origin, f.hingeAxis || info.axis, info.targetAngle)))));
+  const at = infos.map((info, k) => flaps[k].map(f => f.pts.map(p => rotateAroundAxis(p, f.hingeOrigin || info.origin, f.hingeAxis || info.axis, info.targetAngle))));
+  const isFlat = (k) => infos[k].angleDeg >= 165;
+  // Two that stay standing are only in each other's way if they would stand through one another
+  const meet = (i, j) => (isFlat(i) && isFlat(j)
+    ? at[i].some(a => at[j].some(b => sheetsOverlap(a, b)))
+    : !infos[i].raw && !infos[j].raw && flapsCross([i, j].flatMap(k => at[k].map(pts => ({ pts, moving: true, subFoldIdx: k })))));
   const turns = infos.map(() => ({ rank: 0, before: [] }));
   for (let i = infos.length - 2; i >= 0; i--) {
     for (let j = i + 1; j < infos.length; j++) {
-      if (infos[i].fType !== infos[j].fType || !landed[i].some(a => landed[j].some(b => sheetsOverlap(a, b)))) continue;
+      if (infos[i].fType !== infos[j].fType || !meet(i, j)) continue;
       turns[i].rank = Math.max(turns[i].rank, turns[j].rank + 1);
       turns[j].before.push({ other: i, ...flapClearance([flaps[i], flaps[j]], [infos[i], infos[j]]) });
     }
   }
+  // Below a flap that stays standing the other one is pushed down as far as that one needs
+  turns.forEach(({ before }, k) => {
+    const info = infos[k], own = Math.abs(info.targetAngle);
+    if (info.raw || own < 1e-6) return;
+    const pushed = Math.PI * before.reduce((m, b) => Math.max(m, aheadOf(Math.abs(infos[b.other].targetAngle) / Math.PI, b)), 0);
+    if (pushed < own + 1e-3) return;
+    const down = pushed > Math.PI * 165 / 180 ? Math.PI : pushed;
+    info.targetAngle = Math.sign(info.targetAngle) * down;
+    info.angleDeg = down * 180 / Math.PI;
+    info.pushed = true;
+  });
   return turns;
+}
+
+/** Do two flaps folded at the same time stand through one another? */
+function flapsCross(faces) {
+  const flaps = faces.filter(f => f.moving).map(f => ({ of: f.subFoldIdx, piece: pieceOf(f.pts) }));
+  return flaps.some((a, i) => flaps.some((b, j) => j > i && a.of !== b.of && piecesCross(a.piece, b.piece)));
 }
 
 /**
@@ -5236,7 +5266,7 @@ function flapClearance(flaps, infos) {
     room = Math.sqrt(1 - along * along) / Math.max(1e-6, Math.tan(Math.min(rho, 1.55)));
   }
   // A little more than bare geometry asks for, the further they reach over one another the more
-  return { room: room - 0.25 * Math.max(0, 1 + along - room), along };
+  return { room: Math.max(0, room - 0.25 * Math.max(0, 1 + along - room)), along };
 }
 
 /** How far a flap (0..1) must have come to be clear of another one that lands on it and is at `part`. */
@@ -5247,7 +5277,7 @@ function aheadOf(part, { room, along }) {
   const tilt = (x) => Math.atan2(1 / Math.tan(x), along);
   const first = Math.max(0, room > Math.abs(along) ? tilt(free) : 0);
   const a = b >= free ? first + (Math.PI - first) * (b - free) / (Math.PI - free)
-    : tilt(b) - Math.acos(Math.min(1, room / Math.hypot(1 / Math.tan(b), along)));
+    : tilt(b) - Math.acos(Math.min(1, room / Math.max(1e-9, Math.hypot(1 / Math.tan(b), along))));
   return 1 - Math.max(0, Math.min(a, b)) / Math.PI;
 }
 

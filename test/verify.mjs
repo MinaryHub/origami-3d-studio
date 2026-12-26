@@ -6,7 +6,7 @@ import { localizeModel } from '../src/i18n.js';
 import { GifEncoder, buildGifWorkerSource } from '../src/gifEncoder.js';
 import { analyzeCreasePatternKawasaki, buildFoldFileObject, parseFoldFileText, hitTestCrease2D } from '../src/origamiAnalysis.js';
 import { dist, polyNormal, dot, sub, cross, rotationAbout, rotateAroundAxis, buildCamera, worldToCamera, projectPoint, screenToPlane, turnFlat } from '../src/math3d.js';
-import { encodeWorkShareHash, decodeWorkShareHash, parseWorkJsonText } from '../src/studioStorage.js';
+import { encodeWorkShareHash, decodeWorkShareHash, parseWorkJsonText, undoDepth } from '../src/studioStorage.js';
 import { buildCreasePatternSvg, renderInstructionSheetCanvas } from '../src/studioExporters.js';
 import { extractStepPracticeGuides, matchStrokeToPracticeGuides, extractPracticeCornerHint, matchCornerDragToPracticeGuides } from '../src/practiceMode.js';
 import { PAPER_PATTERNS, computeLayerThick, renderOrigami3D, pick3DCreaseAtPoint, sheetsOverlap2D, lineOverSheets } from '../src/renderer3d.js';
@@ -3766,6 +3766,55 @@ console.log('\n=== 41. Putting a Fold Right, and Two Flaps at Once ===');
     assert(UI_STRINGS.en[key] && UI_STRINGS.ko[key] && UI_STRINGS.en[key] !== UI_STRINGS.ko[key], `41f: "${key}"`);
   }
   console.log('  [OK] A fold can be put right by hand; two flaps at once lie down one after the other');
+}
+
+console.log('\n=== 42. Flaps Left Standing, and Undoing All the Way ===');
+{
+  const near = (a, b, tol = 1e-6) => Math.abs(a - b) <= tol;
+  const sheet = createInitialPaper(2, 2, 0);
+  const pair = (p1, p2, side, angleDeg) => ({
+    type: 'multiFold',
+    folds: [[p1, p2, side], [[-p1[0], p1[1]], [-p2[0], p2[1]], -side]].map(([a, b, s]) => ({ p1: a, p2: b, side: s, foldType: 'valley', angleDeg, layerScope: 'all' })),
+  });
+  const letter = (x, deg) => compilePlanarStep(sheet, pair([x, 1.4], [x, -1.4], 1, deg));
+  const facesAt = (c, e) => c.evaluate(e, { progress: e, bend: false }).faces;
+  /** How far a flap has turned about its crease, 0 open … 180 shut */
+  const angleOf = (c, k, x, e = 1) => {
+    const p = facesAt(c, e).filter(f => f.subFoldIdx === k).flatMap(f => f.pts).reduce((m, q) => (Math.abs(Math.abs(q.x) - x) + q.z > Math.abs(Math.abs(m.x) - x) + m.z ? q : m));
+    return (Math.atan2(p.z, (k ? -1 : 1) * p.x - x) * 180) / Math.PI;
+  };
+
+  // 42a. Two flaps folded alike and left standing never stand through one another
+  for (const [x, deg] of [[0.5, 90], [0.4, 90], [0.1, 60], [0.45, 135]]) {
+    const c = letter(x, deg);
+    assert(!c.blocked && near(angleOf(c, 0, x), deg, 0.5) && near(angleOf(c, 1, x), deg, 0.5), `42a: with room for both they stand alike (${x}, ${deg}°: ${angleOf(c, 0, x).toFixed(0)}, ${angleOf(c, 1, x).toFixed(0)})`);
+  }
+  for (const [x, deg] of [[0.4, 150], [0.36, 140]]) {
+    const c = letter(x, deg);
+    let through = '';
+    for (let k = 1; k <= 40 && !through; k++) if (paperPassesThroughItself(facesAt(c, k / 40))) through = (k / 40).toFixed(2);
+    assert(!c.blocked && !through, `42a: where they would meet they get past each other (${x}, ${deg}°: ${c.blocked} ${through})`);
+    assert(near(angleOf(c, 0, x), deg, 0.5) && angleOf(c, 1, x) > deg + 5, `42a: the one in the hand stands as wanted, the other one is pushed down (${angleOf(c, 1, x).toFixed(0)}°)`);
+  }
+  assert(letter(0.2, 150).blocked === 'collide', '42a: too wide to get past each other they cannot be folded like that');
+
+  // 42b. Whatever is folded at once, every moment of it is a place in space
+  const corners = (d) => ({ type: 'multiFold', folds: [[[-d, 1.2], [-d, -1.2], -1], [[d, 1.2], [d, -1.2], 1], [[-1.2, d], [1.2, d], 1], [[-1.2, -d], [1.2, -d], -1]].map(([p1, p2, side]) => ({ p1, p2, side, foldType: 'mountain', angleDeg: 180 })) });
+  let lost = '';
+  for (const d of [0.05, 0.2, 0.32, 0.5, 0.76, 0.9]) {
+    const c = compilePlanarStep(sheet, corners(d));
+    for (let k = 0; k <= 50 && !lost; k++) if (facesAt(c, k / 50).some(f => f.pts.some(p => ![p.x, p.y, p.z || 0].every(Number.isFinite)))) lost = `${d} at ${k / 50}`;
+  }
+  const heart = ORIGAMI_CATALOG.find(m => m.id === 'model-heart');
+  compilePlanarTimeline(heart.paper || {}, heart.steps).compiledSteps.forEach((c, i) => {
+    for (let k = 0; k <= 50 && !lost; k++) if (facesAt(c, k / 50).some(f => f.pts.some(p => ![p.x, p.y, p.z || 0].every(Number.isFinite)))) lost = `heart, step ${i + 1} at ${k / 50}`;
+  });
+  assert(!lost, `42b: no flap gets lost on the way (${lost})`);
+
+  // 42c. Undoing counts what was shifted, so it knows when it is back at the sheet before this one
+  const plain = { type: 'valley' }, shifted = { type: 'valley', was: { type: 'valley', was: { type: 'valley' } } };
+  assert(undoDepth([]) === 0 && undoDepth([plain, plain]) === 2 && undoDepth([plain, shifted]) === 4, '42c: a fold shifted twice takes three times to undo');
+  console.log('  [OK] Flaps left standing keep clear of each other, and undoing finds its way back');
 }
 
 console.log(`\nSUMMARY: ${passed} passed, ${failed} failed`);

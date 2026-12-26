@@ -17,6 +17,13 @@ function sanitizeTexDataUrl(url) {
   return url.length <= MAX_TEX_DATA_URL_LEN ? url : '';
 }
 
+/** How often undoing takes something back from these steps. One that was shifted first goes back to where it lay. */
+export function undoDepth(steps) {
+  let times = 0;
+  for (const step of steps) for (let s = step; s; s = s.was) times++;
+  return times;
+}
+
 function sanitizeSteps(steps) {
   if (!Array.isArray(steps)) return [];
   return steps
