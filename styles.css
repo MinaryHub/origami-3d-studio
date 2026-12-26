@@ -2597,6 +2597,36 @@ details.panel-fold > summary .fold-summary { margin-left: 0; }
   font-weight: 700;
 }
 
+/* How the crease just made may be folded instead: beside the other choices, or in a row above them */
+.free-context-bar:has(.ctx-ways) {
+  flex-wrap: wrap;
+  justify-content: center;
+  width: max-content;
+  border-radius: 17px;
+}
+.ctx-ways {
+  display: flex;
+  align-items: center;
+  gap: inherit;
+}
+.ctx-ways .ctx-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.ctx-ways .ctx-chip.active {
+  background: #0d9488;
+}
+.way-svg {
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
 .ctx-slider {
   width: 72px;
   height: 16px;
@@ -2617,6 +2647,13 @@ details.panel-fold > summary .fold-summary { margin-left: 0; }
     padding: 3px 6px;
     gap: 3px;
   }
+  .free-context-bar:has(.ctx-ways) { gap: 4px 3px; padding: 5px 6px; }
+  .ctx-ways {
+    flex: 1 0 100%;
+    justify-content: center;
+  }
+  .ctx-ways .ctx-lbl,
+  .ctx-ways + .ctx-sep { display: none; }
   .ctx-lbl {
     font-size: 10px;
     padding: 0 2px;

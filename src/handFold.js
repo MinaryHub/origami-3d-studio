@@ -393,15 +393,12 @@ export const HAND_OPEN_REST_MS = 150;
  *          nothing was meant to open, the paper is folded as it lies;
  * ''     - still swinging. `track` is kept by the caller for the length of one swing.
  * While the view itself moves (`drift`) the paper slides away under a hand that means nothing by
- * it: nothing is decided then, and being a little off the way does not count afterwards.
- * (How far the flap has gone over is still plain to see.)
+ * it: what the way alone has moved does not count, then or later, and nothing lies open yet.
  */
 export function trackFlapOpening(track, { scr, x, y, deg, now, reach, drift = false, from = null }) {
   const route = swingRouteGap(scr, x, y);
-  if (drift) {
-    Object.assign(track, { open: false, slack: Math.min(route, reach), led: Math.max(track.led || 0, 1 - deg / 180) });
-    return '';
-  }
+  if (drift) track.slack = track.scr?.length === scr.length ? Math.max(0, (track.slack || 0) + route - swingRouteGap(track.scr, x, y)) : route;
+  track.scr = scr;
   track.slack = Math.min(track.slack || 0, route);
   const gap = route - track.slack;
   const open = scr[0], shut = scr[scr.length - 1];
@@ -414,7 +411,8 @@ export function trackFlapOpening(track, { scr, x, y, deg, now, reach, drift = fa
     if (gap < reach * 0.5) track.led = Math.max(track.led || 0, track.way);
     if ((track.led || 0) < 0.4 && gap > reach * 0.6 && handAngleBetween(x - from.x, y - from.y, cx, cy) > HAND_OPEN_CONE + 5) return 'aside';
   }
-  if (deg <= 12) {
+  if (drift) track.open = false;
+  else if (deg <= 12) {
     if (!track.open) Object.assign(track, { open: true, near: d, restX: x, restY: y, restAt: now });
     if (Math.hypot(x - track.restX, y - track.restY) > 5) Object.assign(track, { restX: x, restY: y, restAt: now });
     track.near = Math.min(track.near, d);
