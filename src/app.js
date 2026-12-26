@@ -5096,7 +5096,7 @@ export function initOrigamiStudio() {
         if (target === hg.startDeg) return;
         clearUnpressedSpringback();
         if (hg.hint) turnFlap(hg.hint, target);
-        else setLastStepAngle(target, { commit: true });
+        else setLastStepAngle(target);
         if (target < 180) showToast(t('handStandToast', target), 1800);
         else if (!hg.hint) maybeArmSpringbackForLastStep();
       },
@@ -7968,49 +7968,43 @@ export function initOrigamiStudio() {
     return `${str} (${deg}°)`;
   }
 
-  function setLastStepAngle(deg, { commit = true } = {}) {
-    const info = getLastEditableFoldStep();
-    if (!info) return;
+  /**
+   * Do the last step in another way. Undo brings it back as it was; what the paper cannot do is
+   * refused. `toast` says what has changed. Returns whether it worked.
+   */
+  function changeLastStep(index, change, toast = '') {
     finishSettleNow();
-    const clamped = Math.max(15, Math.min(180, Math.round(Number(deg) || 180)));
-    const { step, index } = info;
-    const prevAngle = step.angleDeg;
-    const prevFoldAngles = step.type === 'multiFold' && Array.isArray(step.folds)
-      ? step.folds.map(sf => sf.angleDeg)
-      : null;
-    const prevLabels = { label: step.label, labelEn: step.labelEn, labelKo: step.labelKo };
-
-    step.angleDeg = clamped;
-    if (step.type === 'multiFold' && Array.isArray(step.folds)) {
-      step.folds.forEach(sf => { sf.angleDeg = clamped; });
-    }
-    if (step.label) step.label = replaceAngleTag(step.label, clamped);
-    if (step.labelEn) step.labelEn = replaceAngleTag(step.labelEn, clamped);
-    if (step.labelKo) step.labelKo = replaceAngleTag(step.labelKo, clamped);
-
+    const before = state.freeSteps[index], { was, ...plain } = before;
+    const step = JSON.parse(JSON.stringify(plain));
+    change(step);
+    if (JSON.stringify(step) === JSON.stringify(plain)) return true;
+    state.freeSteps[index] = { ...step, was: before };
     rebuildCompiledTimeline();
-    const lastCompiled = state.compiledPlanar?.compiledSteps?.[index];
-    if (lastCompiled?.blocked) {
-      if (commit) showToast(t(blockedToastKey(lastCompiled.blocked, step.type)), 2800);
-      step.angleDeg = prevAngle;
-      if (prevFoldAngles) step.folds.forEach((sf, i) => { sf.angleDeg = prevFoldAngles[i]; });
-      step.label = prevLabels.label;
-      step.labelEn = prevLabels.labelEn;
-      step.labelKo = prevLabels.labelKo;
+    const refused = state.compiledPlanar?.compiledSteps?.[index]?.blocked;
+    if (refused) {
+      state.freeSteps[index] = before;
       rebuildCompiledTimeline();
-      return;
+      showToast(t(blockedToastKey(refused, step.type)), 2800);
+      return false;
     }
-
+    state.freeRedo = [];
     state.playing = false;
     state.playPos = state.freeSteps.length;
-    if (commit) {
-      saveFreeDraft();
-      syncUI();
-    } else {
-      renderTimelineSteps();
-      syncPlaybackControls();
-      updateFreeContextBar();
-    }
+    saveFreeDraft();
+    syncUI();
+    if (toast) showToast(toast, 1800);
+    return true;
+  }
+
+  function setLastStepAngle(deg) {
+    const info = getLastEditableFoldStep();
+    if (!info) return;
+    const clamped = Math.max(15, Math.min(180, Math.round(Number(deg) || 180)));
+    changeLastStep(info.index, (step) => {
+      step.angleDeg = clamped;
+      if (step.type === 'multiFold' && Array.isArray(step.folds)) step.folds.forEach(sf => { sf.angleDeg = clamped; });
+      for (const key of ['label', 'labelEn', 'labelKo']) if (step[key]) step[key] = replaceAngleTag(step[key], clamped);
+    });
   }
 
   function isQuickFixFoldStep(step) {
@@ -8047,78 +8041,44 @@ export function initOrigamiStudio() {
   function flipLastStepDirection() {
     const info = getLastEditableFoldStep();
     if (!info || !isQuickFixFoldStep(info.step)) return;
-    finishSettleNow();
-    const { step, index } = info;
-    const snap = JSON.parse(JSON.stringify(step));
-    if (step.type === 'multiFold' && Array.isArray(step.folds)) {
-      step.folds.forEach(sf => {
-        sf.foldType = sf.foldType === 'mountain' ? 'valley' : 'mountain';
-      });
-    } else {
+    changeLastStep(info.index, (step) => {
+      if (step.type === 'multiFold' && Array.isArray(step.folds)) {
+        step.folds.forEach(sf => {
+          sf.foldType = sf.foldType === 'mountain' ? 'valley' : 'mountain';
+        });
+        return;
+      }
       const next = step.type === 'mountain' ? 'valley' : 'mountain';
       step.type = next;
       if (step.foldDir) step.foldDir = next;
       if (step.creaseType) step.creaseType = next;
-      const toMtn = next === 'mountain';
-      if (step.label) step.label = swapDirectionText(step.label, toMtn);
-      if (step.labelEn) step.labelEn = swapDirectionText(step.labelEn, toMtn);
-      if (step.labelKo) step.labelKo = swapDirectionText(step.labelKo, toMtn);
-      if (step.techniqueEn) step.techniqueEn = swapDirectionText(step.techniqueEn, toMtn);
-      if (step.techniqueKo) step.techniqueKo = swapDirectionText(step.techniqueKo, toMtn);
-    }
-    rebuildCompiledTimeline();
-    const refused = state.compiledPlanar?.compiledSteps?.[index]?.blocked;
-    if (refused) {
-      state.freeSteps[index] = snap;
-      rebuildCompiledTimeline();
-      showToast(t(blockedToastKey(refused, step.type)), 2800);
-      return;
-    }
-    state.playing = false;
-    state.playPos = state.freeSteps.length;
-    saveFreeDraft();
-    syncUI();
-    showToast(t('toastStepFlipped'), 1800);
+      for (const key of ['label', 'labelEn', 'labelKo', 'techniqueEn', 'techniqueKo']) if (step[key]) step[key] = swapDirectionText(step[key], next === 'mountain');
+    }, t('toastStepFlipped'));
   }
 
   function toggleLastStepLayerScope() {
     const info = getLastEditableFoldStep();
     if (!info || !isQuickFixFoldStep(info.step)) return;
-    finishSettleNow();
-    const { step, index } = info;
-    const snap = JSON.parse(JSON.stringify(step));
-    const curScope = step.type === 'multiFold' ? (step.folds?.[0]?.layerScope || 'all') : (step.layerScope || 'all');
+    const curScope = info.step.type === 'multiFold' ? (info.step.folds?.[0]?.layerScope || 'all') : (info.step.layerScope || 'all');
     const nextScope = curScope === 'all' ? resolveWorldLayerScope('top') : 'all';
-    if (step.type === 'multiFold' && Array.isArray(step.folds)) {
-      step.folds.forEach(sf => { sf.layerScope = nextScope; });
-    } else {
+    changeLastStep(info.index, (step) => {
+      if (step.type === 'multiFold' && Array.isArray(step.folds)) {
+        step.folds.forEach(sf => { sf.layerScope = nextScope; });
+        return;
+      }
       step.layerScope = nextScope;
       if (nextScope === 'all') delete step.targetLayer;
-    }
-    rebuildCompiledTimeline();
-    const refused = state.compiledPlanar?.compiledSteps?.[index]?.blocked;
-    if (refused) {
-      state.freeSteps[index] = snap;
-      rebuildCompiledTimeline();
-      showToast(t(blockedToastKey(refused, step.type)), 2800);
-      return;
-    }
-    state.playing = false;
-    state.playPos = state.freeSteps.length;
-    saveFreeDraft();
-    syncUI();
-    showToast(t('toastStepScopeToggled', nextScope === 'all'), 1800);
+    }, t('toastStepScopeToggled', nextScope === 'all'));
   }
 
   function convertLastStepToPrecrease() {
     const info = getLastEditableFoldStep();
     if (!info || !isQuickFixFoldStep(info.step)) return;
-    finishSettleNow();
-    const { step, index } = info;
-    const snap = JSON.parse(JSON.stringify(step));
-    if (step.type === 'multiFold') {
-      step.isPrecrease = true;
-    } else {
+    changeLastStep(info.index, (step) => {
+      if (step.type === 'multiFold') {
+        step.isPrecrease = true;
+        return;
+      }
       const prevDir = step.type === 'mountain' ? 'mountain' : 'valley';
       step.type = 'precrease';
       step.foldDir = prevDir;
@@ -8129,18 +8089,7 @@ export function initOrigamiStudio() {
       step.techniqueEn = step.labelEn;
       step.techniqueKo = step.labelKo;
       if (step.label) step.label = state.lang === 'ko' ? step.labelKo : step.labelEn;
-    }
-    rebuildCompiledTimeline();
-    if (state.compiledPlanar?.compiledSteps?.[index]?.blocked) {
-      state.freeSteps[index] = snap;
-      rebuildCompiledTimeline();
-      return;
-    }
-    state.playing = false;
-    state.playPos = state.freeSteps.length;
-    saveFreeDraft();
-    syncUI();
-    showToast(t('toastStepToPrecrease'), 1800);
+    }, t('toastStepToPrecrease'));
   }
 
   let lastCtxBarSig = '';
@@ -10696,7 +10645,7 @@ export function initOrigamiStudio() {
       } else if (chip.dataset.ctxAngle) {
         setFreeAngle(Number(chip.dataset.ctxAngle));
       } else if (chip.dataset.ctxLastAngle) {
-        setLastStepAngle(Number(chip.dataset.ctxLastAngle), { commit: true });
+        setLastStepAngle(Number(chip.dataset.ctxLastAngle));
       } else if (chip.dataset.ctxSkill) {
         const sk = chip.dataset.ctxSkill;
         setFoldTool(sk === 'fold' ? state.freeFoldDir : sk);
