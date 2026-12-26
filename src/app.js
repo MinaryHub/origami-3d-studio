@@ -1618,7 +1618,7 @@ export function initOrigamiStudio() {
   let creaseRubPending = null;
   let handPending = null; // finger is down on an edge / ridge but has not committed to a motion yet
   let fanWait = null; // the pointer rests on stacked paper: its handles spread out in a moment
-  let fanHintShown = false, slideHintShown = false, wayHintShown = false;
+  let fanHintShown = false, slideHintShown = false, wayHintShown = false, flickHintShown = false;
   const stepVeils = new WeakMap();
   let handTurn = null; // the sheet is being turned in the hands
   let handTrail = []; // where the hand has been since it came down a moment ago
@@ -8331,7 +8331,19 @@ export function initOrigamiStudio() {
     if (Array.from({ length: 12 }, (_, i) => (i * Math.PI) / 6).every(a => isPointOnPaper(v3(S.x + 0.04 * Math.cos(a), S.y + 0.04 * Math.sin(a), 0)))) return false;
     state.dragPace = 0; // (let go, the paper finds its place)
     updateDirectDragFold(at.x, at.y, w, h);
-    return state.dragSnapped && !!state.dragPlaced && !state.dragIsUnfold;
+    return state.dragSnapped && !!state.dragPlaced && !state.dragIsUnfold && !state.dragSlid; // (nobody puts a fold right in a hurry)
+  }
+
+  /** The hand did not mean to fold: what it had lifted falls back. */
+  function letFallBack() {
+    const { dragHinge: hg, dragLiveCompiled: compiled, dragProgress: from } = state;
+    const back = state.dragReopened || !compiled ? null
+      : state.dragHingeActive ? { compiled: hg.compiled, from: hg.seen ?? from, to: Math.min(1, hg.startDeg / hg.maxDeg) }
+        : from > 0.01 && { compiled, from, to: 0 };
+    paperAudio.stopRustle();
+    clearInteractiveDraft();
+    updateFreeBanner();
+    if (back) startSettle({ ...back, kind: 'spring', dur: 0.2 });
   }
 
   /** The turned sheet lies down on the desk, on this side or on the other. */
@@ -8645,11 +8657,13 @@ export function initOrigamiStudio() {
       // Flicked, the sheet turns over, whatever the finger came down on
       const flick = isHandMode() && !state.dragPicked && !steadyFingers.size ? flickOver(handTrail, handAt) : 0;
       if (flick && !landsInFlight(w, h)) {
-        paperAudio.stopRustle();
-        clearInteractiveDraft();
-        updateFreeBanner();
+        letFallBack();
         const { yaw, pitch } = state.camera;
         comeToRest(resolveTurnRelease({ yaw, pitch, startYaw: yaw, vx: flick, vy: 0, dx: x - dragStartX, flat: true }));
+        if (!flickHintShown) {
+          flickHintShown = true;
+          showToast(t('toastFlickHint'), 3600);
+        }
         return;
       }
       // Let go: the flap drops & gets pressed into a crease (or springs back open)
