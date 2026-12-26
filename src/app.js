@@ -3378,20 +3378,24 @@ export function initOrigamiStudio() {
     // (a mirrored fold also moves the other half, which is not in the hand)
     if (!grab?.pt || state.freeMirror || state.playing || state.playPos < state.freeSteps.length) return null;
     const units = listSheetsAt(state.compiledPlanar.finalState.faces, grab.pt, isViewingBackSide() ? -1 : 1);
-    if (units.length < 2) return null;
-    return units.map((u, n) => ({ ...u, n })).filter((_, i) => i < FAN_MOST - 1 || i === units.length - 1);
+    return units.length < 2 ? null : units.map((u, n) => ({ ...u, n }));
   }
 
-  function openSheetFan(grab, units, pinned) {
+  /**
+   * A handle for every sheet beside the spot. There is not room for all of a thick stack: then it is some of
+   * them, starting with sheet `from`, and the one at the very back; one handle more goes on to the next ones.
+   */
+  function openSheetFan(grab, units, pinned, from = 0) {
     const rect = canvas.getBoundingClientRect(), w = rect.width, h = rect.height;
     const faces = state.compiledPlanar.finalState.faces;
     const finger = withFinger();
     const r = finger ? 18 : 14, gap = finger ? 8 : 5;
     const scr = (p) => projectPoint(worldToCamera(p, lastCam), w, h);
     const at = scr(grab.pt);
+    const back = units.length - 1, isThick = back >= FAN_MOST, to = isThick ? Math.min(back, from + FAN_MOST - 1) : back;
     // Flaps meeting from different sides show their handles on themselves, a real stack beside it
-    const groups = [];
-    for (const u of units) {
+    const groups = [], shown = [...units.slice(from, to), units[back]];
+    for (const u of shown) {
       const c = scr(polyCentroid(faces[u.face].pts));
       const dir = Math.atan2(c.y - at.y, c.x - at.x);
       const near = groups.find(g => Math.abs(Math.atan2(Math.sin(dir - g.dir), Math.cos(dir - g.dir))) < 0.6);
@@ -3410,28 +3414,33 @@ export function initOrigamiStudio() {
     // Free to press: over the paper's stage, with room for a finger before the next button begins
     const room = r + (finger ? 16 : 4);
     const beside = [[room, 0], [-room, 0], [0, room], [0, -room]];
+    // (the handle on the paper that opens its pocket, too)
+    const pull = lastCam.pullHandleRect;
+    const isOnPull = (it) => !!pull && Math.abs(at.x + it.dx - pull.x - pull.w / 2) < pull.w / 2 + r && Math.abs(at.y + it.dy - pull.y - pull.h / 2) < pull.h / 2 + r;
     const free = (items) => items.filter((it) => {
       const x = at.x + it.dx, y = at.y + it.dy;
       const under = (dx, dy) => document.elementFromPoint(rect.left + x + dx, rect.top + y + dy);
-      return x > r + 4 && y > r + 4 && x < w - r - 4 && y < h - r - 4
+      return x > r + 4 && y > r + 4 && x < w - r - 4 && y < h - r - 4 && !isOnPull(it)
         && under(0, 0) === canvas && beside.every(([dx, dy]) => [canvas, null].includes(under(dx, dy)));
     }).length;
     let items;
     if (groups.length > 1) {
+      if (isThick) groups.reduce((m, g) => (g.units.length < m.units.length ? g : m)).units.push({ n: 'more' });
       items = groups.flatMap(g => g.units.map((u, i) => {
         const R = (finger ? 56 : 46) + i * (2 * r + gap);
         return { n: u.n, dx: Math.cos(g.dir) * R, dy: Math.sin(g.dir) * R };
       }));
     } else {
-      const all = [...units.map(u => ({ n: u.n })), { n: 'all' }];
+      const all = [...shown.map(u => ({ n: u.n })), { n: 'all' }];
+      if (isThick) all.splice(-2, 0, { n: 'more' });
       const outward = groups[0].dir + Math.PI;
       const turns = [0, 0.7, -0.7, 1.4, -1.4, 2.2, -2.2, Math.PI];
       items = turns.map(t => spread(all, outward + t)).reduce((m, q) => (free(q) > free(m) ? q : m));
     }
     const had = state.sheetFan;
     state.sheetFan = {
-      grab, units, items, r, pinned, hover: null, selected: null,
-      base: state.compiledPlanar, k: had ? had.k : 0, leftAt: 0,
+      grab, units, items, r, pinned, hover: null, selected: had?.grab === grab ? had.selected : null, next: to < back ? to : 0,
+      base: state.compiledPlanar, k: had ? had.k : 0, leftAt: 0, overPull: had?.overPull || items.some(isOnPull),
     };
     fanWait = null;
     if (!had) { paperAudio.snapTick(); triggerHaptic(5); }
@@ -3582,8 +3591,8 @@ export function initOrigamiStudio() {
       pt: fan.grab.pt, k: fan.k, r: fan.r, sheet,
       items: fan.items.map(it => ({
         dx: it.dx, dy: it.dy, on: it.n === on,
-        text: it.n === 'all' ? t('sheetFanAll') : String(it.n + 1),
-        fill: it.n === 'all' ? (state.isDark ? '#3a3742' : '#ffffff') : side(fan.units.find(u => u.n === it.n)),
+        text: it.n === 'all' ? t('sheetFanAll') : it.n === 'more' ? '\u22EF' : String(it.n + 1),
+        fill: typeof it.n !== 'number' ? (state.isDark ? '#3a3742' : '#ffffff') : side(fan.units.find(u => u.n === it.n)),
       })),
     };
   }
@@ -5080,9 +5089,11 @@ export function initOrigamiStudio() {
     const held = turnsInHand(base.faces, uv), { from, on } = held, pulled = Math.hypot(rawPt.x - from.x, rawPt.y - from.y);
     const meant = held.ways.map(way => {
       const A = way.crease.pivot, a = [from.x - A.x, from.y - A.y], b = [rawPt.x - A.x, rawPt.y - A.y];
-      // Along the arc about its root the end is turned, straight back along itself it is folded over
-      const off = Math.abs(Math.hypot(...a) - Math.hypot(...b)) / (pulled || 1), room = way.isEnd || state.dragInside ? 0.55 : state.dragOutwards ? 0.7 : 0;
-      return { way, off: way === on ? off * 0.77 : off, room, reach: Math.hypot(...b), turn: Math.atan2(a[0] * b[1] - a[1] * b[0], a[0] * b[0] + a[1] * b[1]) };
+      // Along the arc about its root the end is turned; back along itself, or halfway back to the side as
+      // a head is made, it is folded over (all the more so if the hand has rested to take all the sheets)
+      const off = Math.abs(Math.hypot(...a) - Math.hypot(...b)) / (pulled || 1), end = state.dragScopeMode === 'all' ? 0.25 : 0.36;
+      const room = way.isEnd || state.dragInside ? end : state.dragOutwards ? 0.7 : 0;
+      return { way, off: way === on ? off * 0.88 : off, room, reach: Math.hypot(...b), turn: Math.atan2(a[0] * b[1] - a[1] * b[0], a[0] * b[0] + a[1] * b[1]) };
     }).filter(q => q.off < q.room).sort((p, q) => p.off - q.off);
     const key = [uv.u, uv.v, rawPt.x, rawPt.y].map(v => v.toFixed(4)).join('|');
     if (held.key !== key || !held.shown) {
@@ -6409,6 +6420,7 @@ export function initOrigamiStudio() {
       state.cutActive ||
       state.angleScrubActive ||
       state.playing ||
+      state.sheetFan?.overPull || // its place is taken while a sheet is being chosen
       state.playPos < state.freeSteps.length - 0.01 ||
       !state.compiledPlanar?.finalState
     ) {
@@ -7274,6 +7286,13 @@ export function initOrigamiStudio() {
     if (state.mode === 'free' && isHandMode() && lastCam && state.compiledPlanar) {
       fanWait = null;
       const item = fanItemAt(x, y, w, h);
+      if (item?.n === 'more') {
+        const { grab, units, next } = state.sheetFan;
+        openSheetFan(grab, units, true, next);
+        paperAudio.snapTick();
+        triggerHaptic(5);
+        return;
+      }
       if (item) {
         foldWhatIsShown();
         gestureMode = 'hand-pending';
@@ -8803,7 +8822,7 @@ export function initOrigamiStudio() {
   /** The plain fold along the same crease as a tip that was turned inside, around ... */
   function plainFoldOf(step) {
     if (!step?.way) return step;
-    const { way, was, foldDir, ...fold } = step;
+    const { way, was, foldDir, spread, ...fold } = step;
     for (let p = was; p; p = p.was) if (!p.way && `${p.p1},${p.p2}` === `${fold.p1},${fold.p2}`) return p; // (with its full name)
     return namedFold({ ...fold, foldDir, type: foldDir }, foldDir);
   }
@@ -9218,7 +9237,7 @@ export function initOrigamiStudio() {
       } else if (state.sheetFan) {
         const fan = state.sheetFan;
         const n = fan.hover ?? (fan.selected === 'all' ? 'all' : fan.selected?.picked.n) ?? null;
-        textEl.textContent = n === null ? t('bannerSheetFan', fan.units[fan.units.length - 1].n + 1)
+        textEl.textContent = n === null || n === 'more' ? t('bannerSheetFan', fan.units[fan.units.length - 1].n + 1)
           : n === 'all' ? t('bannerSheetAll')
             : t('bannerSheetPicked', n + 1);
       } else if (state.creaseRub) {

@@ -2897,6 +2897,89 @@ function openSquash(baseState, { p1, axis, inward, lift, angleDeg, seed, progres
 }
 
 /**
+ * SPREAD SQUASH of a tip with flaps lying on its sides, each of which hangs on another ridge as well (a small
+ * square of a cushion folded three times). The tip folds over its hinge, which ends in those ridges, and the
+ * flaps do not double over below it: they open and are pressed flat to the outside, like the sleeves of the
+ * Yakko-san. With b = angle(ridge of the tip, hinge) a flap creases b away from its other ridge.
+ */
+function openSleeve(baseState, { p1, axis, inward, lift, among, progressOf, guides }) {
+  const { faces } = baseState;
+  if (!isFlatPaper(faces)) return null;
+  const sheet = flatSheets(faces), joints = jointsOf(faces), N = v3(0, 0, lift);
+  const height = (i) => heightOf(faces[i]) * lift, ahead = (p) => dot(sub(p, p1), inward);
+  const taken = [...new Set([...among].filter(i => faces[i].pts.some(p => ahead(p) > 0.03)).map(i => sheet[i]))];
+  const partsOf = (id) => faces.map((_, i) => i).filter(i => sheet[i] === id);
+
+  /** How a flap lies on the tip: where the hinge ends (K), its two ridges from there, and its new crease. */
+  const flapOn = (tip, id) => {
+    const own = partsOf(id), runs = tip.flatMap(i => own.flatMap(j => (height(j) > height(i) && joints[i].get(j)) || []));
+    const ends = runs.flatMap(r => [r.a, r.b]).sort((a, b) => ahead(a) - ahead(b)), [K, far] = [ends[0], ends[ends.length - 1]];
+    if (!K || Math.abs(ahead(K)) > 4e-3 || ahead(far) < 0.03) return null;
+    const e = norm(sub(far, K)), side = Math.sign(cross(e, sub(polyCentroid(faces[own[0]].pts), K)).z);
+    if (ends.some(p => Math.abs(cross(e, sub(p, K)).z) > 4e-3)) return null;
+    const angleOf = (d) => { const a = Math.atan2(cross(e, d).z * side, dot(e, d)); return a < -1e-3 ? a + Math.PI * 2 : a; };
+    let room = 0, rim = null;
+    for (const { pts } of own.map(i => faces[i])) {
+      pts.forEach((p, k) => {
+        if (dist(p, K) > 4e-3) return;
+        for (const q of [pts[(k + 1) % pts.length], pts[(k + pts.length - 1) % pts.length]]) {
+          const d = norm(sub(q, p)), a = angleOf(d);
+          if (dist(p, q) > 4e-3 && a > room) [room, rim] = [a, d];
+        }
+      });
+    }
+    const h = angleOf(axis) < Math.PI ? axis : scale(axis, -1), b = angleOf(h);
+    if (b < 0.09 || room - b < 0.09 || room > Math.PI - 0.05) return null;
+    // What it hangs on there lies still
+    const base = own.flatMap(j => [...joints[j]].filter(([i, list]) => !taken.includes(sheet[i]) && list.some(r => [r.a, r.b].every(p => Math.abs(cross(rim, sub(p, K)).z) < 4e-3))).map(([i]) => i))[0];
+    if (base === undefined) return null;
+    const c = rotateAroundAxis(e, ORIGIN, Z_UP, side * (room - b)), n = scale(cross(Z_UP, c), -side);
+    return { K, e, rim, c, n, h, b, room, base, bulge: Math.sign(dot(cross(rim, e), N)) };
+  };
+  let tip = null, flaps = null;
+  for (const id of taken) {
+    const own = partsOf(id), found = new Map(taken.filter(q => q !== id).map(q => [q, flapOn(own, q)])), at = [...found.values()];
+    if (!at.length || at.length > 2 || at.some(q => !q) || (at[1] && dot(sub(at[1].K, at[0].K), at[0].h) < 0.03)) continue;
+    [tip, flaps] = [id, found];
+    break;
+  }
+  if (tip === null) return null;
+
+  const pieces = [], creases = [], above = [], maxL = Math.max(...faces.map((_, i) => height(i)));
+  const put = (part, f, role, flap = null) => (part ? pieces.push({ ...part, layer: f.layer, up: upOf(f), role, flap }) - 1 : -1);
+  const over = (hi, lo) => { if (hi >= 0 && lo >= 0) above.push(lift > 0 ? [hi, lo] : [lo, hi]); };
+  faces.forEach((f, i) => {
+    const flap = flaps.get(sheet[i]);
+    if (!flap && sheet[i] !== tip) return put(f, f, 'still');
+    const cut = flap ? cutAlong(f, flap.K, flap.n) : cutAlong(f, p1, inward);
+    if (cut.crease) creases.push({ ...cut.crease, type: (lift > 0) === !flap ? 'valley' : 'mountain' });
+    const low = put(cut.behind, f, flap ? 'under' : 'still', flap);
+    return over(put(cut.ahead, f, flap ? 'over' : 'tip', flap), low);
+  });
+
+  const swing = dot(cross(axis, inward), N) >= 0 ? 1 : -1;
+  const move = (t, opts) => {
+    const e = progressOf(t, opts), landed = e > 0.51, raise = (d) => rotateAroundAxis(d, ORIGIN, axis, swing * Math.PI * e), frames = new Map();
+    for (const flap of flaps.values()) {
+      // The crease keeps its angles to both ridges, and rises from the side that is seen
+      const { K, e: ridge, rim, c, b, room, bulge } = flap, up = raise(ridge), g = dot(rim, up), gap = 1 - g * g, isShut = gap < 1e-8;
+      const [cb, ct] = [Math.cos(b), Math.cos(room - b)], off = isShut ? cross(scale(cross(axis, up), swing), rim) : cross(rim, up);
+      const flat = isShut ? scale(rim, cb) : add(scale(rim, (cb - ct * g) / gap), scale(up, (ct - cb * g) / gap));
+      const now = norm(add(flat, scale(norm(off), bulge * Math.sqrt(Math.max(0, 1 - dot(flat, flat))))));
+      frames.set(flap, { under: turnFrame(K, rim, c, rim, now), over: turnFrame(K, c, ridge, now, up) });
+    }
+    const outFaces = pieces.map(({ pts, uvs, layer, up, role, flap }) => {
+      if (role === 'still') return { pts, uvs, layer, up };
+      const frame = flap && frames.get(flap)[role], place = frame ? frame.point : (p) => rotateAroundAxis(p, p1, axis, swing * Math.PI * e);
+      const lies = role === 'under' ? height(flap.base) : maxL + 1;
+      return { pts: pts.map(place), uvs, layer: landed ? lies * lift * (up.z < 0 ? -1 : 1) : layer, up: landed ? up : frame ? frame.turn(up) : raise(up), moving: true };
+    });
+    return { faces: outFaces, guides, landed };
+  };
+  return finishTechnique(baseState, move, creases, { plans: [{ above }] });
+}
+
+/**
  * PETAL FOLD of the top sheet T of a pocket flap (e.g. one side of a preliminary base): the tip
  * swings up about the hinge while both sides fold in. At each end K of the hinge the crease c
  * halves the angle between the hinge and the flap's side edge. That edge stays equally far from
@@ -3318,7 +3401,7 @@ const uvTurn = ({ uvs }) => Math.sign(uvs.reduce((sum, p, i) => { const q = uvs[
 
 /**
  * The crease of a fold just made, folded another way: the tip pushed in between the sheets of its flap
- * ('inside'), wrapped around them ('outside'), its pocket opened and pressed flat ('squash'), or the
+ * ('inside'), wrapped around them ('outside'), its pocket or pockets opened and pressed flat ('squash'), or the
  * flap slid into a pocket where it lands ('tuck'). Only ways that take the same sheets and that real
  * paper can go. Returns [{ way, step, compiled }].
  */
@@ -3331,8 +3414,8 @@ export function foldVariants(baseState, step) {
   if (plain.blocked) return [];
   const own = taken(plain), same = (compiled) => { const s = taken(compiled); return s.size === own.size && [...s].every(i => own.has(i)); };
   const out = [];
-  const attempt = (way, type, isRight = () => true) => {
-    const made = { ...step, type, foldDir: step.type }, compiled = compilePlanarStep(baseState, made);
+  const attempt = (way, type, isRight = () => true, how = {}) => {
+    const made = { ...step, type, foldDir: step.type, ...how }, compiled = compilePlanarStep(baseState, made);
     if (!compiled.blocked && same(compiled) && isRight(compiled)) out.push({ way, step: made, compiled });
   };
   if (own.size > 1) {
@@ -3352,6 +3435,7 @@ export function foldVariants(baseState, step) {
     attempt('inside', isClosed ? 'sink' : 'insideReverse');
     attempt('outside', 'outsideReverse');
     if (own.size === 2) attempt('squash', 'squash');
+    if (own.size < 4 && !out.some(v => v.way === 'squash')) attempt('squash', 'squash', undefined, { spread: true });
   }
   // Slid into a pocket in one piece: every sheet turns the same way, and paper that lay still is under
   // the flap and hides some of it
@@ -4338,7 +4422,7 @@ function compilePlanarStepRaw(baseState, step) {
     const side = step.side >= 0 ? 1 : -1;
     const angleDeg = Math.abs(step.angleDeg ?? 180);
     if (step.heldUV) {
-      return openSquash(baseState, {
+      return (step.spread ? openSleeve : openSquash)(baseState, {
         p1, axis, inward: scale(planeNormal, side), lift: step.foldDir === 'mountain' ? -1 : 1, angleDeg, seed: null, progressOf,
         guides: [{ p1, p2, type: 'valley' }], among: sheetsOfFold(baseState.faces, step, side, p1, planeNormal),
       }) || {

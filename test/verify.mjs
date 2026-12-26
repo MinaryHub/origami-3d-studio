@@ -4589,5 +4589,67 @@ console.log('\n=== 49. A Neck Turned About Its Root ===');
   console.log('  [OK] A neck and a head turn about their roots as in real paper');
 }
 
+console.log('\n=== 50. A Cushion Opened Into Sleeves ===');
+{
+  const square = { width: 2, height: 2 }, RAD = Math.PI / 180, near = (a, b, eps = 1e-3) => Math.abs(a - b) <= eps;
+  /** All paper beyond a line folded in: the line lies `r` from the middle, square to this direction. */
+  const foldIn = (deg, r, more = {}) => {
+    const [c, s] = [Math.cos(deg * RAD), Math.sin(deg * RAD)];
+    return { type: 'valley', p1: [c * r + s * 3, s * r - c * 3], p2: [c * r - s * 3, s * r + c * 3], side: -1, angleDeg: 180, layerScope: 'all', ...more };
+  };
+  const cushion = (first, r) => [0, 90, 180, 270].map(q => foldIn(first + q, r)), flip = { type: 'flip' };
+  const steps = [...cushion(45, Math.SQRT1_2), flip, ...cushion(0, 0.5), flip, ...cushion(45, Math.SQRT1_2 / 2)];
+  const isWhole = (faces) => near(faces.reduce((sum, f) => sum + Math.abs(f.uvs.reduce((m, p, i) => { const q = f.uvs[(i + 1) % f.uvs.length]; return m + p.u * q.v - q.u * p.v; }, 0)) / 2, 0), 1)
+    && faces.every(f => f.pts.every((p, i) => { const k = (i + 1) % f.pts.length, [a, b, q] = [f.uvs[i], f.uvs[k], f.pts[k]]; return near(Math.hypot(p.x - q.x, p.y - q.y, p.z - q.z), Math.hypot(a.u - b.u, a.v - b.v) * 2, 2e-3); }));
+  const holdsUp = (c) => isWhole(c.endState.faces) && !stackOrderBroken(c.endState.faces)
+    && [0.05, 0.25, 0.5, 0.75, 0.95].every(p => { const { faces } = c.evaluate(p, { progress: p, bend: false }); return isWhole(faces) && !paperPassesThroughItself(faces); });
+  const contains = (f, x, y) => { const at = f.pts.map((p, i) => { const q = f.pts[(i + 1) % f.pts.length]; return Math.sign((q.x - p.x) * (y - p.y) - (q.y - p.y) * (x - p.x)); }); return at.every(v => v >= 0) || at.every(v => v <= 0); };
+  const uvOf = (f) => [0, 1].map(k => f.uvs.reduce((sum, q) => sum + (k ? q.v : q.u), 0) / f.uvs.length);
+  /** The tip in the middle of the small square on that side, with the flaps on it, pulled out to the corner. */
+  const pull = ({ faces }, deg, view = 1) => {
+    const at = (a, r) => { const t = (deg + a) * RAD, x = Math.cos(t) * r, y = Math.sin(t) * r; return faces.filter(f => contains(f, x, y)).sort((a, b) => (b.layer - a.layer) * view); };
+    const [one, tip] = at(18, 0.26), [two] = at(-18, 0.26);
+    return foldIn(deg + 180, -0.25, { type: view > 0 ? 'valley' : 'mountain', foldDir: view > 0 ? 'valley' : 'mountain', layerScope: view > 0 ? 'top' : 'bottom', targetLayer: one.layer, heldUV: uvOf(one), heldWith: [uvOf(two), uvOf(tip)] });
+  };
+
+  // 50a. The tip folds over by itself, or its two pockets open: the third way the crease can go
+  const laid = compilePlanarTimeline(square, [...steps, flip]), base = laid.finalState;
+  assert(laid.compiledSteps.every(c => !c.blocked) && base.faces.length === 41, `50a: a cushion folded three times (${base.faces.length} sheets)`);
+  const step = pull(base, 0), ways = foldVariants(base, step), sleeve = ways.find(q => q.way === 'squash');
+  assert(!compilePlanarStep(base, step).blocked && sleeve?.step.spread && sleeve.step.type === 'squash', `50a: folded over, or opened and squashed (${ways.map(q => q.way)})`);
+
+  // 50b. It becomes a rectangle, twice as long as wide, one sheet on top; nothing tears or runs through other paper
+  const top = sleeve.compiled.evaluate(1, { progress: 1, bend: false }).faces.filter(f => f.moving), high = Math.max(...top.map(f => f.layer)), over = top.filter(f => f.layer > high - 0.05);
+  const span = (list, k) => [Math.min(...list.flatMap(f => f.pts.map(p => p[k]))), Math.max(...list.flatMap(f => f.pts.map(p => p[k])))];
+  const areaOf = (list) => list.reduce((sum, f) => sum + Math.abs(f.pts.reduce((m, p, i) => { const q = f.pts[(i + 1) % f.pts.length]; return m + p.x * q.y - q.x * p.y; }, 0)) / 2, 0);
+  assert([['x', 0.25, 0.5], ['y', -0.25, 0.25]].every(([k, lo, hi]) => near(span(top, k)[0], lo) && near(span(top, k)[1], hi)), `50b: a sleeve beside the cushion (${span(top, 'x')} ${span(top, 'y')})`);
+  assert(over.length === 3 && near(areaOf(over), 0.125) && near(areaOf(top), 0.1875), `50b: the tip and the flaps on it are one sheet now (${over.length}, ${areaOf(over).toFixed(4)})`);
+  assert(holdsUp(sleeve.compiled), '50b: every sheet stays whole and in its place, on the way as well');
+  for (const p of [0.1, 0.4, 0.7]) assert(sleeve.compiled.evaluate(p, { progress: p, bend: false }).faces.every(f => f.pts.every(q => q.z > -1e-6)), `50b: the pockets open towards the viewer (${p})`);
+
+  // 50c. Three of them make the Yakko-san; the step list keeps them, and opening the last fold closes one again
+  const all = [...steps, flip];
+  for (const deg of [0, 180, 270]) {
+    const state = compilePlanarTimeline(square, all).finalState, way = foldVariants(state, pull(state, deg)).find(q => q.way === 'squash');
+    assert(way && holdsUp(way.compiled), `50c: a sleeve at ${deg} deg`);
+    if (way) all.push(way.step);
+  }
+  const yakko = compilePlanarTimeline(square, all), before = compilePlanarTimeline(square, all.slice(0, -1)).finalState, back = compilePlanarTimeline(square, [...all, { type: 'unfoldLast' }]);
+  assert(yakko.compiledSteps.every(c => !c.blocked) && near(span(yakko.finalState.faces, 'x')[1], 0.5) && near(span(yakko.finalState.faces, 'y')[1], 0.5), '50c: sleeves, a skirt and a head');
+  assert(!back.compiledSteps.at(-1).blocked && liesAlike(back.finalState.faces, before.faces), '50c: undone, the skirt is a small square again');
+
+  // 50d. On the other side of the paper it is the same, folded behind
+  const behind = compilePlanarTimeline(square, steps).finalState, unseen = foldVariants(behind, { ...pull(behind, 0, -1) }).find(q => q.way === 'squash');
+  const mirrored = unseen && compilePlanarTimeline(square, [...steps, unseen.step, flip]).finalState, seen = compilePlanarTimeline(square, [...steps, flip, foldVariants(base, pull(base, 180)).find(q => q.way === 'squash').step]).finalState;
+  assert(unseen && holdsUp(unseen.compiled) && liesAlike(mirrored.faces, seen.faces), '50d: made from behind it is the same sleeve');
+
+  // 50e. Only where such pockets are, and only from ridge to ridge
+  const refused = (state, s) => compilePlanarStep(state, { ...s, type: 'squash', foldDir: 'valley', spread: true }).blocked;
+  assert(refused(createInitialPaper(square), foldIn(45, 0.6, { layerScope: 'top', heldUV: [0.95, 0.95] })) === 'notSquash', '50e: a blank sheet has no pockets');
+  assert(refused(base, { ...step, p1: [0.2, -3], p2: [0.2, 3] }) === 'notSquash', '50e: a tip pulled less far is just folded over');
+  assert(!foldVariants(base, { ...step, p1: [0.2, -3], p2: [0.2, 3] }).some(q => q.way === 'squash'), '50e: and offers nothing else');
+  console.log('  [OK] The small squares of a cushion open into sleeves as in real paper');
+}
+
 console.log(`\nSUMMARY: ${passed} passed, ${failed} failed`);
 if (failed > 0) process.exit(1);
