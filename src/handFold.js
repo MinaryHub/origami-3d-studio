@@ -596,6 +596,32 @@ export function middleLineAlong(edge, center, reach) {
   return { a: v3(center.x - dx, center.y - dy, 0), b: v3(center.x + dx, center.y + dy, 0), interior: false, center: true };
 }
 
+/** The same a third of the way beyond the middle: the crease then cuts off a third of the sheet, as for a letter. */
+export function thirdLineAlong(edge, center, reach) {
+  const L = Math.hypot(edge.b.x - edge.a.x, edge.b.y - edge.a.y) || 1;
+  const nx = -(edge.b.y - edge.a.y) / L, ny = (edge.b.x - edge.a.x) / L;
+  const d = ((center.x - edge.a.x) * nx + (center.y - edge.a.y) * ny) / 3;
+  return { ...middleLineAlong(edge, v3(center.x + nx * d, center.y + ny * d, 0), reach), center: false, kind: 'third' };
+}
+
+/** From the square corners next to S, the lines halving them: an edge laid there by eye makes a kite. */
+export function cornerHalves(sheet, S, held) {
+  const out = [];
+  for (const e of held) {
+    const V = Math.hypot(e.a.x - S.x, e.a.y - S.y) < 0.01 ? e.b : e.a;
+    const r = Math.hypot(V.x - S.x, V.y - S.y);
+    const [dx, dy] = [(S.x - V.x) / r, (S.y - V.y) / r];
+    for (const o of edgesMeetingAt(sheet, V)) {
+      const W = Math.hypot(o.a.x - V.x, o.a.y - V.y) < 0.01 ? o.b : o.a, q = Math.hypot(W.x - V.x, W.y - V.y);
+      const [ox, oy] = [(W.x - V.x) / q, (W.y - V.y) / q];
+      if (Math.abs(dx * ox + dy * oy) > 0.02) continue;
+      const k = (r * 1.03) / Math.SQRT2;
+      out.push({ a: v3(V.x, V.y, 0), b: v3(V.x + (dx + ox) * k, V.y + (dy + oy) * k, 0), interior: false, kind: 'half' });
+    }
+  }
+  return out;
+}
+
 /** The edges of a sheet that meet in its corner S; creases lying flat inside the sheet are none. */
 export function edgesMeetingAt(sheet, S) {
   const near = (p, q) => Math.hypot(p.x - q.x, p.y - q.y) < 0.01;
@@ -625,6 +651,8 @@ export function marksAcross(sheet, S) {
  *  - 'edge': the pinched edge lands on another edge / crease (crease = their bisector)
  *  - 'scar': the paper folds along a crease that is already there
  *  - 'center': the pinched edge lands on the invisible middle line of the sheet
+ *  - 'third': it lands so that a third of the sheet is folded over
+ *  - 'half': it lands on the invisible line halving a square corner
  *  - 'marks': the paper folds along the line through two marks (see marksAcross)
  * `grabEdges` are the edge(s) held by the hand: one for an edge pinch, two for a corner.
  */
@@ -660,7 +688,7 @@ export function computeHandAlignTargets(S, grabEdges, lines, marks = []) {
       const cr = vx * uy - vy * ux;
       if (Math.abs(cr) < 0.026) {
         // Parallel lines meet edge-to-edge straight across
-        if (onSegment(foot.x, foot.y)) push(T.center ? 'center' : 'edge', foot.x, foot.y, T);
+        if (onSegment(foot.x, foot.y)) push(T.kind || (T.center ? 'center' : 'edge'), foot.x, foot.y, T);
         continue;
       }
       // Lines that cross at O swing around O, so S keeps its distance from O
@@ -670,13 +698,112 @@ export function computeHandAlignTargets(S, grabEdges, lines, marks = []) {
       if (r < 0.05 || r > 8) continue;
       for (const sgn of [1, -1]) {
         const x = ox + ux * r * sgn, y = oy + uy * r * sgn;
-        if (onSegment(x, y)) push('edge', x, y, T);
+        if (onSegment(x, y)) push(T.kind || 'edge', x, y, T);
       }
     }
   }
   for (const M of marks) {
     const x = M.a.x + M.b.x - S.x, y = M.a.y + M.b.y - S.y;
     push('marks', x, y, M);
+  }
+  return out;
+}
+
+/** A corner touching an edge just where its own edges come to lie along a slant of 45°, as on a paper cup. */
+export function slantLandings(S, refAngle, lines) {
+  const out = [];
+  for (let k = 0; k < 4; k++) {
+    const a = refAngle + ((k + 0.5) * Math.PI) / 4, dx = Math.cos(a), dy = Math.sin(a);
+    for (const T of lines) {
+      const tx = T.b.x - T.a.x, ty = T.b.y - T.a.y, det = dx * ty - dy * tx;
+      if (T.interior || T.center || T.kind || Math.abs(det) < 0.2 * Math.hypot(tx, ty)) continue;
+      const t = ((T.a.x - S.x) * ty - (T.a.y - S.y) * tx) / det, u = ((T.a.x - S.x) * dy - (T.a.y - S.y) * dx) / det;
+      if (Math.abs(t) > 0.3 && u > 0.02 && u < 0.98) out.push({ kind: 'slant', x: S.x + dx * t, y: S.y + dy * t, line: T });
+    }
+  }
+  return out;
+}
+
+/** The lines about which a flat outline is its own mirror image: { x, y, dx, dy }, a point and a direction. */
+export function mirrorLines(points) {
+  const P = [...points].sort((a, b) => a.x - b.x || a.y - b.y);
+  const half = (list) => {
+    const out = [];
+    for (const p of list) {
+      while (out.length > 1) {
+        const [a, b] = out.slice(-2);
+        if ((b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x) > 1e-3) break;
+        out.pop();
+      }
+      out.push(p);
+    }
+    return out.slice(0, -1);
+  };
+  const hull = [...half(P), ...half(P.reverse())], n = hull.length;
+  if (n < 3) return [];
+  let area = 0, cx = 0, cy = 0;
+  hull.forEach((a, i) => {
+    const b = hull[(i + 1) % n], w = a.x * b.y - b.x * a.y;
+    area += w; cx += (a.x + b.x) * w; cy += (a.y + b.y) * w;
+  });
+  cx /= 3 * area; cy /= 3 * area;
+  const out = [];
+  hull.forEach((a, i) => {
+    const b = hull[(i + 1) % n];
+    for (const q of [a, { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }]) {
+      const L = Math.hypot(q.x - cx, q.y - cy);
+      if (L < 1e-3) continue;
+      const ln = { x: cx, y: cy, dx: (q.x - cx) / L, dy: (q.y - cy) / L };
+      if (out.some(o => Math.abs(o.dx * ln.dy - o.dy * ln.dx) < 0.01)) continue;
+      if (hull.every((p) => { const m = mirrorOver(p, ln); return hull.some(h => Math.hypot(h.x - m.x, h.y - m.y) < 0.02); })) out.push(ln);
+    }
+  });
+  return out;
+}
+
+function mirrorOver(p, { x, y, dx, dy }) {
+  const k = 2 * ((p.x - x) * dx + (p.y - y) * dy);
+  return { x: 2 * x + k * dx - p.x, y: 2 * y + k * dy - p.y };
+}
+
+/**
+ * The same fold once more: a second ear like the first one, the back like the front. `S` is the spot
+ * held on the face `held`; `done` are the folds made so far, the latest first, as { faces, p1, p2,
+ * side, from }: the paper before the fold, its crease and, if known, the spot that was held then.
+ * Returns the creases { a, b } that make S go the way its counterpart went.
+ */
+export function twinCreases(S, held, done, byEdge = false) {
+  const out = [];
+  const [i0, i1, i2] = hfFaceTriangle(held) || [];
+  if (i2 === undefined) return out;
+  const [Q0, Q1, Q2] = [i0, i1, i2].map(i => held.pts[i]);
+  const gap = (a, b) => Math.hypot(a.x - b.x, a.y - b.y, (a.z || 0) - (b.z || 0));
+  const inFrame = (p, A, B, C) => {
+    const det = (B.x - A.x) * (C.y - A.y) - (C.x - A.x) * (B.y - A.y);
+    return [((p.x - A.x) * (C.y - A.y) - (C.x - A.x) * (p.y - A.y)) / det, ((B.x - A.x) * (p.y - A.y) - (p.x - A.x) * (B.y - A.y)) / det];
+  };
+  const put = ([s, t], A, B, C) => ({ x: A.x + (B.x - A.x) * s + (C.x - A.x) * t, y: A.y + (B.y - A.y) * s + (C.y - A.y) * t });
+  for (const { faces, p1, p2, side, from } of done) {
+    const [P0, P1, P2] = [i0, i1, i2].map(i => materialPointAt(faces, held.uvs[i]));
+    if (!P0 || !P1 || !P2 || [P0, P1, P2, Q0, Q1, Q2].some(p => Math.abs(p.z || 0) > 0.02)) continue;
+    // (the piece held has to be the same flat piece as then)
+    if (Math.abs(gap(P0, P1) - gap(Q0, Q1)) + Math.abs(gap(P0, P2) - gap(Q0, Q2)) + Math.abs(gap(P1, P2) - gap(Q1, Q2)) > 0.01) continue;
+    const L = Math.hypot(p2.x - p1.x, p2.y - p1.y);
+    if (L < 0.05) continue;
+    const crease = { x: p1.x, y: p1.y, dx: (p2.x - p1.x) / L, dy: (p2.y - p1.y) / L };
+    const beyond = (p) => ((p.y - p1.y) * crease.dx - (p.x - p1.x) * crease.dy) * (side >= 0 ? 1 : -1);
+    const was = put(inFrame(S, Q0, Q1, Q2), P0, P1, P2);
+    if (beyond(was) > 0.02 && gap(mirrorOver(was, crease), S) < 0.03) continue; // this very fold took it here
+    const all = faces.flatMap(f => f.pts);
+    const tip = from || all.reduce((m, p) => (beyond(p) > beyond(m) ? p : m));
+    for (const axis of [null, ...mirrorLines(all)]) {
+      const like = axis ? mirrorOver(was, axis) : was;
+      const same = byEdge ? Math.abs(beyond(like) - beyond(tip)) < 0.03 && gap(like, tip) < 1.6 : gap({ ...like, z: 0 }, { x: tip.x, y: tip.y, z: 0 }) < 0.06;
+      if (!same || beyond(like) < 0.05) continue;
+      const [a, b] = [p1, p2].map(p => put(inFrame(axis ? mirrorOver(p, axis) : p, P0, P1, P2), Q0, Q1, Q2));
+      const n = { x: -(b.y - a.y) / L, y: (b.x - a.x) / L }, off = (p) => (p.x - a.x) * n.x + (p.y - a.y) * n.y;
+      if (!out.some(o => Math.abs(off(o.a)) + Math.abs(off(o.b)) < 0.012)) out.push({ a: v3(a.x, a.y, 0), b: v3(b.x, b.y, 0) });
+    }
   }
   return out;
 }
@@ -702,7 +829,7 @@ export function pullsOffPaper(sheet, S, { foot, u }, inside = false) {
 }
 
 /** What a hand is likely to aim at: a corner or an edge at once, a quarter mark nobody sees hardly ever. */
-const HAND_SNAP_DOUBT = { vertex: 0, scar: 0.1, edge: 0.2, center: 0.35, marks: 0.7, intersect: 0.9, midpoint: 1.1, quarter: 3.2, tenth: 3.5, face: 3.7 };
+const HAND_SNAP_DOUBT = { vertex: 0, scar: 0.1, twin: 0.15, edge: 0.2, center: 0.35, half: 0.35, marks: 0.7, intersect: 0.9, midpoint: 1.1, third: 1.2, slant: 1.8, clean: 2.2, quarter: 3.2, tenth: 3.5, face: 3.7 };
 
 /**
  * The places a hand on its way is likely to be headed for, the likeliest first. `S`: the spot held,

@@ -5,11 +5,11 @@ import { compilePlanarTimeline, compactLayers, computeSnapPoints, computeAngleBi
 import { localizeModel } from '../src/i18n.js';
 import { GifEncoder, buildGifWorkerSource } from '../src/gifEncoder.js';
 import { analyzeCreasePatternKawasaki, buildFoldFileObject, parseFoldFileText, hitTestCrease2D } from '../src/origamiAnalysis.js';
-import { dist, polyNormal, dot, sub, cross, buildCamera, worldToCamera, projectPoint, screenToPlane, turnFlat } from '../src/math3d.js';
+import { dist, polyNormal, dot, sub, cross, rotationAbout, rotateAroundAxis, buildCamera, worldToCamera, projectPoint, screenToPlane, turnFlat } from '../src/math3d.js';
 import { encodeWorkShareHash, decodeWorkShareHash, parseWorkJsonText } from '../src/studioStorage.js';
 import { buildCreasePatternSvg, renderInstructionSheetCanvas } from '../src/studioExporters.js';
 import { extractStepPracticeGuides, matchStrokeToPracticeGuides, extractPracticeCornerHint, matchCornerDragToPracticeGuides } from '../src/practiceMode.js';
-import { PAPER_PATTERNS, computeLayerThick, renderOrigami3D, pick3DCreaseAtPoint } from '../src/renderer3d.js';
+import { PAPER_PATTERNS, computeLayerThick, renderOrigami3D, pick3DCreaseAtPoint, sheetsOverlap2D, lineOverSheets } from '../src/renderer3d.js';
 import {
   PAPER_MATERIALS, getPaperMaterial, createSpringState, stepDampedSpring,
   computeSpringbackDeg, applyCreaseMemoryRelief, OrigamiXPBDSolver, solveInextensibleDeform,
@@ -21,6 +21,7 @@ import {
   advanceCreaseRub, rubbedSpans, ridgeOnPaper, isRubMotion, HAND_HOME_PITCH, resolveTurnRelease, deskVisibility,
   swingRouteGap, trackFlapOpening, HAND_OPEN_REST_MS, liesAlike, readFlapPull, coverTest, edgesMeetingAt, marksAcross,
   pullsOffPaper, landingsAhead, snapDoubt, cleanPullTolerance, paperOutlineAngles, settleSpin,
+  trackHandRest, thirdLineAlong, cornerHalves, slantLandings, mirrorLines, twinCreases,
 } from '../src/handFold.js';
 import { UI_STRINGS } from '../src/i18n.js';
 
@@ -3528,6 +3529,146 @@ console.log('\n=== 39. An Unsteady Hand Is Understood, and the Sheet Lies the Wa
     assert(!coversStandingFlap(strip('valley', 'top').endState.faces) && coversStandingFlap(strip('valley', 'bottom').endState.faces), '39l: told apart by the sheet across the foot');
   }
   console.log(`  [OK] Unsteady pulls, marks ahead and resting positions as meant; ${trips} spots found again in turned and magnified views`);
+}
+
+console.log('\n=== 40. Folding by Eye, and Letting Go Without a Jolt ===');
+{
+  const at = (x, y, z = 0) => ({ x, y, z });
+  const near = (a, b, tol = 1e-6) => Math.abs(a - b) <= tol;
+  const close = (p, x, y, tol = 1e-6) => !!p && near(p.x, x, tol) && near(p.y, y, tol);
+  const fold = (type, p1, p2, side, more = {}) => ({ type, p1, p2, side, angleDeg: 180, layerScope: 'all', ...more });
+  const facesOf = (steps, w = 2, h = 2) => compilePlanarTimeline({ width: w, height: h }, steps).finalState.faces;
+  const flat = facesOf([]);
+  const r2 = Math.SQRT2 - 1;
+
+  // 40a. The hand lets go: the few pixels a finger slips while it is lifted do not count
+  const letGo = (moves, opt) => {
+    const rest = { shown: [{ x: 0, y: 0, t: 0 }], held: [] };
+    let now = 0, last = rest.shown[0];
+    for (const [t, x, y] of moves) {
+      now = t;
+      last = trackHandRest(rest, x === undefined ? null : { x, y, t }, now, opt) || last;
+    }
+    return last;
+  };
+  const way = Array.from({ length: 12 }, (_, i) => [16 * (i + 1), 20 * (i + 1), 0]); // to x = 240 at t = 192
+  assert(letGo(way).x === 240, '40a: a hand on its way takes the paper along at once');
+  const lying = [...way, [330, 240.5, 0.4], [420, 239.8, 0.2]];
+  assert(near(letGo([...lying, [440, 244, 5], [448, 247, 8]]).x, 240, 1), '40a: slipping by 10 px on the way up is not followed');
+  assert(letGo([...lying, [440, 244, 5], [450, 252, 12]]).x === 252, '40a: moving on by more than a finger slips is followed at once');
+  assert(letGo([...lying, [440, 244, 5], [545]]).x === 244, '40a: what stays there is followed a moment later, with no move of the hand');
+  assert(near(letGo([...lying, [440, 244, 5], [500]]).x, 240, 1), '40a: but not before that moment is over');
+  assert(letGo([...lying, [440, 244, 5], [545], [560, 247, 6], [576, 250, 7]]).x === 250, '40a: a hand feeling its way is not kept waiting at every step');
+
+  // 40b. A third of the sheet folded over, as for a letter
+  const E = { a: at(1, -1), b: at(1, 1) };
+  const third = thirdLineAlong(E, at(0, 0), 3);
+  assert(near(third.a.x, -1 / 3) && near(third.b.x, -1 / 3) && third.kind === 'third' && !third.center, '40b: the edge goes a third beyond the middle');
+  const letter = computeHandAlignTargets(at(1, 0.3), [E], [third]);
+  assert(letter.length === 1 && letter[0].kind === 'third' && close(letter[0], -1 / 3, 0.3), '40b: straight across, wherever the edge is held');
+  const lastThird = facesOf([fold('valley', [1 / 3, 1.5], [1 / 3, -1.5], 1)]);
+  assert(near(Math.min(...lastThird.flatMap(f => f.pts.map(p => p.x))), -1) && lastThird.some(f => f.pts.some(p => near(p.x, -1 / 3))), '40b: two thirds of the width stay, the flap lies on half of them');
+
+  // 40c. A kite without a crease to go by: the edge is laid onto the line halving the corner
+  const halves = cornerHalves(flat, at(1, -1), edgesMeetingAt(flat, at(1, -1)));
+  assert(halves.length === 2 && halves.every(l => l.kind === 'half' && near(Math.abs(l.b.x - l.a.x), Math.abs(l.b.y - l.a.y))), `40c: one such line from either corner next to it (${halves.length})`);
+  const kites = computeHandAlignTargets(at(1, -1), edgesMeetingAt(flat, at(1, -1)), halves).filter(q => q.kind === 'half');
+  assert(kites.some(q => close(q, r2, r2, 1e-6)) && kites.some(q => close(q, -r2, -r2, 1e-6)), `40c: either edge comes to lie on it (${kites.map(q => `${q.x.toFixed(2)},${q.y.toFixed(2)}`)})`);
+  const slanted = [{ pts: [at(0, 0), at(2, 0), at(1, 1.2)], uvs: [{ u: 0, v: 0 }, { u: 1, v: 0 }, { u: 0.5, v: 1 }] }];
+  assert(!cornerHalves(slanted, at(2, 0), edgesMeetingAt(slanted, at(2, 0))).length, '40c: only square corners are halved by eye');
+
+  // 40d. A paper cup: the corner of the triangle touches the far edge so that its own edge runs level
+  const cup = slantLandings(at(1, 1), -Math.PI / 2, [{ a: at(-1, -1), b: at(-1, 1) }, { a: at(1, 1), b: at(1, -1) }]);
+  assert(cup.length === 1 && cup[0].kind === 'slant' && close(cup[0], -1, 1 - 2 * r2), `40d: straight on it lands at 22.5° (${cup.map(q => `${q.x.toFixed(3)},${q.y.toFixed(3)}`)})`);
+  assert(!slantLandings(at(1, 1), 0, [{ a: at(-1, 1), b: at(-1, -1), interior: true }]).length, '40d: a crease inside the sheet is no edge to touch');
+
+  // 40e. What an outline looks like from the other side
+  const lines = (pts) => mirrorLines(pts).length;
+  const kite = facesOf([fold('valley', [-1, -1], [1, 2 * r2 - 1], -1)]);
+  assert(lines(flat[0].pts) === 4, `40e: a square has four mirror lines (${lines(flat[0].pts)})`);
+  assert(lines([at(0, 0), at(3, 0), at(3, 1), at(0, 1)]) === 2 && lines([at(0, 0), at(3, 0), at(4, 1), at(1, 1)]) === 0, '40e: a strip has two, a slanted one none');
+  assert(lines([at(-1, 0), at(1, 0), at(0, 1.4), at(0, 0)]) === 1 && lines([]) === 0 && lines([at(0, 0), at(1, 1)]) === 0, '40e: a triangle that stands evenly has one, a line none');
+  assert(kite.length === 2, '40e: (the first wing of the kite is folded)');
+
+  // 40f. The same once more: the second ear like the first, the back like the front
+  const base = [fold('valley', [-1.5, -1.5], [1.5, 1.5], 1)]; // a triangle, sharp at (1,1) and (-1,-1), square at (1,-1)
+  const creaseOf = (S, X) => {
+    const m = at((S.x + X.x) / 2, (S.y + X.y) / 2), L = Math.hypot(S.x - X.x, S.y - X.y), n = at((S.x - X.x) / L, (S.y - X.y) / L);
+    return { p1: at(m.x - n.y * 3, m.y + n.x * 3), p2: at(m.x + n.y * 3, m.y - n.x * 3), side: 1 };
+  };
+  const over = (p, { a, b }) => {
+    const L = Math.hypot(b.x - a.x, b.y - a.y), d = at((b.x - a.x) / L, (b.y - a.y) / L), k = 2 * ((p.x - a.x) * d.x + (p.y - a.y) * d.y);
+    return at(2 * a.x + k * d.x - p.x, 2 * a.y + k * d.y - p.y);
+  };
+  const holding = (faces, S) => faces.filter(f => f.pts.some(p => close(p, S.x, S.y, 1e-6))).reduce((m, f) => (!m || f.layer > m.layer ? f : m), null);
+  const from = at(1, 1), to = at(0.5, -0.2), other = at(-1, -1), ear = creaseOf(from, to);
+  const pair = (q) => [q.x, q.y], triangleFaces = facesOf(base), eared = facesOf([...base, fold('valley', pair(ear.p1), pair(ear.p2), ear.side)]);
+  assert(holding(eared, to) && !holding(eared, from) && holding(eared, other), '40f: (the first ear is folded, the other corner still stands out)');
+  const done = [{ faces: triangleFaces, ...ear, from }];
+  const twins = twinCreases(other, holding(eared, other), done);
+  assert(twins.length === 1 && close(over(other, twins[0]), 0.2, -0.5), `40f: the other ear goes where the first one is mirrored to (${twins.map(c => pair(over(other, c)).map(v => v.toFixed(2)))})`);
+  assert(!twinCreases(to, holding(eared, to), done).some(c => close(over(to, c), 1, 1, 0.01)), '40f: the first ear itself is not asked back');
+  assert(!twinCreases(other, holding(eared, other), [{ ...done[0], from: at(0, 0) }]).length, '40f: a fold that was held elsewhere is no model');
+  assert(!twinCreases(other, holding(eared, other), []).length, '40f: with nothing folded yet there is no such place');
+  // the tip of the upper sheet goes up, then the sheet behind it the same way
+  const upper = holding(triangleFaces, at(1, -1)), tip = at(1, -1), goal = at(0.1, -0.3), front = creaseOf(tip, goal);
+  const folded = facesOf([...base, fold('valley', pair(front.p1), pair(front.p2), front.side, { layerScope: 'top' })]);
+  const lower = holding(folded, tip);
+  assert(upper && lower && lower.layer < upper.layer, '40f: (one tip is up, the other sheet still has its own)');
+  const behind = twinCreases(tip, lower, [{ faces: triangleFaces, ...front, from: tip }]);
+  assert(behind.some(c => close(over(tip, c), goal.x, goal.y)), `40f: the sheet behind goes up as the one in front did (${behind.map(c => pair(over(tip, c)).map(v => v.toFixed(2)))})`);
+  // a gate: the second edge goes in as far as the one across
+  const gated = facesOf([fold('valley', [0.4, 1.5], [0.4, -1.5], 1)]), left = gated.find(f => f.pts.some(p => near(p.x, -1)));
+  const gate = twinCreases(at(-1, 0.1), left, [{ faces: flat, p1: at(0.4, 1.5), p2: at(0.4, -1.5), side: 1, from: at(1, 0.2) }], true);
+  assert(gate.length === 1 && near(gate[0].a.x, -0.4) && near(gate[0].b.x, -0.4), `40f: an edge goes in as far as the one across (${gate.map(c => c.a.x.toFixed(2))})`);
+
+  // 40g. Which of them is meant: the plain places first, the fine ones only right under the finger
+  const doubt = (kind, px) => snapDoubt(kind, px, 9);
+  assert(doubt('twin', 5) < doubt('edge', 5) && doubt('half', 5) < doubt('midpoint', 5) && doubt('third', 5) < doubt('slant', 5) && doubt('slant', 5) < doubt('quarter', 5), '40g: the other ear first, thirds and slants after the marks one can see');
+  const ahead = landingsAhead(at(1, 1), at(0.7, 0.7), [{ kind: 'slant', x: -1, y: -0.9 }, { kind: 'twin', x: -0.4, y: -0.3 }]);
+  assert(ahead.length === 1 && ahead[0].kind === 'twin', '40g: the place of the other ear is shown ahead, a slant is not');
+  for (const key of ['snapTwin', 'snapThird', 'snapHalf', 'snapSlant', 'snapAngle22', 'mobValley', 'mobMountain']) {
+    assert(UI_STRINGS.en[key] && UI_STRINGS.ko[key] && UI_STRINGS.en[key] !== UI_STRINGS.ko[key], `40g: "${key}" has a name in both languages`);
+  }
+  assert(UI_STRINGS.en.camFront !== UI_STRINGS.en.mobValley.split(' ')[0] && UI_STRINGS.en.camFront !== UI_STRINGS.en.quickValley, '40g: looking from the front and folding over are not called the same');
+
+  // 40h. Slow phones: fewer strips in a bend, the same paper otherwise
+  {
+    const steps = [fold('valley', [-1.5, 0], [1.5, 0], 1), fold('valley', [0, 1.5], [0, -1.5], 1)];
+    const tl = compilePlanarTimeline({ width: 2, height: 2 }, steps);
+    const count = (bendSheets) => tl.compiledSteps[1].evaluate(0.5, { progress: 0.5, bendSheets }).faces.length;
+    const [few, many] = [count(8), count(undefined)];
+    assert(few < many && few > tl.compiledSteps[1].evaluate(0.5, { progress: 0.5, bend: false }).faces.length, `40h: the bend stays round with fewer strips (${few} instead of ${many})`);
+    const end = (bendSheets) => tl.compiledSteps[1].evaluate(1, { progress: 1, bendSheets }).faces.flatMap(f => f.pts);
+    assert(end(8).every((p, i) => dist(p, end(undefined)[i]) < 1e-9), '40h: and the fold ends the same');
+  }
+
+  // 40i. One turn for many points is the same turn
+  for (const angle of [0, 1e-12, 0.4, -2.3, Math.PI]) {
+    const axis = at(0.6, 0, 0.8), turn = rotationAbout(at(0.2, -0.1, 0.3), axis, angle);
+    for (const p of [at(1, 0, 0), at(-0.3, 0.8, 0.5), at(0.2, -0.1, 0.3)]) {
+      assert(dist(turn(p), rotateAroundAxis(p, at(0.2, -0.1, 0.3), axis, angle)) < 1e-12 && near(dist(turn(p), at(0.2, -0.1, 0.3)), dist(p, at(0.2, -0.1, 0.3)), 1e-9), `40i: a point keeps its distance from the axis (${angle})`);
+    }
+  }
+
+  // 40j. Do two pieces cover each other on the screen? Touching along a crease does not count
+  const piece = (x0, y0, x1, y1) => ({ scrPts: [{ x: x0, y: y0 }, { x: x1, y: y0 }, { x: x1, y: y1 }, { x: x0, y: y1 }] });
+  assert(sheetsOverlap2D(piece(0, 0, 50, 50), piece(40, 40, 90, 90)) && sheetsOverlap2D(piece(0, 0, 50, 50), piece(10, 10, 20, 20)), '40j: crossing or lying inside they do');
+  assert(!sheetsOverlap2D(piece(0, 0, 50, 50), piece(50, 0, 90, 50)) && !sheetsOverlap2D(piece(0, 0, 50, 50), piece(60, 0, 90, 50)), '40j: side by side they do not');
+
+  // 40k. A crease that is shown ahead runs over the paper, not across the whole desk
+  const seg = (a, b, sheets) => lineOverSheets({ x: a[0], y: a[1] }, { x: b[0], y: b[1] }, sheets, 10).map(p => [Math.round(p.x), Math.round(p.y)].join()).join(' ');
+  assert(seg([25, -500], [25, 500], [piece(0, 0, 50, 50), piece(0, 50, 50, 120)]) === '25,-10 25,130', `40k: from edge to edge and a little beyond (${seg([25, -500], [25, 500], [piece(0, 0, 50, 50), piece(0, 50, 50, 120)])})`);
+  assert(seg([25, 4], [25, 46], [piece(0, 0, 50, 50)]) === '25,4 25,46' && seg([25, 4], [25, 300], [piece(0, 0, 50, 50)]).endsWith('25,60'), '40k: a short one is not made longer');
+  assert(seg([90, 0], [90, 50], [piece(0, 0, 50, 50)]) === '90,0 90,50' && seg([0, 0], [9, 9], []) === '0,0 9,9', '40k: beside the paper it stays as it is');
+
+  // 40l. Looking back at an earlier step: the banner says so, and what is said counts the steps right
+  for (const lang of ['en', 'ko']) {
+    const { bannerLookingBack, forkStepBtn, toastForkedStep, toastLaterBack } = UI_STRINGS[lang];
+    for (const say of [bannerLookingBack, forkStepBtn, toastForkedStep]) assert(/3/.test(say(3)) && !/0/.test(say(0)) && say(0).length > 4, `40l: ${lang}: "${say(3)}" and, before the first fold, "${say(0)}"`);
+    assert(toastLaterBack, '40l: and there is a word for the steps coming back');
+  }
+  console.log('  [OK] Kites, cups, letters and second ears by eye; the hand lets go where the paper lay');
 }
 
 console.log(`\nSUMMARY: ${passed} passed, ${failed} failed`);

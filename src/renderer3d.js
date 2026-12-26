@@ -753,7 +753,7 @@ function screenSpans(items) {
  * Uses a tiny negative epsilon (-0.35px) so polygons merely sharing a crease edge
  * do NOT create false DAG ordering cycles.
  */
-function sheetsOverlap2D(A, B) {
+export function sheetsOverlap2D(A, B) {
   const eps = 0.35;
   const apartAcross = (P, Q) => {
     for (const { nx, ny, min, max } of P.sides || (P.sides = sidesAcross(P.scrPts))) {
@@ -774,6 +774,25 @@ function sheetsOverlap2D(A, B) {
  * Topological plane-aware painter's sort (back-to-front).
  * Uses exact 2D SAT overlap filtering + parallel-layer priority + camera-space plane tests.
  */
+/** A crease is a line on paper: what of s1-s2 runs over the sheets drawn, and a little beyond. */
+export function lineOverSheets(s1, s2, sheets, beyond = 12) {
+  const dx = s2.x - s1.x, dy = s2.y - s1.y, L = Math.hypot(dx, dy);
+  let lo = 1, hi = 0;
+  for (const { scrPts } of sheets) {
+    scrPts.forEach((a, i) => {
+      const b = scrPts[(i + 1) % scrPts.length], ex = b.x - a.x, ey = b.y - a.y, det = dx * ey - dy * ex;
+      const across = ((a.x - s1.x) * dy - (a.y - s1.y) * dx) / det;
+      if (Math.abs(det) < 1e-6 || across < 0 || across > 1) return;
+      const k = ((a.x - s1.x) * ey - (a.y - s1.y) * ex) / det;
+      lo = Math.min(lo, k);
+      hi = Math.max(hi, k);
+    });
+  }
+  if (hi <= lo) return [s1, s2];
+  const at = (k) => ({ x: s1.x + dx * k, y: s1.y + dy * k });
+  return [at(Math.max(0, lo - beyond / L)), at(Math.min(1, hi + beyond / L))];
+}
+
 /** Convex polygon clip (Sutherland–Hodgman) in screen space; returns the overlap polygon. */
 function clipConvex2D(subject, clip) {
   let out = subject;
@@ -3113,8 +3132,7 @@ export function renderOrigami3D(ctx, width, height, frameData, options = {}) {
       const cp1 = worldToCamera(g.p1, cam);
       const cp2 = worldToCamera(g.p2, cam);
       if (cp1.z <= 0.1 || cp2.z <= 0.1) continue;
-      const s1 = projectPoint(cp1, width, height);
-      const s2 = projectPoint(cp2, width, height);
+      const [s1, s2] = lineOverSheets(projectPoint(cp1, width, height), projectPoint(cp2, width, height), paperItems);
       if (g.type === 'cut') {
         ctx.beginPath();
         ctx.setLineDash([9, 4]);

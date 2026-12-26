@@ -184,8 +184,8 @@
           <section class="panel-group fold-card" id="fold-style-section">
             <div class="section-label"><span data-i18n="secFold">Fold</span></div>
             <div class="fold-side-seg">
-              <button id="fold-dir-front" class="fold-side-btn front active" data-fold-dir="valley" data-i18n="foldSideFront" data-i18n-title="foldSideFrontTitle" title="Valley fold: flap folds toward you">▲ Front</button>
-              <button id="fold-dir-back" class="fold-side-btn back" data-fold-dir="mountain" data-i18n="foldSideBack" data-i18n-title="foldSideBackTitle" title="Mountain fold: flap folds behind">▼ Back</button>
+              <button id="fold-dir-front" class="fold-side-btn front active" data-fold-dir="valley" data-i18n="foldSideFront" data-i18n-title="foldSideFrontTitle" title="Valley fold: flap folds toward you">▲ Fold Over</button>
+              <button id="fold-dir-back" class="fold-side-btn back" data-fold-dir="mountain" data-i18n="foldSideBack" data-i18n-title="foldSideBackTitle" title="Mountain fold: flap folds behind">▼ Fold Behind</button>
             </div>
             <div class="seg-mini seg-tri tech-seg style-basic-seg">
               <button data-tool="fold" class="style-btn" data-i18n-title="toolFoldTitle" title="Fold and keep it folded">
@@ -303,8 +303,8 @@
                 <span class="inline-lbl" data-i18n="secLayers">Drag Layers</span>
                 <div class="seg-mini seg-tri layer-seg">
                   <button id="layer-all" class="active" data-i18n="layerAll">All</button>
-                  <button id="layer-top" data-i18n="layerTop">Front</button>
-                  <button id="layer-bottom" data-i18n="layerBottom">Back</button>
+                  <button id="layer-top" data-i18n="layerTop">Top</button>
+                  <button id="layer-bottom" data-i18n="layerBottom">Bottom</button>
                 </div>
               </div>
               <div class="control-row inline-row input-mode-row">
@@ -483,7 +483,7 @@
             </button>
             <span class="quick-sep quick-desktop-only" aria-hidden="true"></span>
             <button id="qbtn-dir" class="quick-btn quick-hidden" data-i18n-title="quickDirTitle" title="Fold Toward Front (Valley) / Back (Mountain) (V / M)">
-              <span class="q-ico">▲</span><span class="q-lbl" id="qbtn-dir-lbl" data-i18n="quickValley">Front</span>
+              <span class="q-ico">▲</span><span class="q-lbl" id="qbtn-dir-lbl" data-i18n="quickValley">Over</span>
             </button>
             <button id="qbtn-layer" class="quick-btn" style="display:none;" data-i18n-title="quickLayerTitle" title="Toggle All Layers / Single Top Flap (T)">
               <svg class="q-svg q-layer-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4 3 9l9 5 9-5-9-5Z"/><path d="m3 14 9 5 9-5"/></svg>
@@ -563,7 +563,7 @@
           <!-- Free Studio Quick Row -->
           <div id="mob-bar-free" class="mob-bar-row" style="display:none;">
             <button id="mob-interact-toggle" class="mob-pill-accent">Hand</button>
-            <button id="mob-fold-dir" class="mob-pill-dir">Front ▲</button>
+            <button id="mob-fold-dir" class="mob-pill-dir">Over ▲</button>
             <button id="mob-unfold" class="mob-pill-unfold" data-i18n="mobUnfold" aria-label="Unfold last fold" disabled>Unfold</button>
             <button id="mob-undo" class="mob-icon-btn" aria-label="Undo" data-i18n-title="quickUndoTitle" title="Undo"><svg class="q-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg></button>
             <button id="mob-redo" class="mob-icon-btn" aria-label="Redo" data-i18n-title="quickRedoTitle" title="Redo" disabled><svg class="q-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="m15 14 5-5-5-5"/><path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13"/></svg></button>
