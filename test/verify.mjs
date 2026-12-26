@@ -1,7 +1,7 @@
 import fs from 'fs';
 import { ORIGAMI_CATALOG } from '../src/kinematicModels.js';
 import { compilePlanarTimeline, compactLayers, computeSnapPoints, computeAngleBisectorTargets, getScaleTicks, analyzeLineFoldSides, compilePlanarStep, createInitialPaper, estimateBendRadius, bendTipOffset, paperAreaBySide, suggestGrabLayer, analyzeGrabPoint, findUnfoldTargetForUV,
-  findHeldFace, reachPinchedPaper, limitFoldReach, sheetsLiftedWith, paperPassesThroughItself, coversStandingFlap, stackOrderBroken, listSheetsAt, sheetAndCovers, withoutStep, sheetsOverlap, isFlatPaper } from '../src/planarEngine.js';
+  findHeldFace, reachPinchedPaper, limitFoldReach, sheetsLiftedWith, sheetsBoundTo, paperPassesThroughItself, coversStandingFlap, stackOrderBroken, listSheetsAt, sheetAndCovers, withoutStep, sheetsOverlap, isFlatPaper } from '../src/planarEngine.js';
 import { localizeModel } from '../src/i18n.js';
 import { GifEncoder, buildGifWorkerSource } from '../src/gifEncoder.js';
 import { analyzeCreasePatternKawasaki, buildFoldFileObject, parseFoldFileText, hitTestCrease2D } from '../src/origamiAnalysis.js';
@@ -3327,6 +3327,11 @@ console.log('\n=== 39. An Unsteady Hand Is Understood, and the Sheet Lies the Wa
   assert(!off(at(1, 1), at(-1, -1)) && !off(at(1, 1), at(0.2, 0.4)) && !off(at(1, 0), at(-1, 0)), '39c: corner to corner, a small tip and edge to edge are folds');
   assert(off(at(1, 1), at(1.6, 1.6)) && off(at(1, 1), at(1.8, 0.9)) && off(at(1, 0), at(1.9, 0)), '39c: pulled outwards nothing is folded');
   assert(!off(at(1, 1), at(-1.15, -1.1)), '39c: a little past the far corner is still that fold');
+  // It is the way the hand sets out that counts, not how far it goes: any two pulls that end alike are alike
+  for (const far of [0.1, 0.5, 1, 1.3]) {
+    assert(!off(at(0.06, 0), at(0.06 - far, 0), true) && off(at(0.06, 0), at(0.06 + far, 0), true), `39c: held near the middle the smaller part folds over the larger one, never the other way round (${far})`);
+    assert(off(at(-1, -1), at(-1 + 0.66 * far, -1 - 0.75 * far)) && !off(at(-1, -1), at(-1 + 0.95 * far, -1 - 0.3 * far)), `39c: a corner pulled along the edge folds, pulled away from it it does not (${far})`);
+  }
 
   // 39d. Only what can be seen is lined up with
   const book = facesOf([fold('valley', [-1.5, 0], [1.5, 0], 1)]);
@@ -3472,6 +3477,26 @@ console.log('\n=== 39. An Unsteady Hand Is Understood, and the Sheet Lies the Wa
     assert(sheetsLiftedWith(twice, up, S, at(0, -1), 0.1).length === 0, '39j: so the uppermost one, joined to it at the side, is not taken along');
     const aslant = { ...up, p1: [-1.9, 0], p2: [0.1, -2] };
     assert(!compilePlanarStep(twice, aslant).blocked && compilePlanarStep(twice, aslant).movingBase.length === 1, '39j: and a little to the side it goes over by itself');
+    assert(sheetsBoundTo(twice, up, S, at(0, -1), 0.1) === null, '39j: nor is it when the lowest one cannot go without it');
+  }
+  // Pulled where a sheet cannot go at all without the one it hangs on, both are in the hand
+  {
+    const bound = (state, S, n, deg) => {
+      const u = at(-Math.cos(deg * RAD), -Math.sin(deg * RAD)), foot = at(S.x - u.x * 0.1, S.y - u.y * 0.1);
+      const step = { ...grab(state, S, n).step, angleDeg: 180, side: 1, p1: [foot.x + u.y * 2, foot.y - u.x * 2], p2: [foot.x - u.y * 2, foot.y + u.x * 2] };
+      const mates = sheetsBoundTo(state, step, S, u);
+      return { step, names: mates && mates.map(m => state.faces[findHeldFace(state.faces, m)].layer).join(), mates };
+    };
+    for (const S of [at(-1, -1), at(-0.3, -1)]) {
+      for (const deg of [-10, -20, -40]) {
+        const { step, names, mates } = bound(once, S, 0, deg), X = at(S.x + 0.8 * Math.cos(deg * RAD), S.y + 0.8 * Math.sin(deg * RAD));
+        assert(names === '-0.5', `39j: pulled away from the ridge the upper half takes the lower one along (${S.x}, ${deg}°: ${names})`);
+        assert(reachPinchedPaper(once, step, S, X).limited && !reachPinchedPaper(once, { ...step, heldWith: mates }, S, X).limited, `39j: so the paper follows the hand (${S.x}, ${deg}°)`);
+      }
+    }
+    assert([20, 45, 70].every(deg => bound(once, at(-1, -1), 0, deg).names === null), '39j: towards the ridge its corner folds by itself');
+    const longer = stateOf([fold('valley', [-1.5, -0.3], [1.5, -0.3], 1)]);
+    assert(bound(longer, at(-1, -1.6), 0, -20).names === null, '39j: a sheet that does not lie between the fingers is not taken along');
   }
 
   // 39k. Just beyond the furthest place it can be pulled to, the same paper is still in the air

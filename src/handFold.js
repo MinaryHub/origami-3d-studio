@@ -860,20 +860,25 @@ export function twinCreases(S, held, done, byEdge = false) {
  * to; pulled outwards the whole sheet would only come along, so nothing is folded then.
  * `sheet`: the faces in the hand, `S`: the spot held, `foot` / `u`: the crease halfway to the finger
  * with its normal towards the hand, `inside`: the sheet is held by its face, not by a corner or edge.
- * `most`: how much of the sheet such a crease may take along before nobody would fold that way.
+ * What counts is how much of the sheet lies behind the hand where it sets out this way: a fold that
+ * begins with the smaller part may go on to take most of it. `most`: only this share may come along.
  */
 export function pullsOffPaper(sheet, S, { foot, u }, inside = false, most = null) {
-  let out = 0, beyond = 0, all = 0;
-  for (const { pts, uvs } of sheet) {
+  let out = 0, all = 0;
+  for (const { pts } of sheet) {
+    all += polyArea3D(pts);
     for (const p of pts) {
       const d = sub(p, S), L = Math.hypot(d.x, d.y, d.z);
       if (L > 0.02) out = Math.max(out, dot(d, u) / L);
     }
-    const part = splitPolygonByPlane(pts, uvs, foot, u).pos;
-    all += polyArea3D(pts);
-    if (part) beyond += polyArea3D(part.pts);
   }
-  return beyond > all * (most ?? (inside || out > Math.sin(45 / HF_DEG) ? 0.52 : 0.6)) && (inside || out > 0.5);
+  if (!inside && out <= 0.5) return false;
+  const behind = (at) => sheet.reduce((sum, { pts, uvs }) => {
+    const part = splitPolygonByPlane(pts, uvs, at, u).pos;
+    return sum + (part ? polyArea3D(part.pts) : 0);
+  }, 0) / all;
+  if (most !== null) return behind(foot) > most;
+  return behind(S) > (inside || out > Math.sin(45 / HF_DEG) ? 0.52 : 0.6) || behind(foot) > 0.8;
 }
 
 /** What a hand is likely to aim at: a corner or an edge at once, a quarter mark nobody sees hardly ever. */

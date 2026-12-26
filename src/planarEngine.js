@@ -823,6 +823,23 @@ function pulledCrease(baseState, step, tip, n) {
   };
 }
 
+/** Can these sheets be folded over a little (by up to `q`), with the hand going this way or `turn` beside it? */
+function foldsOverTogether(baseState, step, tip, n, q) {
+  const P1 = v3(step.p1[0], step.p1[1], step.p1[2] || 0), P2 = v3(step.p2[0], step.p2[1], step.p2[2] || 0);
+  const axis = norm(cross(n, sub(P2, P1)));
+  return (list, turn = 0) => [q, q / 4].some((at) => {
+    const spin = (v) => { const r = rotateAroundAxis(v, ORIGIN, axis, turn); return step.p1.length > 2 ? [r.x, r.y, r.z] : [r.x, r.y]; };
+    const put = (P) => { const r = add(sub(P, tip), scale(n, dot(sub(tip, P), n) - at)); return spin(r).map((v, i) => v + [tip.x, tip.y, tip.z || 0][i]); };
+    const c = compilePlanarStep(baseState, {
+      ...step, p1: put(P1), p2: put(P2), heldWith: list,
+      ...(step.planeNormal ? { planeNormal: spin(v3(...step.planeNormal)) } : {}),
+    });
+    return !c.blocked && c.movingBase?.length > 0;
+  });
+}
+
+const middleOfFace = ({ uvs }) => [uvs.reduce((a, c) => a + c.u, 0) / uvs.length, uvs.reduce((a, c) => a + c.v, 0) / uvs.length];
+
 /**
  * Sheets (as spots of the paper) that come up with the pinched corner. At the end of a ridge the
  * paper on both sides of the ridge is between the fingers, with all that lies in the bend: that
@@ -839,10 +856,7 @@ export function sheetsLiftedWith(baseState, step, tip, n, q) {
   const around = spot ? faces.flatMap((f, i) => (spots[i] && Math.hypot(spots[i].u - spot.u, spots[i].v - spot.v) < 6e-3 ? [i] : [])) : [heldIdx];
   const from = Math.min(...around.map(i => faces[i].layer || 0)), to = Math.max(...around.map(i => faces[i].layer || 0));
   const inBend = faces.flatMap((f, i) => (spots[i] && (f.layer || 0) > from && (f.layer || 0) < to ? [i] : []));
-  const middle = (i) => {
-    const uvs = faces[i].uvs;
-    return [uvs.reduce((a, c) => a + c.u, 0) / uvs.length, uvs.reduce((a, c) => a + c.v, 0) / uvs.length];
-  };
+  const middle = (i) => middleOfFace(faces[i]);
   let set = new Set([heldIdx, ...around, ...inBend]);
   const grip = set.size > 1 ? { ...step, heldWith: [...(step.heldWith || []), ...[...set].filter(i => i !== heldIdx).map(middle)] } : step;
   const { movers, originAt } = pulledCrease(baseState, grip, tip, n);
@@ -862,22 +876,33 @@ export function sheetsLiftedWith(baseState, step, tip, n, q) {
   const mates = (list) => [...list].filter(i => i !== heldIdx).map(middle);
   const all = mates(set);
   if (!all.length || !step.p1 || !step.p2) return all;
-  // Can these sheets be folded over a little, with the hand going this way or `turn` beside it?
-  const P1 = v3(step.p1[0], step.p1[1], step.p1[2] || 0), P2 = v3(step.p2[0], step.p2[1], step.p2[2] || 0);
-  const axis = norm(cross(n, sub(P2, P1)));
-  const goesOver = (list, turn = 0) => [q, q / 4].some((at) => {
-    const spin = (v) => { const r = rotateAroundAxis(v, ORIGIN, axis, turn); return step.p1.length > 2 ? [r.x, r.y, r.z] : [r.x, r.y]; };
-    const put = (P) => { const r = add(sub(P, tip), scale(n, dot(sub(tip, P), n) - at)); return spin(r).map((v, i) => v + [tip.x, tip.y, tip.z || 0][i]); };
-    const c = compilePlanarStep(baseState, {
-      ...step, p1: put(P1), p2: put(P2), heldWith: list,
-      ...(step.planeNormal ? { planeNormal: spin(v3(...step.planeNormal)) } : {}),
-    });
-    return !c.blocked && c.movingBase?.length > 0;
-  });
+  const goesOver = foldsOverTogether(baseState, step, tip, n, q);
   if (goesOver(all)) return all;
   // Both halves of a ridge stay between the fingers as long as they can go over in some direction
   const ridge = mates([...around, ...inBend]);
   return ridge.length && [0, 1, -1, 2, -2, 3, -3, 4].some(k => goesOver(ridge, (k * Math.PI) / 4)) ? ridge : [];
+}
+
+/**
+ * Paper the pinched sheet cannot do without when it is pulled this way, because it hangs on it
+ * right where the crease sets out. Such a pull is only possible with all of it in the hand: returns
+ * those sheets (as spots of the paper) if every one lies between the fingers too and they fold over
+ * together, otherwise null.
+ */
+export function sheetsBoundTo(baseState, step, tip, n) {
+  const faces = baseState.faces, heldIdx = findHeldFace(faces, step.heldUV), q = 0.04;
+  if (heldIdx < 0) return null;
+  const { movers, held, originAt } = pulledCrease(baseState, step, tip, n);
+  const own = held(q), sliver = faces.reduce((a, f) => a + polyArea3D(f.pts), 0) * 0.004;
+  const bound = [...movers(q)].filter((i) => {
+    const part = own.has(i) ? null : movingSidePart(faces[i], originAt(q), n, 1);
+    return part && polyArea3D(part) > sliver;
+  });
+  if (!bound.length) return null;
+  const pinched = new Set(faces.flatMap((f, i) => (spotOnFace(f, tip) ? sheetAndCovers(faces, i).sheet : [])));
+  if (!bound.every(i => pinched.has(i))) return null;
+  const mates = bound.map(i => middleOfFace(faces[i]));
+  return foldsOverTogether(baseState, step, tip, n, q)([...(step.heldWith || []), ...mates]) ? mates : null;
 }
 
 /**
