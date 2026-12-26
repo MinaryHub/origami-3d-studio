@@ -19,7 +19,7 @@ import {
   carriedFraction, projectHandPath, closestOnHandPath, trackHandSwing, handPathSag, findPaperEdgeGrab, restingEdgeGrab, collectFlatPaperLines,
   middleLineAlong, computeHandAlignTargets, snapStandingAngle, resolveHingeRelease, createCreaseRub,
   advanceCreaseRub, rubbedSpans, ridgeOnPaper, isRubMotion, HAND_HOME_PITCH, resolveTurnRelease, deskVisibility,
-  swingRouteGap, trackFlapOpening, HAND_OPEN_REST_MS, liesAlike, readFlapPull, coverTest, edgesMeetingAt, marksAcross,
+  swingRouteGap, trackFlapOpening, HAND_OPEN_REST_MS, trackCarry, carriesOver, shareOfSwing, liesAlike, readFlapPull, coverTest, edgesMeetingAt, marksAcross,
   pullsOffPaper, landingsAhead, snapDoubt, cleanPullTolerance, paperOutlineAngles, settleSpin,
   trackHandRest, thirdLineAlong, cornerHalves, slantLandings, mirrorLines, twinCreases, slideReach, swingUnderHand,
 } from '../src/handFold.js';
@@ -2602,6 +2602,16 @@ console.log('\n=== 33. Fold by Hand: Pinch, Align, Swing, Rub, Turn & Carry-Alon
   assert(resolveHingeRelease({ deg: 60, startDeg: 180, held: false }) === 0, '33c: past the turning point it falls open');
   assert(resolveHingeRelease({ deg: 150, startDeg: 180, held: false }) === 180, '33c: a half-hearted pull falls back');
   assert(resolveHingeRelease({ deg: 160, startDeg: 90, held: false }) === 180, '33c: a standing flap can be pushed flat');
+  const letGo = (startDeg, ...degs) => {
+    const carry = {};
+    for (const deg of degs) trackCarry(carry, shareOfSwing(deg, startDeg));
+    return resolveHingeRelease({ deg: degs[degs.length - 1], startDeg, held: false, far: carry.far });
+  };
+  assert(letGo(180, 150, 100, 60) === 0 && letGo(180, 120, 40, 14, 40) === 0, '33c: a flap on its way over goes over, also if the hand gives a little');
+  assert(letGo(180, 120, 14, 0, 50, 95) === 180, '33c: brought back again it falls shut');
+  assert(letGo(180, 90, 10, 100, 150, 120, 90) === 0, '33c: and open once more after another turn');
+  assert(letGo(90, 120, 165, 125) === 90 && letGo(90, 120, 150) === 180, '33c: the same for one that stands and is laid flat');
+  assert(carriesOver(0.5) && !carriesOver(0.4) && !carriesOver(0.5, 1), '33c: half-way over is enough, half-way back as well');
   for (let d = 13; d < 168; d++) {
     const st = snapStandingAngle(d);
     assert(st > 0 && st < 180 && Math.abs(st - d) <= 5, `33c: standing angle ${d} -> ${st}`);
@@ -3642,6 +3652,11 @@ console.log('\n=== 40. Folding by Eye, and Letting Go Without a Jolt ===');
     assert(UI_STRINGS.en[key] && UI_STRINGS.ko[key] && UI_STRINGS.en[key] !== UI_STRINGS.ko[key], `40g: "${key}" has a name in both languages`);
   }
   assert(UI_STRINGS.en.camFront !== UI_STRINGS.en.mobValley.split(' ')[0] && UI_STRINGS.en.camFront !== UI_STRINGS.en.quickValley, '40g: looking from the front and folding over are not called the same');
+  const shelf = (m) => (m.category === 'model' ? 'filterModel' : { basic: 'filterBasic', '3d': 'filter3d' }[m.group] || 'filterAdv');
+  for (const key of ['filterAll', 'filterModel', 'filterBasic', 'filter3d', 'filterAdv']) {
+    const n = ORIGAMI_CATALOG.filter(m => key === 'filterAll' || shelf(m) === key).length;
+    for (const lang of ['en', 'ko']) assert(UI_STRINGS[lang][key].endsWith(` ${n}`), `40g: "${UI_STRINGS[lang][key]}" in the library are ${n}`);
+  }
 
   // 40h. Slow phones: fewer strips in a bend, the same paper otherwise
   {

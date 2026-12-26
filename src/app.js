@@ -31,7 +31,7 @@ import {
 } from './practiceMode.js';
 import {
   HAND_HOME_PITCH, findPaperEdgeGrab, restingEdgeGrab, coverTest, collectFlatPaperLines, computeHandAlignTargets, edgesMeetingAt, marksAcross, materialPointAt,
-  materialUVOnFace, sampleMaterialPath, projectHandPath, closestOnHandPath, handPathSag, resolveHingeRelease,
+  materialUVOnFace, sampleMaterialPath, projectHandPath, closestOnHandPath, handPathSag, resolveHingeRelease, shareOfSwing, trackCarry, carriesOver,
   snapStandingAngle, snapDoubt, cleanPullTolerance, createCreaseRub, advanceCreaseRub, rubbedSpans, isRubMotion, resolveTurnRelease,
   deskVisibility, paperOutlineAngles, settleSpin, landingsAhead, trackHandRest,
   handAngleBetween, ridgeOnPaper, middleLineAlong, thirdLineAlong, cornerHalves, slantLandings, twinCreases, sampleHandFrames, trackSpotPath, pickCarryCorner,
@@ -2152,11 +2152,11 @@ export function initOrigamiStudio() {
     const isDiamond = isSquare && Math.abs(rotDeg - 45) < 1;
     const m = Math.min(hw, hh);
     const dirWordEn = isBack ? 'Mountain' : 'Valley';
-    const dirWordKo = isBack ? '뒷면(산)' : '앞면(계곡)';
+    const dirWordKo = isBack ? '산' : '계곡';
     const dirTagEn = isBack ? ` (${UI_STRINGS.en.backDirSuffix})` : '';
     const dirTagKo = isBack ? ` (${UI_STRINGS.ko.backDirSuffix})` : '';
     const techEn = isBack ? 'Mountain Fold' : 'Valley Fold';
-    const techKo = isBack ? '뒷면(산) 접기' : '앞면(계곡) 접기';
+    const techKo = isBack ? '산 접기' : '계곡 접기';
 
     let diagStep, halfVStep, halfHStep, kiteStep, blintzStep, gridVStep, gridHStep;
     if (isDiamond) {
@@ -3670,6 +3670,9 @@ export function initOrigamiStudio() {
     state.dragHingeActive = true;
     hg.arcT = hit.t;
     hg.t = at;
+    const opens = at * hg.maxDeg <= hg.startDeg;
+    if (hg.carry?.opens !== opens) hg.carry = { opens };
+    trackCarry(hg.carry, shareOfSwing(at * hg.maxDeg, hg.startDeg));
     // (the eye stays where it is until the flap really goes over)
     if (state.dragMotion === 'swing' && hg.t < Math.min(hg.t0, 0.58)) makeRoomFor(hg.compiled.evaluate(0, { progress: 0, bend: false }).faces, sx, sy, w, h);
     showHingePose();
@@ -3871,7 +3874,7 @@ export function initOrigamiStudio() {
     const { compiledPlanar, snapPoints, lineSnapPoints, freeSteps } = state;
     const sheet = { compiledPlanar, snapPoints, lineSnapPoints, freeSteps };
     const first = state.dragReopened?.before
-      || { sheet, steps: freeSteps, playPos: state.playPos, spring: state.unpressedSpringback, faces: compiledPlanar.finalState.faces };
+      || { sheet, steps: freeSteps, playPos: state.playPos, spring: state.unpressedSpringback, faces: compiledPlanar.finalState.faces, at: S };
     state.freeSteps = steps;
     rebuildCompiledTimeline();
     const made = state.compiledPlanar.compiledSteps[steps.length - 1];
@@ -4344,6 +4347,7 @@ export function initOrigamiStudio() {
         state.dragLiveStep = step;
         state.dragLiveCompiled = { evaluate: hint.evaluateUnfold };
         state.dragProgress = Math.max(0, Math.min(1, progressU));
+        trackCarry(arc.carry ||= {}, state.dragProgress);
         settleMotion('unfold');
         if (state.dragMotion === 'unfold' && progressU > 0.42) makeRoomFor(hint.evaluateUnfold(1, { progress: 1, bend: false }).faces, sx, sy, w, h);
         return;
@@ -4411,6 +4415,37 @@ export function initOrigamiStudio() {
     }
   }
 
+  /** A flap opened on the way and brought back to where it lay is folded up again, just as it was. */
+  function foldsUpAgain(sx, sy, w, h) {
+    const dragProgress = Math.max(0.02, Math.min(0.995, 1 - (2 * Math.atan(state.dragLift)) / Math.PI));
+    if (state.settle?.kind === 'lower') {
+      if (state.dragPlaced?.asItWas) state.dragProgress = dragProgress;
+      return !!state.dragPlaced?.asItWas;
+    }
+    const { before } = state.dragReopened || {}, { compiledSteps } = state.compiledPlanar;
+    if (!before || state.freeSteps.length !== before.steps.length + 1) return false;
+    const lay = projectPoint(worldToCamera(before.at, lastCam), w, h);
+    if (Math.hypot(sx - lay.x, sy - lay.y) > (withFinger() ? 13 : 10)) return false;
+    const opened = compiledSteps[compiledSteps.length - 1];
+    if (state.lastSnapId !== 'again') {
+      triggerHaptic(8);
+      paperAudio.snapTick();
+    }
+    markAhead([]);
+    Object.assign(state, {
+      lastSnapId: 'again', dragSnapped: true, dragAngleSnap: 0, dragAlignLine: null, dragSnapLabel: t('slideBackLabel'),
+      dragCancelZone: false, dragOutwards: false, dragLimited: '', dragBlocked: '', dragCrease: null, dragMirrorCrease: null,
+      dragCurrent: before.at, dragLiveKey: 'again', dragPlaced: { landing: before.at, limited: '', asItWas: true },
+      dragLiveStep: { type: 'valley' }, // (only until it turns out that nothing has changed)
+      dragLiveCompiled: {
+        endState: before.sheet.compiledPlanar.finalState,
+        evaluate: (k, opts = {}) => opened.evaluate(1 - k, { ...opts, progress: 1 - (opts.progress ?? k) }),
+      },
+      dragProgress,
+    });
+    return true;
+  }
+
   /** Make a new fold with the pinched paper: the crease lies halfway between corner and finger. */
   function foldPinchedPaper(sx, sy, w, h, rawPt, useSnaps = true) {
     const S = state.dragStart;
@@ -4427,14 +4462,16 @@ export function initOrigamiStudio() {
     let ownWay = 0; // 0..1: how much the paper follows the finger alone, past the places it could line up with
     if (slid) {
       const was = projectPoint(worldToCamera(slid.at, lastCam), w, h), shifted = Math.hypot(sx - was.x, sy - was.y);
-      slid.back = shifted < 5;
       slid.far = Math.max(slid.far || 0, shifted);
+      // (a hand that comes back from afar does not hit the spot to a hair)
+      slid.back = shifted < (slid.far < 40 ? 5 : withFinger() ? 13 : 10);
       if (slid.back) [rawPt, useSnaps] = [slid.at, false];
       // On the way back it rises as it will when it opens
       const { dragHinge: hg } = slid.held;
       slid.lift = hg && !slid.sure ? Math.tan(((1 - swingUnderHand(projectHandPath(hg.path, lastCam, w, h), sx, sy, 1)) * Math.PI) / 2) : 0;
       ownWay = Math.max(0, Math.min(1, (190 - shifted) / 150));
     }
+    if (!slid && foldsUpAgain(sx, sy, w, h)) return;
     const tilt = tiltedGripPlane();
     const worldDir = tilt ? ((uiDir === 'mountain') === (tilt.viewSide > 0) ? 'mountain' : 'valley') : resolveWorldFoldDir(uiDir);
     const paperBounds = computePaperBounds(faces);
@@ -4576,12 +4613,18 @@ export function initOrigamiStudio() {
     state.lastSnapId = snapId;
 
     const targetDist = snapTarget ? Math.hypot(snapTarget.x - S.x, snapTarget.y - S.y) : groundDist;
-    state.dragOutwards = !!freeCrease && pullsOffPaper(sheetInHand(faces), S, freeCrease, state.dragInside);
-    if (state.dragSoft && !state.settle && !tilt && !isGripOpen(groundDist) && Math.hypot(sx - dragStartX, sy - dragStartY) > (hurry < 0.5 ? 5 : 24)) {
+    // (a fold under way does not let go because it grows, and one that is only shifted takes along what it takes)
+    const underWay = !!state.dragPlaced && !state.dragOutwards;
+    state.dragOutwards = !slid && !!freeCrease && pullsOffPaper(sheetInHand(faces), S, freeCrease, state.dragInside, underWay ? 0.8 : state.dragReopened ? 0.6 : null);
+    // (who has opened the flap and lays it back a little too far wants it where it was)
+    const gone = Math.hypot(sx - dragStartX, sy - dragStartY), shifts = gone > (state.dragSlideOver ? 28 : hurry < 0.5 ? 5 : 24);
+    if (state.dragSoft && !state.settle && !tilt && !isGripOpen(groundDist) && shifts) {
       const way = creaseTo(rawPt);
       if (way && pullsFoldAlong(sheetInHand(faces), S, way, state.dragInside) && slideLastFold(sx, sy, w, h)) return;
     }
-    if (targetDist < minDrag || state.dragOutwards) {
+    // Back where the finger came down nothing is folded, also if that was a little beside the corner
+    const hasReturned = !slid && !state.settle && gone < (withFinger() ? 9 : 7);
+    if (targetDist < minDrag || hasReturned || state.dragOutwards) {
       state.dragAngleSnap = 0;
       state.dragSnapLabel = '';
       state.dragCancelZone = dragMoved;
@@ -4666,10 +4709,10 @@ export function initOrigamiStudio() {
       swivel: 'Swivel Fold',
     };
     const toolNamesKo = {
-      valley: '앞면(계곡) 접기',
-      mountain: '뒷면(산) 접기',
-      precrease: isBack ? '뒷면 접었다 펴기' : '접었다 펴기',
-      pleat: isBack ? '뒷면 단 접기' : '단 접기',
+      valley: '계곡 접기',
+      mountain: '산 접기',
+      precrease: isBack ? '뒤로 접었다 펴기' : '접었다 펴기',
+      pleat: isBack ? '뒤로 단 접기' : '단 접기',
       insideReverse: '안쪽 뒤집어 접기',
       outsideReverse: '바깥쪽 뒤집어 접기',
       sink: '함몰(Sink) 접기',
@@ -4807,7 +4850,7 @@ export function initOrigamiStudio() {
         // even when there is room again behind it. Follow the hand from the fold shown now (or
         // from the corner itself) as far as every fold on the way is one real paper can make.
         const goal = placed.landing;
-        const shown = state.dragPlaced && state.dragLiveCompiled && !state.dragLiveCompiled.blocked ? state.dragPlaced : null;
+        const shown = state.dragPlaced && !state.dragPlaced.asItWas && state.dragLiveCompiled && !state.dragLiveCompiled.blocked ? state.dragPlaced : null;
         const gap = (P) => { const d = sub(goal, P); return Math.hypot(d.x, d.y, d.z) * pxScale; };
         const foldAt = (P, keepsSheets = false) => {
           const f = hardlyMoves(P) ? null : creaseTo(P);
@@ -4921,9 +4964,11 @@ export function initOrigamiStudio() {
     for (const m of state.dragAhead) m.k += ((m.on && making ? 1 : 0) - m.k) * (1 - Math.exp(-dt * 9));
     state.dragAhead = state.dragAhead.filter(m => m.on || m.k > 0.03);
     if (state.dragHingeActive) {
-      // Holding the flap still for a moment leaves it standing at that angle
+      // Holding the flap still for a moment leaves it standing at that angle, unless it is back
+      // where the hand took it: a short flap stands steep there after the least little slip
       const deg = state.dragHinge.t * state.dragHinge.maxDeg;
-      if (!state.dragHingeHeld && deg > 12 && deg < 168 && now - state.dragHinge.moveAt > 320) {
+      const isAway = Math.hypot(lastDragSx - dragStartX, lastDragSy - dragStartY) > (withFinger() ? 9 : 7);
+      if (!state.dragHingeHeld && isAway && deg > 12 && deg < 168 && now - state.dragHinge.moveAt > 320) {
         state.dragHingeHeld = true;
         triggerHaptic(12);
         paperAudio.snapTick();
@@ -5090,7 +5135,7 @@ export function initOrigamiStudio() {
   function releaseHingeSwing() {
     const hg = state.dragHinge;
     const from = state.dragProgress;
-    const target = resolveHingeRelease({ deg: hg.t * hg.maxDeg, startDeg: hg.startDeg, held: state.dragHingeHeld });
+    const target = resolveHingeRelease({ deg: hg.t * hg.maxDeg, startDeg: hg.startDeg, held: state.dragHingeHeld, far: hg.carry?.far });
     const step = hg.hint?.step || getLastEditableFoldStep()?.step;
     paperAudio.stopRustle();
     keepReopened();
@@ -5148,7 +5193,7 @@ export function initOrigamiStudio() {
     const p0 = state.dragProgress || 0;
     const step = state.dragLiveStep;
     const baseFaces = state.compiledPlanar?.finalState?.faces || [];
-    const isUnfold = state.dragIsUnfold;
+    const isUnfold = state.dragIsUnfold, beenOver = state.dragUnfoldArc?.carry?.far;
     const cancel = state.dragCancelZone || !dragMoved;
     const { dragSlid: slid } = state;
     // A tap that slipped a little is not a hand putting something right
@@ -5216,7 +5261,7 @@ export function initOrigamiStudio() {
     }
 
     if (isUnfold) {
-      if (p0 >= 0.42) {
+      if (carriesOver(p0, beenOver)) {
         startSettle({
           compiled, from: p0, to: 1, kind: 'spring', dur: 0.16 + 0.24 * (1 - p0),
           onDone: () => { paperAudio.unfold(); triggerHaptic(10); addFreeStep(step, 0, true); },
@@ -5520,10 +5565,10 @@ export function initOrigamiStudio() {
       swivel: 'Swivel Fold',
     };
     const toolNamesKo = {
-      valley: '앞면(계곡) 접기',
-      mountain: '뒷면(산) 접기',
-      precrease: isBack ? '뒷면 접었다 펴기' : '접었다 펴기',
-      pleat: has2LinePleat ? '2선 맞춤 단·크림프 접기' : (isBack ? '뒷면 단 접기' : '단 접기'),
+      valley: '계곡 접기',
+      mountain: '산 접기',
+      precrease: isBack ? '뒤로 접었다 펴기' : '접었다 펴기',
+      pleat: has2LinePleat ? '2선 맞춤 단·크림프 접기' : (isBack ? '뒤로 단 접기' : '단 접기'),
       insideReverse: '안쪽 뒤집어 접기',
       outsideReverse: '바깥쪽 뒤집어 접기',
       sink: '함몰(Sink) 접기',
@@ -8037,35 +8082,31 @@ export function initOrigamiStudio() {
     return layers.size >= 2;
   }
 
-  function swapDirectionText(str, toMountain) {
-    if (!str) return str;
-    if (toMountain) {
-      return str
-        .replace(/Valley/g, 'Mountain')
-        .replace(/앞면\(계곡\)/g, '뒷면(산)')
-        .replace(/계곡/g, '산');
+  /** The names of a step whose direction changed: "Valley" ↔ "Mountain", or "(behind)" for those without such a word. */
+  function renameTurnedStep(step, toMountain) {
+    for (const key of ['label', 'labelEn', 'labelKo', 'techniqueEn', 'techniqueKo']) {
+      const name = step[key];
+      if (!name) continue;
+      const behind = ` (${UI_STRINGS[/[가-힣]/.test(name) ? 'ko' : 'en'].backDirSuffix})`;
+      if (!toMountain) step[key] = name.replace(behind, '').replace(/Mountain/g, 'Valley').replace(/뒷면\(산\)|산(?= 접기)/g, '계곡');
+      else if (/Valley|계곡/.test(name)) step[key] = name.replace(/Valley/g, 'Mountain').replace(/앞면\(계곡\)|계곡/g, '산');
+      else if (key.startsWith('label') && !name.includes(behind)) step[key] = name + behind;
     }
-    return str
-      .replace(/Mountain/g, 'Valley')
-      .replace(/뒷면\(산\)/g, '앞면(계곡)')
-      .replace(/산 접기/g, '계곡 접기');
   }
 
   function flipLastStepDirection() {
     const info = getLastEditableFoldStep();
     if (!info || !isQuickFixFoldStep(info.step)) return;
     changeLastStep(info.index, (step) => {
-      if (step.type === 'multiFold' && Array.isArray(step.folds)) {
-        step.folds.forEach(sf => {
-          sf.foldType = sf.foldType === 'mountain' ? 'valley' : 'mountain';
-        });
-        return;
+      const many = step.type === 'multiFold' && Array.isArray(step.folds);
+      const next = (many ? step.folds[0]?.foldType : step.type) === 'mountain' ? 'valley' : 'mountain';
+      if (many) step.folds.forEach(sf => { sf.foldType = sf.foldType === 'mountain' ? 'valley' : 'mountain'; });
+      else {
+        step.type = next;
+        if (step.foldDir) step.foldDir = next;
+        if (step.creaseType) step.creaseType = next;
       }
-      const next = step.type === 'mountain' ? 'valley' : 'mountain';
-      step.type = next;
-      if (step.foldDir) step.foldDir = next;
-      if (step.creaseType) step.creaseType = next;
-      for (const key of ['label', 'labelEn', 'labelKo', 'techniqueEn', 'techniqueKo']) if (step[key]) step[key] = swapDirectionText(step[key], next === 'mountain');
+      renameTurnedStep(step, next === 'mountain');
     }, t('toastStepFlipped'));
   }
 
@@ -8098,7 +8139,7 @@ export function initOrigamiStudio() {
       step.creaseType = prevDir;
       step.angleDeg = 155;
       step.labelEn = prevDir === 'mountain' ? 'Back Pre-crease' : 'Pre-crease';
-      step.labelKo = prevDir === 'mountain' ? '뒷면 접었다 펴기' : '접었다 펴기';
+      step.labelKo = prevDir === 'mountain' ? '뒤로 접었다 펴기' : '접었다 펴기';
       step.techniqueEn = step.labelEn;
       step.techniqueKo = step.labelKo;
       if (step.label) step.label = state.lang === 'ko' ? step.labelKo : step.labelEn;

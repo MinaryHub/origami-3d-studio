@@ -894,7 +894,7 @@ export function limitFoldReach(baseState, step, tip, n, reach) {
     return part === faces[i].pts ? areas[i] : part ? polyArea3D(part) : 0;
   };
   const total = areas.reduce((a, b) => a + b, 0);
-  const sliver = total * 0.004;
+  const sliver = total * 0.004, rest = total * 0.02;
   let far = 0;
   for (const f of faces) for (const p of f.pts) far = Math.max(far, dot(sub(tip, p), n));
   const end = Math.min(reach, far);
@@ -932,7 +932,7 @@ export function limitFoldReach(baseState, step, tip, n, reach) {
       const a = height(r.a), b = height(r.b);
       if (Math.min(a, b) < -2e-3 && Math.max(a, b) > 2e-3) return true;
     }
-    return total - moving < sliver; // nothing left lying to fold against
+    return total - moving < rest; // nothing left lying to fold against
   };
   if (overdone(set, lo)) return 0;
   const N = Math.max(2, Math.min(24, Math.ceil((end - q0) / 0.06)));

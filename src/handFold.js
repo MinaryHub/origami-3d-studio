@@ -393,12 +393,13 @@ export const HAND_OPEN_REST_MS = 150;
  *          nothing was meant to open, the paper is folded as it lies;
  * ''     - still swinging. `track` is kept by the caller for the length of one swing.
  * While the view itself moves (`drift`) the paper slides away under a hand that means nothing by
- * it: nothing is decided then, and being off the way counts from where the view came to rest.
+ * it: nothing is decided then, and being a little off the way does not count afterwards.
+ * (How far the flap has gone over is still plain to see.)
  */
 export function trackFlapOpening(track, { scr, x, y, deg, now, reach, drift = false, from = null }) {
   const route = swingRouteGap(scr, x, y);
   if (drift) {
-    Object.assign(track, { open: false, slack: route });
+    Object.assign(track, { open: false, slack: Math.min(route, reach), led: Math.max(track.led || 0, 1 - deg / 180) });
     return '';
   }
   track.slack = Math.min(track.slack || 0, route);
@@ -410,7 +411,7 @@ export function trackFlapOpening(track, { scr, x, y, deg, now, reach, drift = fa
   if (from) {
     const cx = open.x - shut.x, cy = open.y - shut.y;
     track.way = Math.max(track.way || 0, ((x - from.x) * cx + (y - from.y) * cy) / (cx * cx + cy * cy || 1));
-    if (gap < reach * 0.5) track.led = track.way;
+    if (gap < reach * 0.5) track.led = Math.max(track.led || 0, track.way);
     if ((track.led || 0) < 0.4 && gap > reach * 0.6 && handAngleBetween(x - from.x, y - from.y, cx, cy) > HAND_OPEN_CONE + 5) return 'aside';
   }
   if (deg <= 12) {
@@ -859,9 +860,9 @@ export function twinCreases(S, held, done, byEdge = false) {
  * to; pulled outwards the whole sheet would only come along, so nothing is folded then.
  * `sheet`: the faces in the hand, `S`: the spot held, `foot` / `u`: the crease halfway to the finger
  * with its normal towards the hand, `inside`: the sheet is held by its face, not by a corner or edge.
- * `share`: how much of the sheet such a crease may take along before nobody would fold that way.
+ * `most`: how much of the sheet such a crease may take along before nobody would fold that way.
  */
-export function pullsOffPaper(sheet, S, { foot, u }, inside = false, share = 1) {
+export function pullsOffPaper(sheet, S, { foot, u }, inside = false, most = null) {
   let out = 0, beyond = 0, all = 0;
   for (const { pts, uvs } of sheet) {
     for (const p of pts) {
@@ -872,7 +873,7 @@ export function pullsOffPaper(sheet, S, { foot, u }, inside = false, share = 1) 
     all += polyArea3D(pts);
     if (part) beyond += polyArea3D(part.pts);
   }
-  return beyond > all * Math.min(share, inside || out > Math.sin(45 / HF_DEG) ? 0.52 : 0.6) && (inside || out > 0.5);
+  return beyond > all * (most ?? (inside || out > Math.sin(45 / HF_DEG) ? 0.52 : 0.6)) && (inside || out > 0.5);
 }
 
 /** What a hand is likely to aim at: a corner or an edge at once, a quarter mark nobody sees hardly ever. */
@@ -929,20 +930,35 @@ export function snapStandingAngle(deg) {
   return Math.max(15, Math.min(165, Math.round(deg / 5) * 5));
 }
 
+/** Which part of its way has a flap gone over by now (0..1), opening from `startDeg` or being laid flat? */
+export function shareOfSwing(deg, startDeg) {
+  const span = deg <= startDeg ? startDeg : 180 - startDeg;
+  return span > 1 ? Math.abs(deg - startDeg) / span : 0;
+}
+
+/** Remembers how `far` over a flap has been before the hand began to bring it back. */
+export function trackCarry(carry, share) {
+  if (!(share <= carry.far) || share > carry.low + 0.15) carry.far = carry.low = share;
+  carry.low = Math.min(carry.low, share);
+  return carry;
+}
+
+/** Let go there, does a flap go over all the way? A half-hearted pull falls back, and so does a flap on its way back. */
+export function carriesOver(share, far = share) {
+  return share >= 0.42 && far - share < far * 0.42;
+}
+
 /**
  * Final fold angle after the hand lets go (0 = open, 180 = flat folded).
- * Pausing before letting go leaves the flap standing there; a moving hand carries it
- * the rest of the way, and a half-hearted pull falls back.
+ * Pausing before letting go leaves the flap standing there; a moving hand carries it the rest of
+ * the way it was going. `far`: which part of its way it had been over already (see trackCarry).
  */
-export function resolveHingeRelease({ deg, startDeg, held }) {
+export function resolveHingeRelease({ deg, startDeg, held, far }) {
   if (deg <= 12) return 0;
   if (deg >= 168) return 180;
   if (held) return snapStandingAngle(deg);
-  const opening = deg <= startDeg;
-  const span = opening ? startDeg : 180 - startDeg;
-  const done = span > 1 ? Math.abs(deg - startDeg) / span : 0;
-  if (done < 0.42) return startDeg;
-  return opening ? 0 : 180;
+  if (!carriesOver(shareOfSwing(deg, startDeg), far)) return startDeg;
+  return deg <= startDeg ? 0 : 180;
 }
 
 // ---------------------------------------------------------------------------
