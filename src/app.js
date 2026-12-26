@@ -225,6 +225,7 @@ export function initOrigamiStudio() {
     dragAlignLine: null, // the line the held edge is currently lined up with
     dragGrabPairs: null, // unfold arcs through the exact spot the hand holds
     dragWayBack: null, // a closed tip that only opens once it is back where the last step took it from
+    dragLanding: null, // what the paper is brought to now, and since when: { id, x, y, since, before }
     dragHinge: null, // { path, compiled, maxDeg, startDeg, t } flap that can swing on its last crease
     dragHingeActive: false,
     dragHingeHeld: false,
@@ -1602,6 +1603,7 @@ export function initOrigamiStudio() {
     state.dragAlignLine = null;
     state.dragGrabPairs = null;
     state.dragWayBack = null;
+    state.dragLanding = null;
     state.dragHinge = null;
     state.dragHingeActive = false;
     state.dragHingeHeld = false;
@@ -4933,7 +4935,7 @@ export function initOrigamiStudio() {
         return cc.blocked ? null : [c, step, cc];
       };
       // As far as the sides can follow is a good place to stop: the hand need not hit it exactly
-      const near = (withFinger() ? 17 : 13) / pxScale;
+      const near = (withFinger() ? 24 : 17) / pxScale;
       const end = at(fold.radius + near), isFull = !!end && end[2].gaveWay > 1e-6;
       const got = isFull ? end : at(fold.radius);
       if (!got) return null;
@@ -4962,9 +4964,12 @@ export function initOrigamiStudio() {
       const wasLimited = !!state.dragPlaced?.limited;
       const tip = tilt ? S : v3(S.x, S.y, 0);
       const liftedEarly = Math.min(paperBounds.radius * 0.35, (isMobileViewport() ? 40 : 50) / pxScale);
+      // (of a slender tip pulled aside only what ends there is between the fingers, not the body it hangs on)
+      const isAside = heldUV && !tilt && !state.dragByEdge && pullsTipAside(sheetInHand(base.faces), S, fold.u);
+      const inFingers = (list) => (isAside && list ? list.filter(m => base.faces[findHeldFace(base.faces, m)]?.pts.some(p => Math.hypot(p.x - S.x, p.y - S.y) < 0.012)) : list);
       const liftedNow = () => {
         state.dragSheets = null;
-        return sheetsLiftedWith(base, buildAt(fold, fold.radius).step, tip, fold.u, liftedEarly, { byEdge: state.dragByEdge, also: state.dragLegs?.also });
+        return inFingers(sheetsLiftedWith(base, buildAt(fold, fold.radius).step, tip, fold.u, liftedEarly, { byEdge: state.dragByEdge, also: state.dragLegs?.also }));
       };
       if (heldUV && (!state.dragMotion || !state.dragSheets || state.dragByEdge) && state.settle?.kind !== 'lower') {
         // Sheets joined right at the pinched corner come up with it. That is settled in the
@@ -5001,7 +5006,7 @@ export function initOrigamiStudio() {
           // Pulled where the sheet cannot go at all without those it hangs on: if they lie between
           // the fingers as well, the hand must have them all
           state.dragSheets = had;
-          const bound = tilt ? null : sheetsBoundTo(base, plainStep(buildAt(fold, fold.radius).step), tip, fold.u);
+          const bound = tilt ? null : inFingers(sheetsBoundTo(base, plainStep(buildAt(fold, fold.radius).step), tip, fold.u));
           for (const set of [extra.length ? [...had, ...extra] : null, mates.length < had.length + extra.length ? mates : null, bound && [...had, ...bound]]) {
             if (!set || !got.limited) continue;
             state.dragSheets = set;
@@ -5395,6 +5400,24 @@ export function initOrigamiStudio() {
       state.playPos = state.freeSteps.length;
       syncUI();
     }
+  }
+
+  /** The place the paper has been brought to, and the one before if it lay there for a while. */
+  function noteLanding(now) {
+    const { dragLanding: on, dragPointer: at } = state;
+    const id = state.dragSnapped && state.dragPlaced && !state.dragIsUnfold && !state.dragHingeActive ? state.lastSnapId : '';
+    if (on?.id === id) Object.assign(on, at);
+    else state.dragLanding = { ...at, id, since: now, before: on?.id && now - on.since > 90 ? { ...on, before: null, left: now } : on?.before };
+  }
+
+  /** The hand had brought the paper to its place and only slipped off it while letting go. */
+  function backToLanding(w, h) {
+    const { dragLanding: on, dragPointer: at } = state, was = on?.before;
+    if (!was || was.id === on.id || !at || performance.now() - was.left > 110) return;
+    if (Math.hypot(at.x - was.x, at.y - was.y) > (withFinger() ? 11 : 6)) return;
+    state.lastSnapId = was.id;
+    updateDirectDragFold(was.x, was.y, w, h);
+    if (state.lastSnapId !== was.id) updateDirectDragFold(at.x, at.y, w, h);
   }
 
   function releaseDirectDrag() {
@@ -7163,6 +7186,7 @@ export function initOrigamiStudio() {
       state.dragPace += (speedPx / 1000 - state.dragPace) * (1 - Math.exp(-dtMove / 40));
       state.dragLastMoveT = nowT;
       updateDirectDragFold(hold.x, hold.y, w, h);
+      noteLanding(nowT);
       updateFreeBanner();
       return;
     }
@@ -7838,6 +7862,7 @@ export function initOrigamiStudio() {
       gestureMode = 'none';
       canvas.style.cursor = '';
       // Let go: the flap drops & gets pressed into a crease (or springs back open)
+      backToLanding(w, h);
       releaseDirectDrag();
       return;
     }
