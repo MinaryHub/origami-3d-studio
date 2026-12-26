@@ -385,15 +385,29 @@ export function hingeOfArc(a, b, c) {
  * air or the straight line on the table below it: anywhere between the two counts as 0.
  */
 export function swingRouteGap(scr, x, y) {
-  let inside = false, best = Infinity;
+  return nearestOnSwingRoute(scr, x, y).gap;
+}
+
+function nearestOnSwingRoute(scr, x, y) {
+  let inside = false, best = { gap: Infinity };
   for (let i = 0, j = scr.length - 1; i < scr.length; j = i++) {
     const a = scr[j], b = scr[i];
     if (((a.y > y) !== (b.y > y)) && x < ((b.x - a.x) * (y - a.y)) / (b.y - a.y) + a.x) inside = !inside;
     const dx = b.x - a.x, dy = b.y - a.y, L2 = dx * dx + dy * dy;
-    const k = L2 > 1e-9 ? Math.max(0, Math.min(1, ((x - a.x) * dx + (y - a.y) * dy) / L2)) : 0;
-    best = Math.min(best, Math.hypot(x - (a.x + dx * k), y - (a.y + dy * k)));
+    const k = L2 > 1e-9 ? Math.max(0, Math.min(1, ((x - a.x) * dx + (y - a.y) * dy) / L2)) : 0, qx = a.x + dx * k, qy = a.y + dy * k;
+    const gap = Math.hypot(x - qx, y - qy);
+    if (gap < best.gap) best = { gap, x: qx, y: qy };
   }
-  return inside ? 0 : best;
+  return inside ? { gap: 0, x, y } : best;
+}
+
+/**
+ * Held by an edge the paper may drift along under the hand. Where would the hand be on the way of
+ * the flap if it had not? `u`: which way that edge runs on the screen, `most`: how far it may drift (px).
+ */
+export function withoutDrift(scr, x, y, u, most) {
+  const q = nearestOnSwingRoute(scr, x, y), d = Math.max(-most, Math.min(most, (x - q.x) * u.x + (y - q.y) * u.y));
+  return { x: x - d * u.x, y: y - d * u.y };
 }
 
 /** Pulling a flap within this many degrees of the way it opens means opening it. */
@@ -486,7 +500,7 @@ export function liesAlike(a, b, tol = 0.012) {
     return m;
   });
   const on = (faces, uv) => {
-    const f = faces.find(g => hfUvDistance(uv, g.uvs) === 0);
+    const f = faces.find(g => hfUvDistance(uv, g.uvs) < 1e-9); // (a spot on a crease belongs to both sides)
     return f && { p: materialPointAt([f], uv), layer: f.layer || 0, up: f.up || v3(0, 0, 1), pts: f.pts };
   };
   const seen = [];
@@ -522,15 +536,23 @@ export function handPathSag(scr) {
 
 /**
  * Nearest graspable paper edge (raw border or folded ridge) to the finger.
- * `isHidden(px, py, layerKey)` lets the caller reject edges covered by other layers.
+ * `isHidden(px, py, layerKey, marginPx)` lets the caller reject edges covered by other layers;
+ * the margin says how far inside a cover a spot has to be to count as covered.
  */
 export function findPaperEdgeGrab(paperItems, sx, sy, radiusPx, cam, isHidden = null) {
   if (!Array.isArray(paperItems)) return null;
   let best = null;
-  const isUnder = ({ item }) => item.scrPts.reduce((odd, a, i, pts) => {
+  const isOn = ({ scrPts }, x, y) => scrPts.reduce((odd, a, i, pts) => {
     const b = pts[(i + 1) % pts.length];
-    return (a.y > sy) !== (b.y > sy) && sx < a.x + ((b.x - a.x) * (sy - a.y)) / (b.y - a.y) ? !odd : odd;
+    return (a.y > y) !== (b.y > y) && x < a.x + ((b.x - a.x) * (y - a.y)) / (b.y - a.y) ? !odd : odd;
   }, false);
+  const isUnder = ({ item }) => isOn(item, sx, sy);
+  // A sheet that lies all under others and only just reaches their edge does not show there: look right beside the spot
+  const showsBeside = (it, a, ux, uy, at, L) => {
+    const inward = it.scrPts.reduce((sum, p) => sum + (p.y - a.y) * ux - (p.x - a.x) * uy, 0) > 0 ? 3 : -3;
+    const spots = [-4, 4].map(d => Math.max(2, Math.min(L - 2, at + d))).map(s => ({ x: a.x + ux * s - uy * inward, y: a.y + uy * s + ux * inward })).filter(q => isOn(it, q.x, q.y));
+    return !spots.length || spots.some(q => !isHidden(q.x, q.y, it.layerKey, 0));
+  };
   for (let i = paperItems.length - 1; i >= 0; i--) {
     const it = paperItems[i];
     if (it.isSpine || !it.origFace || it.isBendStrip) continue;
@@ -560,7 +582,7 @@ export function findPaperEdgeGrab(paperItems, sx, sy, radiusPx, cam, isHidden = 
       // flaps meet edge to edge the one under the finger
       const meets = best && Math.abs(distPx - best.distPx) <= 0.75 && best.item !== it && !isUnder(best) && isUnder({ item: it });
       if (best && !meets && distPx > best.distPx - 0.75) continue;
-      if (isHidden && isHidden(px, py, it.layerKey)) continue;
+      if (isHidden && (isHidden(px, py, it.layerKey) || !showsBeside(it, a, dx / L, dy / L, k * L, L))) continue;
       const s = paperK();
       best = {
         item: it,
@@ -1081,9 +1103,13 @@ export function cleanPullTolerance(px, { edge = false, kept = false } = {}) {
 // 4. Letting go of a swinging flap
 // ---------------------------------------------------------------------------
 
-/** Angle a flap is set down at: common angles are easy to hit, others keep 5° steps. */
-export function snapStandingAngle(deg) {
-  for (const a of [30, 45, 60, 90, 120, 135, 150]) if (Math.abs(deg - a) <= 5) return a;
+/**
+ * Angle a flap is set down at: common angles are easy to hit, others keep 5° steps. Upright is what is meant
+ * most of all, and the shorter the flap (`px` on screen), the more a slip of the hand turns it.
+ */
+export function snapStandingAngle(deg, px = Infinity) {
+  if (Math.abs(deg - 90) <= Math.max(8, Math.min(18, Math.atan2(18, px) * HF_DEG))) return 90;
+  for (const a of [30, 45, 60, 120, 135, 150]) if (Math.abs(deg - a) <= 5) return a;
   return Math.max(15, Math.min(165, Math.round(deg / 5) * 5));
 }
 
@@ -1110,11 +1136,12 @@ export function carriesOver(share, far = share) {
  * Pausing before letting go leaves the flap standing there; a moving hand carries it the rest of
  * the way it was going. `far`: which part of its way it had been over already (see trackCarry).
  * `maxDeg`: how far it can go, if other paper stands in its way: then it comes to lean on that.
+ * `px`: how long it is on screen.
  */
-export function resolveHingeRelease({ deg, startDeg, held, far, maxDeg = 180 }) {
+export function resolveHingeRelease({ deg, startDeg, held, far, maxDeg = 180, px }) {
   if (deg <= 12) return 0;
   if (deg >= 168) return 180;
-  if (held) return Math.min(maxDeg, snapStandingAngle(deg));
+  if (held) return Math.min(maxDeg, snapStandingAngle(deg, px));
   if (!carriesOver(shareOfSwing(deg, startDeg, maxDeg), far)) return startDeg;
   return deg <= startDeg ? 0 : maxDeg;
 }
@@ -1299,4 +1326,23 @@ export function handAngleBetween(ax, ay, bx, by) {
   const la = Math.hypot(ax, ay), lb = Math.hypot(bx, by);
   if (la < 1e-6 || lb < 1e-6) return 180;
   return Math.acos(Math.max(-1, Math.min(1, (ax * bx + ay * by) / (la * lb)))) * HF_DEG;
+}
+
+/** How wide (deg) the pieces of a sheet are together at this point: 0 if they do not reach it, 180 along an edge. */
+export function widthAt(sheet, pt) {
+  return sheet.reduce((sum, { pts }) => {
+    const i = pts.findIndex(p => Math.hypot(p.x - pt.x, p.y - pt.y, (p.z || 0) - (pt.z || 0)) < 0.01);
+    if (i < 0) return sum;
+    const [a, b] = [pts[(i + pts.length - 1) % pts.length], pts[(i + 1) % pts.length]].map(q => sub(q, pts[i]));
+    return sum + Math.atan2(hfLen(cross(a, b)), dot(a, b)) * HF_DEG;
+  }, 0);
+}
+
+/**
+ * How far (deg) a pull is off the way from `home` to `end`. Paper that turns over rises on its way: any
+ * direction between the one to `end` and the one to where it is half-way over is just as good.
+ */
+export function askewOfSwing(home, half, end, dx, dy) {
+  const [a, b] = [half, end].map(q => ({ x: q.x - home.x, y: q.y - home.y })), off = [a, b].map(q => handAngleBetween(dx, dy, q.x, q.y));
+  return off[0] + off[1] < handAngleBetween(a.x, a.y, b.x, b.y) + 1e-3 ? 0 : Math.min(...off);
 }

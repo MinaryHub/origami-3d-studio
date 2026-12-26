@@ -2605,6 +2605,9 @@ function foldCollides(evaluate) {
     const height = (f) => f.layer * Math.sign(dot(upOf(f), n));
     return Math.sign(height(first[m]) - height(first[i]));
   };
+  // (a wall that gives way for a moment is not where it stands in the end)
+  const rests = end.map(() => []);
+  const isAtRest = (i, k) => (rests[i][k] ??= at(k)[i].piece === end[i].piece || at(k)[i].piece.pts.every((p, v) => dist(p, end[i].piece.pts[v]) < 1e-6));
   for (let m = 0; m < end.length; m++) {
     if (!end[m].moving) continue;
     const path = Array.from({ length: SWING_STEPS + 1 }, (_, k) => at(k)[m]?.piece);
@@ -2624,7 +2627,7 @@ function foldCollides(evaluate) {
       let known = false, side = 0; // (the side of this sheet the moving one is on: 1, -1, or 2 for both)
       const sideOf = ([lo, hi]) => (hi > 2e-3 ? (lo < -2e-3 ? 2 : 1) : lo < -2e-3 ? -1 : 0);
       for (let k = 0; k < SWING_STEPS && !known; k++) {
-        if (!boxesMeet(between[k], st.box)) { side = 0; continue; }
+        if (!boxesMeet(between[k], st.box) || !isAtRest(i, k) || !isAtRest(i, k + 1)) { side = 0; continue; }
         const a = heightsAt(k), b = heightsAt(k + 1), was = sideOf(a), now = sideOf(b);
         side = was || (k ? side : sideOf(heightsAt(SWING_STEPS)) && leansOn(m, i, n));
         // Joined along one line the two never cross. For a moment they lie flat on each other, and there it ends
@@ -3040,6 +3043,267 @@ function openSleeve(baseState, { p1, axis, inward, lift, among, progressOf, guid
     return { faces: outFaces, guides, landed };
   };
   return finishTechnique(baseState, move, creases, { plans: [{ above }] });
+}
+
+/** A wall that leans no more than this comes upright by itself when the end between them goes up. */
+const WALL_LEANS = 46 * Math.PI / 180;
+
+/**
+ * Do walls stand along both sides (or one) of the flat sheet `held` where it is pulled at `spot` towards -u?
+ * Then its end can go up between them. Returns which way the end points (`out`), how high the walls are, how
+ * far from the spot old creases run across it (`marks`), and whether its rim there is straight across; or null.
+ */
+export function endOfBox({ faces, creases }, held, spot, u, lift = 1) {
+  const f = faces[held];
+  if (!f || Math.abs(polyNormal(f.pts).z) < 0.999) return null;
+  const sides = faces.map((q) => {
+    const n = polyNormal(q.pts), flat = Math.hypot(n.x, n.y);
+    return { n: v3(n.x / flat, n.y / flat, 0), long: Math.max(...q.pts.map(p => p.z * lift)) / flat, isWall: Math.abs(n.z) < Math.sin(WALL_LEANS) && q.pts.every(p => p.z * lift > -2.5e-3) };
+  }).filter(q => q.isWall && Math.abs(dot(q.n, u)) < 0.45);
+  if (!sides.length) return null;
+  const axis = sides.reduce((a, b) => (Math.abs(dot(b.n, u)) < Math.abs(dot(a.n, u)) - 1e-6 ? b : a)).n, along = v3(axis.y, -axis.x, 0), out = dot(along, u) < 0 ? scale(along, -1) : along;
+  const high = Math.max(...sides.filter(q => Math.abs(dot(q.n, out)) < 5e-3).map(q => q.long));
+  const depth = (p) => dot(sub(spot, p), out), sheet = joinedFlat(faces, held);
+  // Old creases of this sheet, as they lie on it
+  const onSheet = paperPlane(f), marks = [];
+  for (const c of creases || []) {
+    const [a, b] = [onSheet(c.u1, c.v1), onSheet(c.u2, c.v2)], w = sub(b, a), len = Math.hypot(w.x, w.y);
+    if (len < 0.1 || Math.abs(dot(w, out)) > len * 0.01) continue;
+    const from = depth(a);
+    if (from < 0.03 || !sheet.some(i => { const run = lineInsidePiece(a, scale(w, 1 / len), pieceOf(faces[i].pts), -1e-4); return run && Math.min(run[1], len) - Math.max(run[0], 0) > 0.05; })) continue;
+    if (!marks.some(m => Math.abs(m - from) < 4e-3)) marks.push(from);
+  }
+  const isStraight = sheet.some(i => faces[i].pts.some((p, k) => { const q = faces[i].pts[(k + 1) % faces[i].pts.length]; return dist(p, q) > 0.05 && Math.abs(depth(p)) < 4e-3 && Math.abs(depth(q)) < 4e-3; }));
+  return { out, high, marks: marks.sort((a, b) => a - b), isStraight };
+}
+
+/** The faces that are one flat sheet with this one. */
+function joinedFlat(faces, i) {
+  const n = polyNormal(faces[i].pts), own = [i], joints = jointsOf(faces);
+  const isSame = (j) => faces[j].layer === faces[i].layer && Math.abs(dot(polyNormal(faces[j].pts), n)) > 0.9999;
+  for (let k = 0; k < own.length; k++) for (const j of joints[own[k]].keys()) if (!own.includes(j) && isSame(j)) own.push(j);
+  return own;
+}
+
+/** Where any spot of the paper would lie if all of it were flat in the plane of this face: (u, v) => point. */
+function paperPlane(f) {
+  const [a, b, c] = largestUVTriangle(f.uvs).map(k => ({ p: f.pts[k], q: f.uvs[k] }));
+  const [bu, bv, cu, cv] = [b.q.u - a.q.u, b.q.v - a.q.v, c.q.u - a.q.u, c.q.v - a.q.v], area = bu * cv - cu * bv;
+  return (u, v) => {
+    const [du, dv] = [u - a.q.u, v - a.q.v], s = (du * cv - cu * dv) / area, t = (bu * dv - du * bv) / area;
+    return add(a.p, add(scale(sub(b.p, a.p), s), scale(sub(c.p, a.p), t)));
+  };
+}
+
+/**
+ * THE END OF A BOX. Where the paper runs up walls standing square to the line L, its end cannot simply be
+ * folded up: the corners fold in behind it. Halfway between the foot of the end and the edge of the wall
+ * the corner creases, so one half goes flat against the end and the other one follows, hanging on the wall.
+ * With `over` the end goes on over the rim, down inside and along the bottom. If it stands on L already it is
+ * taken from there. Walls that lean come upright on the way: only there can the corners close. Corners longer
+ * than half the way across meet in the middle: both walls sway to one side for a moment then, so that one
+ * corner goes ahead and the other one comes to lie on it. The sheets themselves keep their shape.
+ */
+function raiseWall(baseState, { o, axis, outward, lift, over, progressOf, guides }) {
+  const joints = jointsOf(baseState.faces), up = scale(Z_UP, lift), inward = scale(outward, -1), EPS = 2.5e-3, UPRIGHT = Math.PI / 2;
+  const at = (p) => { const w = sub(p, o); return { s: dot(w, outward), t: dot(w, axis), z: dot(w, up) }; };
+  const refused = (blocked) => ({ evaluate: () => ({ faces: baseState.faces, creases: baseState.creases, guides: [] }), endState: clonePaperState(baseState), physicsNote: '', blocked });
+  const isLow = (f) => f.pts.every(p => Math.abs(p.z) < EPS);
+
+  // Walls that lean, if they reach beyond the line: all that hangs on one turns about its foot on the table
+  const hangsOn = new Map();
+  for (const [i, f] of baseState.faces.entries()) {
+    const m = polyNormal(f.pts);
+    if (hangsOn.has(i) || Math.abs(dot(m, outward)) > 5e-3 || Math.abs(m.z) < 1e-6 || Math.abs(m.z) > Math.sin(WALL_LEANS)) continue;
+    const own = [i];
+    for (const k of own) for (const j of joints[k].keys()) if (!own.includes(j) && !isLow(baseState.faces[j])) own.push(j);
+    const spots = own.flatMap(j => baseState.faces[j].pts.map(at)), feet = spots.filter(q => Math.abs(q.z) < EPS).map(q => q.t), high = f.pts.map(at).reduce((a, b) => (b.z > a.z ? b : a));
+    if (!spots.some(q => q.s > EPS)) continue;
+    if (!feet.length || Math.max(...feet) - Math.min(...feet) > EPS) {
+      if (Math.abs(m.z) < 2e-3) continue; // (as good as upright, and held there)
+      return refused('cross');
+    }
+    const across = norm(add(scale(axis, high.t - feet[0]), scale(up, high.z)));
+    const wall = { foot: add(o, scale(axis, feet[0])), by: Math.acos(Math.max(-1, Math.min(1, dot(across, up)))) * (dot(cross(across, up), outward) < 0 ? -1 : 1), far: -Infinity };
+    for (const j of own) hangsOn.set(j, wall);
+  }
+  /** This sheet when what it hangs on is turned; where a wall is held at its `far` end it gives way less and less. */
+  const turned = (f, { foot, far }, by) => {
+    const share = (p) => by * (1 - at(p).s / far);
+    return { ...f, pts: f.pts.map(p => rotateAroundAxis(p, foot, outward, share(p))), up: rotateAroundAxis(upOf(f), ORIGIN, outward, share(polyCentroid(f.pts))) };
+  };
+  const faces = baseState.faces.map((f, i) => (hangsOn.has(i) ? turned(f, hangsOn.get(i), hangsOn.get(i).by) : f));
+  const spots = faces.map(f => f.pts.map(at)), n = faces.map(f => polyNormal(f.pts)), most = (i, k) => Math.max(...spots[i].map(q => q[k])), least = (i, k) => Math.min(...spots[i].map(q => q[k]));
+  const isFlat = faces.map((_, i) => Math.abs(n[i].z) > 0.999 && Math.max(most(i, 'z'), -least(i, 'z')) < EPS);
+  const isSide = faces.map((_, i) => Math.abs(dot(n[i], axis)) > 0.999), isBeyond = faces.map((_, i) => most(i, 's') > EPS);
+  const stands = faces.map((_, i) => Math.abs(dot(n[i], outward)) > 0.999 && Math.max(most(i, 's'), -least(i, 's')) < EPS);
+  const isUp = !isBeyond.includes(true);
+  if (faces.some((_, i) => isBeyond[i] && !isFlat[i] && !isSide[i])) return refused('cross');
+
+  // The walls, and on which side of each the end is
+  const walls = [];
+  faces.forEach((_, i) => {
+    if (!isSide[i] || (!isBeyond[i] && !isUp)) return;
+    const t = spots[i][0].t, wall = walls.find(w => Math.abs(w.t - t) < EPS) || walls[walls.push({ t, inside: 0, own: [], high: 0 }) - 1];
+    wall.own.push(i);
+    if (least(i, 's') < EPS) wall.high = Math.max(wall.high, most(i, 'z'));
+    for (const j of joints[i].keys()) {
+      const side = (isFlat[j] && isBeyond[j]) || stands[j] ? Math.sign(polyCentroid(faces[j].pts.map(p => v3(at(p).t, 0, 0))).x - t) : 0;
+      if (side) wall.inside = wall.inside && wall.inside !== side ? NaN : side;
+    }
+  });
+  const held = walls.filter(w => w.inside).sort((a, b) => a.t - b.t);
+  if (!held.length || held.some(w => Number.isNaN(w.inside) || w.own.some(i => least(i, 'z') < -EPS))) return refused('cross');
+  const rim = Math.max(...held.map(w => w.high)), wide = held.length > 1 ? held[held.length - 1].t - held[0].t : Infinity;
+  if (over && (rim < 0.02 || held.some(w => Math.abs(w.high - rim) > 5e-3))) return refused('cross');
+
+  // Do the corners meet? Then what hangs on the walls gives way with them
+  const [one, two] = held, meet = !isUp && held.length === 2 && one.inside > 0 && two.inside < 0 && one.high + two.high > wide + EPS;
+  for (const { own: sheets, t } of meet ? held : []) {
+    if (hangsOn.has(sheets[0])) continue;
+    const own = [...sheets], end = Math.min(...own.map(i => least(i, 's'))), wall = { foot: add(o, scale(axis, t)), by: 0, far: -Infinity };
+    for (const i of own) for (const j of joints[i].keys()) {
+      if (own.includes(j) || isLow(faces[j])) continue;
+      if (most(j, 's') > end + EPS) own.push(j);
+      else wall.far = end; // (the other end of the box stands there)
+    }
+    if (own.some(i => hangsOn.has(i))) return refused('collide');
+    for (const i of own) hangsOn.set(i, wall);
+  }
+  for (const wall of held) {
+    wall.foot = add(o, scale(axis, wall.t));
+    wall.towards = scale(axis, wall.inside);
+    wall.sense = Math.sign(dot(cross(outward, up), wall.towards));
+    wall.hangs = hangsOn.get(wall.own[0]);
+  }
+
+  // Cut the paper: `s` and `t` say where it lies once the end stands, as if that were spread out flat
+  const pieces = [], creases = [], RIM = add(o, scale(up, rim));
+  const cut = (f, O, normal, type) => {
+    const got = cutAlong(f, O, normal);
+    if (got.crease && got.ahead && got.behind) creases.push({ ...got.crease, type });
+    return [got.behind, got.ahead];
+  };
+  const put = (part, role, wall = null, floor = 0) => part && pieces.push({ ...part, up: upOf(part), role, wall, floor, spots: part.pts.map(at), hangs: hangsOn.get(now) });
+  const [valley, mountain] = lift > 0 ? ['valley', 'mountain'] : ['mountain', 'valley'];
+  /** What reaches over the rim goes down inside, and lies along the bottom beyond that. */
+  const putEnd = (part, role, wall, along) => {
+    if (!part || !over) return put(part, role, wall);
+    const [low, rest] = cut(part, add(o, scale(along, rim)), along, valley), [lining, floor] = rest ? cut(rest, add(o, scale(along, rim * 2)), along, mountain) : [];
+    put(low, role, wall);
+    put(lining, role, wall, 1);
+    return put(floor, role, wall, 2);
+  };
+  const diagonal = norm(sub(up, outward));
+  let now = 0;
+  faces.forEach((f, i) => {
+    const wall = held.find(w => w.own.includes(i));
+    now = i;
+    if (stands[i] && isUp && most(i, 'z') > EPS) return putEnd(f, 'stands', null, up);
+    if (!isBeyond[i] || (isSide[i] && !wall)) return put(f, 'still');
+    const [still, beyond] = cut(f, o, outward, valley);
+    put(still, 'still');
+    if (!wall) return putEnd(beyond, 'end', null, outward);
+    const [below, above] = beyond ? cut(beyond, o, diagonal, mountain) : [];
+    put(above, 'corner', wall);
+    return putEnd(below, 'side', wall, outward);
+  });
+  const goesOver = pieces.some(q => q.floor);
+  if (isUp && !goesOver) return refused('cross');
+  const tall = Math.max(...pieces.filter(q => q.role !== 'still').flatMap(q => q.spots.map(c => (q.role === 'stands' ? c.z : c.s))));
+
+  const first = isUp ? 0 : goesOver ? 0.45 : 1; // (when the end has come up)
+  const room = Math.min(...faces.flatMap((_, i) => (Math.abs(dot(n[i], outward)) > 0.5 && most(i, 's') < -EPS ? [-most(i, 's') * 0.98] : [])), Infinity);
+  const swing = (e) => {
+    const lie = Math.min(1, first ? e / first : 1) * UPRIGHT, tip = Math.PI * Math.max(0, Math.min(1, (e - first) / (1 - first || 1))), left = Math.max(1e-6, tall - rim * 2);
+    // The paper beyond the lining bends so that it stays clear of the bottom, and of the other end of the box
+    const bend = Math.acos(Math.max(Math.cos(tip), Math.min(1, tip > UPRIGHT ? -0.6 * rim * (1 + Math.cos(tip)) / left : 1)));
+    return { lie, tip, bend: tip >= Math.PI - 1e-9 ? UPRIGHT : Math.min(tip, bend, Math.asin(Math.max(0, Math.min(1, (room - rim * Math.sin(tip)) / left)))) };
+  };
+  /** How far a corner has come round (0: in line with its wall, 90°: flat against the end) if that leans out by `lean`. */
+  const roundAt = (lie, lean) => {
+    const a = Math.cos(lean) * Math.cos(lie), b = Math.sin(lean);
+    return Math.acos(Math.max(-1, Math.min(1, (1 - Math.cos(lean) * Math.sin(lie)) / Math.hypot(a, b)))) - Math.atan2(b, a);
+  };
+  /** The corners when the end has come up to `lie`; `left`: how much of their lean the walls still have. */
+  const cornersAt = (lie, left, mayLean) => {
+    if (UPRIGHT - lie < 1e-6) return held.map(() => ({ lean: 0, round: UPRIGHT }));
+    const swaying = (by) => held.map((wall, k) => {
+      const lean = (left && wall.hangs ? wall.hangs.by * wall.sense * left : 0) + (k ? by : -by);
+      return { lean, round: roundAt(lie, lean) };
+    });
+    // The second corner has to come down on the inner side of the first one's tip
+    const isClear = ([a, b]) => b.round <= Math.atan2(wide * 0.99 - one.high * Math.sin(a.round), one.high * Math.cos(a.round));
+    if (!meet || !mayLean || isClear(swaying(0))) return swaying(0);
+    let little = 0, enough = 0.7;
+    for (let k = 0; k < 24; k++) {
+      const by = (little + enough) / 2;
+      if (isClear(swaying(by))) enough = by;
+      else little = by;
+    }
+    return swaying(enough);
+  };
+  // (held at its other end a wall twists, and too short a one would have to stretch)
+  const sway = meet ? Math.max(...Array.from({ length: 15 }, (_, k) => cornersAt(UPRIGHT * (k + 1) / 16, 0, true)[1].lean)) : 0;
+  if (sway && held.some(w => Math.hypot(1, 2 * w.high * Math.sin(sway / 2) / w.hangs.far) > 1.1)) return refused('collide');
+  const move = (t, opts) => {
+    // (opened by itself later on, it leaves the walls as they stand then)
+    const e = progressOf(t, opts), landed = e > 0.999, { lie, tip, bend } = swing(landed ? 1 : e), mayLean = opts?.apart === undefined;
+    const drawn = Math.min(1, e / (first || 1) / 0.55), left = mayLean ? 1 - drawn * drawn * (3 - 2 * drawn) : 0, corners = cornersAt(lie, left, mayLean);
+    const ahead = (a) => add(scale(inward, Math.sin(a)), scale(up, Math.cos(a))), across = (a) => sub(scale(inward, Math.cos(a)), scale(up, Math.sin(a)));
+    const rise = add(scale(outward, Math.cos(lie)), scale(up, Math.sin(lie))), face = sub(scale(up, Math.cos(lie)), scale(outward, Math.sin(lie)));
+    const outFaces = pieces.map((q) => {
+      const { pts, uvs, layer, role, wall, floor, hangs } = q;
+      if (role === 'still') {
+        const k = hangs ? held.findIndex(w => w.hangs === hangs) : -1, by = !hangs ? 0 : k < 0 ? -hangs.by * left : -held[k].sense * corners[k].lean;
+        const { pts: now, up: looks } = by ? turned(q, hangs, by) : q;
+        return { pts: now, uvs, layer, up: looks };
+      }
+      // Along the edges of the corner: up the wall, up the end, and out from both where the paper lay in line before
+      const { lean, round } = wall ? corners[held.indexOf(wall)] : {}, inside = wall?.towards;
+      const edge = wall && sub(scale(up, Math.cos(lean)), scale(inside, Math.sin(lean))), off = wall && add(scale(face, Math.cos(round)), scale(inside, Math.sin(round))), out = wall && sub(add(rise, off), edge);
+      const place = ({ s, t: aside, z }) => {
+        if (role === 'corner') return add(add(wall.foot, scale(edge, z)), scale(out, s));
+        const [high, along] = role === 'stands' ? [z, aside] : [s, wall ? wall.t + wall.inside * z : aside];
+        if (floor && tip > 0) {
+          const v = high - rim, root = add(RIM, scale(axis, along));
+          return v <= rim ? add(root, scale(ahead(tip), v)) : add(add(root, scale(ahead(tip), rim)), scale(ahead(bend), v - rim));
+        }
+        if (role === 'side') return add(add(wall.foot, scale(rise, s)), scale(off, z));
+        return add(add(o, scale(axis, along)), scale(rise, high));
+      };
+      // Which way the paper faces: `side` 1 if its upper side looks up (into the box, for what stands)
+      const side = Math.sign(role === 'stands' ? dot(q.up, inward) : wall ? dot(q.up, inside) : dot(q.up, up)) || 1;
+      const looks = role === 'corner' ? scale(cross(out, edge), wall.sense)
+        : floor && tip > 0 ? across(floor > 1 ? bend : tip) : role === 'side' ? sub(scale(inside, Math.cos(round)), scale(face, Math.sin(round))) : role === 'stands' ? inward : face;
+      return { pts: q.spots.map(place), uvs, layer, up: scale(looks, side), moving: true };
+    });
+    if (landed) pieces.forEach((q, i) => {
+      if (q.role === 'still') return;
+      const plane = q.floor > 1 ? up : inward;
+      Object.assign(outFaces[i], { up: scale(plane, lift), layer: q.rests * lift });
+    });
+    return { faces: outFaces, guides, landed };
+  };
+
+  // How far inside each sheet ends up: the end, on it the sides of the corners and their other halves, then the lining
+  const depth = (q) => q.layer * (Math.sign(q.role === 'stands' ? dot(q.up, inward) : q.wall ? dot(q.up, q.wall.towards) : dot(q.up, up)) || 1);
+  const ends = pieces.filter(q => q.role === 'end' || q.role === 'stands'), bottom = pieces.filter(q => q.role === 'still' && Math.abs(polyNormal(q.pts).z) > 0.999).map(q => q.layer * lift);
+  for (const q of ends) q.rests = depth(q);
+  let top = Math.max(...ends.map(q => q.rests), 0);
+  const all = pieces.filter(q => q.wall), reach = Math.max(0, ...all.map(q => Math.max(...q.spots.map(c => c.z)))), from = top;
+  for (const wall of held) {
+    const own = all.filter(q => q.wall === wall), d = own.map(depth), [lo, hi] = [Math.min(...d), Math.max(...d)], start = reach * 2 > wide + EPS ? top : from;
+    own.forEach((q, k) => { q.rests = q.role === 'side' ? start + 1 + (hi - d[k]) : start + 2 + (hi - lo) + (d[k] - lo); });
+    top = Math.max(top, start + 2 + (hi - lo) * 2);
+  }
+  const bent = pieces.filter(q => q.floor), base = Math.max(0, ...bottom);
+  if (bent.length) {
+    const hi = Math.max(...bent.map(q => q.rests)), lo = Math.min(...bent.map(q => q.rests));
+    for (const q of bent) q.rests = (q.floor > 1 ? base : top) + 1 + (hi - q.rests);
+    top += hi - lo + 1;
+  }
+  return finishTechnique(baseState, move, creases, { checkSwing: true });
 }
 
 /**
@@ -4473,6 +4737,15 @@ function compilePlanarStepRaw(baseState, step) {
     const onTheWay = Array.from({ length: n0 }, (_, i) => i / n0).concat(0.1).filter(p => far * p > 0.012);
     if (!done.blocked && !stackOrderBroken(faces) && onTheWay.some(p => stackOrderBroken(move(p, { progress: p, bend: false }).faces))) done.blocked = 'collide';
     return done;
+  }
+
+  // The end of a box goes up between its walls, and over them if it is long enough
+  if (type === 'wall') {
+    const p1 = v3(step.p1[0], step.p1[1], 0), p2 = v3(step.p2[0], step.p2[1], 0), axis = norm(sub(p2, p1));
+    return raiseWall(baseState, {
+      o: p1, axis, outward: scale(cross(Z_UP, axis), step.side >= 0 ? 1 : -1), lift: step.foldDir === 'mountain' ? -1 : 1, over: !!step.over, progressOf,
+      guides: [{ p1, p2, type: step.foldDir === 'mountain' ? 'mountain' : 'valley' }],
+    });
   }
 
   // A single sheet pulled further than it folds alone: the paper joined to its sides folds in with it

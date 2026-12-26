@@ -2,7 +2,7 @@ import fs from 'fs';
 import { ORIGAMI_CATALOG } from '../src/kinematicModels.js';
 import { compilePlanarTimeline, compactLayers, computeSnapPoints, computeAngleBisectorTargets, getScaleTicks, analyzeLineFoldSides, compilePlanarStep, createInitialPaper, estimateBendRadius, bendTipOffset, paperAreaBySide, suggestGrabLayer, analyzeGrabPoint, findUnfoldTargetForUV,
   findHeldFace, reachPinchedPaper, limitFoldReach, sheetsLiftedWith, sheetsBoundTo, paperPassesThroughItself, coversStandingFlap, stackOrderBroken, listSheetsAt, sheetAndCovers, withoutStep, foldedLast, stepsWithout, stepsWith, sheetsOverlap, isFlatPaper,
-  bodiesAtTip, bodiesBeside, foldVariants, ridgesOfSheet, wanderingCreases, tipAxis, otherPlies } from '../src/planarEngine.js';
+  bodiesAtTip, bodiesBeside, foldVariants, ridgesOfSheet, wanderingCreases, tipAxis, otherPlies, endOfBox } from '../src/planarEngine.js';
 import { localizeModel } from '../src/i18n.js';
 import { GifEncoder, buildGifWorkerSource } from '../src/gifEncoder.js';
 import { analyzeCreasePatternKawasaki, buildFoldFileObject, parseFoldFileText, hitTestCrease2D } from '../src/origamiAnalysis.js';
@@ -10,7 +10,7 @@ import { dist, polyNormal, dot, sub, cross, rotationAbout, rotateAroundAxis, bui
 import { encodeWorkShareHash, decodeWorkShareHash, parseWorkJsonText, undoDepth } from '../src/studioStorage.js';
 import { buildCreasePatternSvg, renderInstructionSheetCanvas } from '../src/studioExporters.js';
 import { extractStepPracticeGuides, matchStrokeToPracticeGuides, extractPracticeCornerHint, matchCornerDragToPracticeGuides } from '../src/practiceMode.js';
-import { PAPER_PATTERNS, computeLayerThick, renderOrigami3D, pick3DCreaseAtPoint, sheetsOverlap2D, lineOverSheets } from '../src/renderer3d.js';
+import { PAPER_PATTERNS, computeLayerThick, renderOrigami3D, pick3DCreaseAtPoint, sheetsOverlap2D, lineOverSheets, isScreenPointOccluded } from '../src/renderer3d.js';
 import {
   PAPER_MATERIALS, getPaperMaterial, createSpringState, stepDampedSpring,
   computeSpringbackDeg, applyCreaseMemoryRelief, OrigamiXPBDSolver, solveInextensibleDeform,
@@ -23,7 +23,7 @@ import {
   swingRouteGap, trackFlapOpening, HAND_OPEN_REST_MS, trackCarry, carriesOver, shareOfSwing, liesAlike, readFlapPull, coverTest, edgesMeetingAt, marksAcross,
   pullsOffPaper, pullsTipAside, landingsAhead, snapDoubt, cleanPullTolerance, paperOutlineAngles, settleSpin,
   trackHandRest, thirdLineAlong, middlesAlong, cornerHalves, slantLandings, mirrorLines, halvingSpots, halfBeside, twinCreases, slideReach, swingUnderHand,
-  layOnTable, twinsOnSheet, hingeOfArc, endUnderHand,
+  layOnTable, twinsOnSheet, hingeOfArc, endUnderHand, withoutDrift,
 } from '../src/handFold.js';
 import { UI_STRINGS } from '../src/i18n.js';
 
@@ -2620,8 +2620,10 @@ console.log('\n=== 33. Fold by Hand: Pinch, Align, Swing, Rub, Turn & Carry-Alon
   assert(carriesOver(0.5) && !carriesOver(0.4) && !carriesOver(0.5, 1), '33c: half-way over is enough, half-way back as well');
   for (let d = 13; d < 168; d++) {
     const st = snapStandingAngle(d);
-    assert(st > 0 && st < 180 && Math.abs(st - d) <= 5, `33c: standing angle ${d} -> ${st}`);
+    assert(st > 0 && st < 180 && Math.abs(st - d) <= (st === 90 ? 8 : 5), `33c: standing angle ${d} -> ${st}`);
   }
+  assert([75, 80, 100, 105].map(d => snapStandingAngle(d, 60)).join() === '90,90,90,90' && [75, 80, 100, 105].map(d => snapStandingAngle(d, 400)).join() === '75,80,100,105', '33c: the shorter the flap, the easier it stands upright');
+  assert(snapStandingAngle(70, 10) === 70 && snapStandingAngle(60, 10) === 60 && resolveHingeRelease({ deg: 76, startDeg: 180, held: true, px: 60 }) === 90, '33c: … but it can still be left leaning');
 
   // 33d. Paper lines up with edges, old creases and the middle of the sheet
   const sheet = createInitialPaper(2, 2, 0);
@@ -2654,6 +2656,17 @@ console.log('\n=== 33. Fold by Hand: Pinch, Align, Swing, Rub, Turn & Carry-Alon
   const gFlap = findPaperEdgeGrab(camBook.paperItems, onFlap.x, onFlap.y, 18, camBook);
   assert(gFlap && gFlap.layer === bookFlap.layer, '33e: of two stacked edges the upper sheet is taken');
   assert(findPaperEdgeGrab(camBook.paperItems, onFlap.x, onFlap.y, 18, camBook, () => true) === null, '33e: covered edges cannot be taken');
+  // Four corners in the middle, two flaps closed over them: along the slit only these two can be taken
+  const inwards = (x, y, d, layerScope, targetLayer) => ({ type: 'valley', foldDir: 'valley', p1: [x * d - y * 2, y * d + x * 2], p2: [x * d + y * 2, y * d - x * 2], side: 1, angleDeg: 180, layerScope, targetLayer });
+  const k2 = Math.SQRT1_2, shut = compilePlanarTimeline(flat, [...[[k2, -k2], [-k2, k2], [k2, k2], [-k2, -k2]].map(([x, y]) => inwards(x, y, k2, 'all')), inwards(k2, k2, k2 / 2, 'top', 0.5), inwards(-k2, -k2, k2 / 2, 'top', -0.5)]);
+  const camShut = draw(shut.finalState), onTop = Math.max(...shut.finalState.faces.map(f => f.layer));
+  assert(shut.compiledSteps.every(c => !c.blocked) && onTop > 1, '33e: a cushion with two flaps closed over it');
+  for (const at of [-0.3, -0.08, -0.02, 0, 0.02, 0.08, 0.3]) {
+    for (const [dx, dy] of [[0, 0], [4, 3], [-3, -5], [-4, 5]]) {
+      const q = scrOf({ x: at, y: -at, z: 0 }, camShut), got = findPaperEdgeGrab(camShut.paperItems, q.x + dx, q.y + dy, 24, camShut, (px, py, key, margin) => isScreenPointOccluded(px, py, key, camShut.paperItems, margin));
+      assert(got?.layer === onTop && Math.abs(got.a.x + got.a.y) + Math.abs(got.b.x + got.b.y) < 1e-6, `33e: nothing hidden is taken at the slit (${at}: ${dx},${dy})`);
+    }
+  }
   // A springy fold is drawn slightly open; the pinch still takes the flap, from its pressed-flat place
   const springy = tlBook.compiledSteps[0].evaluate(0, { progress: 0.967, bend: true });
   const camSpring = draw(springy);
@@ -3239,6 +3252,10 @@ console.log('\n=== 38. One Sheet out of a Stack, and Folding On after Opening ==
   // Opening a flap and folding it on: 200 px across, seen a little from above
   const scr = Array.from({ length: 25 }, (_, i) => ({ x: 300 - 100 * Math.cos((Math.PI * i) / 24) * -1, y: 200 - 60 * Math.sin((Math.PI * i) / 24) }));
   assert(swingRouteGap(scr, 300, 180) === 0 && swingRouteGap(scr, 300, 230) > 29 && swingRouteGap(scr, 440, 200) > 39, '38: anywhere between the arc and the table is on the way');
+  // Held by an edge that runs along the crease the paper may drift: how far the hand has gone over is what counts
+  const upright = { x: 0, y: 1 }, drifted = withoutDrift(scr, 300, 230, upright, 40), farther = withoutDrift(scr, 300, 260, upright, 40), within = withoutDrift(scr, 300, 180, upright, 40);
+  assert(Math.abs(drifted.x - 300) < 1e-6 && swingRouteGap(scr, drifted.x, drifted.y) < 1e-6 && Math.abs(farther.y - 220) < 1e-6 && within.x === 300 && within.y === 180, '38: a hand beside the way, the edge drifts along');
+  assert(Math.abs(withoutDrift(scr, 440, 200, upright, 40).x - 440) < 1e-6, '38: past its end that makes no difference');
   const drag = (moves, opts = {}) => {
     const track = {};
     let now = 1000;
@@ -4705,6 +4722,88 @@ console.log('\n=== 51. Paper Folded Double Goes As One ===');
     assert(!both.blocked && holdsUp(both) && near(both.endState.faces.flatMap(f => f.pts).filter(q => near(q.x, corner) && near(q.y, 0)).length, 0), `51c: the leg points down (${dir})`);
   }
   console.log('  [OK] Paper folded double opens and folds as one, as in the hand');
+}
+
+console.log('\n=== 52. The Ends of a Box Go Up Between Its Walls ===');
+{
+  const square = { width: 2, height: 2 }, near = (a, b, eps = 1e-3) => Math.abs(a - b) <= eps, k = Math.SQRT1_2;
+  /** The part beyond the line at `far` from the middle goes up; `along`: across the sheet (0) or its diagonal (1). */
+  const fold = (dir, far, more = {}) => {
+    const m = dir.map(v => v * far), e = [-dir[1], dir[0]];
+    return { type: 'valley', foldDir: 'valley', p1: [m[0] - e[0] * 3, m[1] - e[1] * 3], p2: [m[0] + e[0] * 3, m[1] + e[1] * 3], side: far < 0 ? 1 : -1, angleDeg: 180, layerScope: 'all', ...more };
+  };
+  const wall = (dir, far, more = {}) => fold(dir, far, { type: 'wall', angleDeg: 90, ...more }), stand = (dir, far, angleDeg = 90, more = {}) => fold(dir, far, { angleDeg, ...more });
+  const X = [1, 0], Y = [0, 1], run = (steps, paper = square) => compilePlanarTimeline(paper, steps), done = (t) => t.compiledSteps.map(c => c.blocked || 'ok').join();
+  /** How much the paper is stretched, and is it all in one piece? */
+  const strain = (faces, paper = square) => {
+    const spots = new Map();
+    let most = 0;
+    for (const f of faces) f.pts.forEach((p, i) => {
+      const j = (i + 1) % f.pts.length, [a, b, q] = [f.uvs[i], f.uvs[j], f.pts[j]], key = `${a.u.toFixed(5)},${a.v.toFixed(5)}`, was = spots.get(key);
+      most = Math.max(most, Math.abs(Math.hypot(p.x - q.x, p.y - q.y, p.z - q.z) - Math.hypot((a.u - b.u) * paper.width, (a.v - b.v) * paper.height)));
+      if (was && Math.hypot(p.x - was.x, p.y - was.y, p.z - was.z) > 1e-6) most = Infinity;
+      spots.set(key, p);
+    });
+    return most;
+  };
+  const moments = (c) => Array.from({ length: 21 }, (_, i) => c.evaluate(i / 20, { progress: i / 20, bend: false }).faces);
+  const goesWell = (c, paper = square, slack = 1e-6) => !c.blocked && moments(c).every(faces => strain(faces, paper) < slack && !paperPassesThroughItself(faces)) && !stackOrderBroken(c.endState.faces);
+  const box = (faces) => ['x', 'y', 'z'].map(q => { const all = faces.flatMap(f => f.pts.map(p => p[q])); return [Math.min(...all), Math.max(...all)]; });
+  const measures = (faces, x, y, z) => box(faces).every(([lo, hi], i) => near(lo, i < 2 ? -[x, y][i] : 0) && near(hi, [x, y, z][i]));
+
+  // 52a. A tray: between standing walls the end cannot be folded up as it is; with its corners folded in it goes
+  const sides = [stand(X, 0.6), stand(X, -0.6)], ends = [wall(Y, 0.7), wall(Y, -0.7)], tray = run([...sides, ...ends]);
+  assert(run([...sides, stand(Y, 0.7)]).compiledSteps[2].blocked === 'cross', '52a: folded up as it is the end would tear off the walls');
+  assert(done(tray) === 'ok,ok,ok,ok' && tray.compiledSteps.slice(2).every(c => goesWell(c)) && measures(tray.finalState.faces, 0.6, 0.7, 0.4), `52a: the ends go up between the walls (${done(tray)})`);
+  assert(!paperPassesThroughItself(tray.finalState.faces) && tray.finalState.faces.every(f => f.pts.every(p => near(p.z, 0) || near(p.z, 0.4) || near(p.z, 0.3))), '52a: a tray with four walls');
+
+  // 52b. A box as for rice: the ends go over the rim, down inside, and cover the bottom to the middle
+  const d1 = [k, k], d2 = [k, -k], half = k / 2, over = (dir) => wall(d1, dir * half, { over: true });
+  const rice = run([fold(d2, k), fold(d2, -k), stand(d2, half), stand(d2, -half), over(1), over(-1)]);
+  assert(done(rice) === 'ok,ok,ok,ok,ok,ok' && rice.compiledSteps.slice(4).every(c => goesWell(c)), `52b: both ends go over the rim (${done(rice)})`);
+  const turned = rice.finalState.faces.map(f => ({ ...f, pts: f.pts.map(p => ({ x: (p.x + p.y) * k, y: (p.x - p.y) * k, z: p.z })) }));
+  assert(measures(turned, half, half, half) && turned.some(f => f.pts.every(p => near(p.z, 0)) && f.pts.some(p => near(p.x, 0) && near(p.y, 0))), '52b: a square box, the tips meet in the middle of the bottom');
+
+  // 52c. Walls left leaning come upright with it: the same tray in the end, and opened they lean again
+  for (const [a, b] of [[80, 110], [105, 90], [60, 120], [45, 135], [90.0002, 90.04]]) {
+    const t = run([stand(X, 0.6, a), stand(X, -0.6, b), ...ends]);
+    assert(done(t) === 'ok,ok,ok,ok' && t.compiledSteps.slice(2).every(c => goesWell(c)) && liesAlike(t.finalState.faces, tray.finalState.faces), `52c: walls at ${a} and ${b} degrees (${done(t)})`);
+    const back = run([stand(X, 0.6, a), stand(X, -0.6, b), ends[0], { type: 'unfoldLast' }]), before = run([stand(X, 0.6, a), stand(X, -0.6, b)]);
+    assert(done(back) === 'ok,ok,ok,ok' && liesAlike(back.finalState.faces, before.finalState.faces), '52c: opened again they lean as before');
+  }
+  assert(run([stand(X, 0.6, 35), stand(X, -0.6), ends[0]]).compiledSteps[2].blocked === 'cross', '52c: one that hardly stands is no wall');
+
+  // 52d. Deep: the corners meet in the middle, one comes to lie on the other
+  for (const high of [0.505, 0.52, 0.6, 0.64]) {
+    const t = run([stand(X, 1 - high), stand(X, high - 1), wall(Y, 1 - high), wall(Y, high - 1)]), [one, two] = t.compiledSteps.slice(2);
+    assert(done(t) === 'ok,ok,ok,ok' && goesWell(one) && goesWell(two, square, 0.1) && measures(t.finalState.faces, 1 - high, 1 - high, high), `52d: walls ${high} high, ${((1 - high) * 2).toFixed(2)} apart (${done(t)})`);
+    const lined = run([stand(X, 1 - high), stand(X, high - 1), wall(Y, 1 - high * 2, { over: true })]);
+    assert(done(lined) === 'ok,ok,ok' && goesWell(lined.compiledSteps[2]), `52d: also over the rim (${high})`);
+  }
+
+  // 52e. An end that stands can still go over: the same as at one go
+  const long = { width: 2, height: 3 }, walls = [stand(X, 0.7), stand(X, -0.7)], once = run([...walls, wall(Y, 0.5, { over: true })], long), twice = run([...walls, wall(Y, 0.5), wall(Y, 0.5, { over: true })], long);
+  assert(done(once) === 'ok,ok,ok' && done(twice) === 'ok,ok,ok,ok' && twice.compiledSteps.slice(2).every(c => goesWell(c, long)) && goesWell(once.compiledSteps[2], long), `52e: first up, then over (${done(twice)})`);
+  assert(liesAlike(once.finalState.faces, twice.finalState.faces), '52e: it comes to the same');
+
+  // 52f. Either end can be opened by itself, the other one stays
+  for (const [steps, paper] of [[[...sides, ...ends], square], [[...walls, wall(Y, 0.5, { over: true }), wall(Y, -0.5, { over: true })], long]]) {
+    for (const which of [0, 1]) {
+      const t = run([...steps, { type: 'unfoldTarget', targetFoldId: 2 + which }], paper), rest = run(steps.filter((_, i) => i !== 2 + which), paper);
+      assert(!t.compiledSteps.at(-1).blocked && liesAlike(t.finalState.faces, rest.finalState.faces), `52f: end ${which + 1} opens alone (${done(t)})`);
+    }
+  }
+
+  // 52g. On the other side of the paper, downwards
+  const below = run([...sides, ...ends].map(q => ({ ...q, type: q.type === 'wall' ? 'wall' : 'mountain', foldDir: 'mountain' })));
+  assert(done(below) === 'ok,ok,ok,ok' && near(Math.min(...below.finalState.faces.flatMap(f => f.pts.map(p => p.z))), -0.4) && below.compiledSteps.slice(2).every(c => goesWell(c)), `52g: the same folded behind (${done(below)})`);
+
+  // 52h. What the hand finds at the end of a box: which way, how high, the creases across
+  const open = run([{ ...fold(Y, 0.7), type: 'precrease' }, ...sides]).finalState, at = { x: 0.2, y: 1, z: 0 }, held = open.faces.findIndex(f => f.pts.every(p => near(p.z, 0)) && f.pts.some(p => near(p.y, 1)));
+  const found = endOfBox(open, held, at, { x: 0.1, y: 0.99, z: 0 });
+  assert(!!found && near(found.out.y, 1) && near(found.high, 0.4) && found.isStraight && found.marks.length === 1 && near(found.marks[0], 0.3), `52h: ${JSON.stringify(found)}`);
+  assert(!endOfBox(createInitialPaper(2, 2), 0, at, { x: 0, y: 1, z: 0 }) && !endOfBox(open, held, at, { x: 1, y: 0, z: 0 }), '52h: nothing on a flat sheet, nor straight at a wall');
+  console.log('  [OK] Trays and boxes: the ends go up between the walls, the corners fold in');
 }
 
 console.log(`\nSUMMARY: ${passed} passed, ${failed} failed`);

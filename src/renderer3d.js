@@ -639,15 +639,15 @@ export function distToSegmentSq2D(px, py, ax, ay, bx, by) {
  */
 export function isScreenPointOccluded(px, py, spLayerKey, paperItems, edgeMarginPx = 3.5) {
   if (!paperItems || paperItems.length === 0) return false;
-  const marginSq = edgeMarginPx * edgeMarginPx;
+  const marginSq = edgeMarginPx * edgeMarginPx, rim = Math.min(1.5, edgeMarginPx);
   for (let i = paperItems.length - 1; i >= 0; i--) {
     const it = paperItems[i];
     if (it.isSpine || it.layerKey <= spLayerKey + 0.05) continue;
-    if (px <= it.minX + 1.5 || px >= it.maxX - 1.5 || py <= it.minY + 1.5 || py >= it.maxY - 1.5) continue;
+    if (px <= it.minX + rim || px >= it.maxX - rim || py <= it.minY + rim || py >= it.maxY - rim) continue;
     const pts = it.scrPts;
     if (!pointInScrPoly(px, py, pts)) continue;
     let nearEdge = false;
-    for (let k = 0; k < pts.length; k++) {
+    for (let k = 0; k < pts.length && marginSq > 0; k++) {
       const a = pts[k], b = pts[(k + 1) % pts.length];
       if (distToSegmentSq2D(px, py, a.x, a.y, b.x, b.y) <= marginSq) {
         nearEdge = true;
