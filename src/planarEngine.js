@@ -25,6 +25,23 @@ function rotUp(f, axis, ang) {
 }
 function negUp(u) { return { x: -u.x, y: -u.y, z: -u.z }; }
 
+/** The normal of a plane, pointing the same way for every sheet in it */
+const planeUp = (n) => (n.z < -1e-9 || (n.z <= 1e-9 && (n.y < -1e-9 || (n.y <= 1e-9 && n.x < 0))) ? scale(n, -1) : n);
+
+/**
+ * Two sheets folded up from either side stand back to back, or face to face: each counts its layers
+ * its own way. Tells which ones count the other way round than their plane does; null if no such
+ * sheets meet.
+ */
+function countedBackwards(faces) {
+  if (faces.every(f => upOf(f).z > 0.999)) return null;
+  const n = faces.map(f => planeUp(polyNormal(f.pts))), c = faces.map(f => polyCentroid(f.pts));
+  const back = faces.map((f, i) => dot(upOf(f), n[i]) < 0);
+  const meets = (i, j) => back[i] !== back[j] && dot(n[i], n[j]) > 0.996 && Math.abs(dot(n[i], sub(c[j], c[i]))) < 0.015;
+  const both = faces.map((_, i) => faces.some((_q, j) => meets(i, j)));
+  return both.includes(true) ? back.map((b, i) => b && both[i]) : null;
+}
+
 /**
  * Create an initial flat sheet of origami paper.
  * Default: 2x2 square centered at origin on z = 0.
@@ -126,20 +143,28 @@ function poly2DOverlapStrict(a2, b2) {
  */
 export function compactLayers(faces) {
   if (!Array.isArray(faces) || faces.length === 0) return faces;
-  if (faces.length <= 2) {
+  const backwards = countedBackwards(faces);
+  const turn = () => faces.forEach((f, i) => { if (backwards?.[i]) f.layer = 0 - f.layer; });
+  turn();
+  compactStacks(faces, !!backwards);
+  turn();
+  return faces;
+}
+
+function compactStacks(faces, leaning) {
+  if (faces.length <= 2 && !leaning) {
     const unique = Array.from(new Set(faces.map(f => f.layer))).sort((a, b) => a - b);
     const map = new Map();
     const mid = (unique.length - 1) * 0.5;
     unique.forEach((val, idx) => map.set(val, idx - mid));
     for (const f of faces) f.layer = map.get(f.layer);
-    return faces;
+    return;
   }
 
   // Partition faces into parallel plane clusters (keeps tilted partial-angle stacks independent!)
   const clusters = [];
   const faceMeta = faces.map((f, idx) => {
-    let n = polyNormal(f.pts);
-    if (n.z < -1e-9 || (Math.abs(n.z) <= 1e-9 && (n.y < 0 || (n.y === 0 && n.x < 0)))) n = scale(n, -1);
+    const n = planeUp(polyNormal(f.pts));
     const c = polyCentroid(f.pts);
     let clIdx = -1;
     for (let k = 0; k < clusters.length; k++) {
@@ -243,7 +268,34 @@ export function compactLayers(faces) {
       for (const fi of nodes[i].members) faces[fi].layer = targetLayer;
     }
   }
-  return faces;
+}
+
+/**
+ * Sheets that have just come to stand against others go to the side they came from. `evaluate` is the
+ * fold that brought them there, `faces` its end; their layers are changed.
+ */
+function leanAgainst(faces, evaluate) {
+  if (faces.every(f => upOf(f).z > 0.999)) return;
+  const [near, end] = [0.97, 1].map(k => evaluate(k, { progress: k, bend: false }).faces);
+  if (near.length !== faces.length || end.length !== faces.length) return;
+  const flap = end.map(f => (f.moving ? f.subFoldIdx ?? 0 : -1));
+  for (const k of [...new Set(flap)].filter(q => q >= 0).sort((a, b) => a - b)) {
+    const own = faces.map((_, i) => i).filter(i => flap[i] === k);
+    for (const i of own) {
+      for (let j = 0; j < faces.length; j++) {
+        const m = faces[i], st = faces[j];
+        if (flap[j] >= k || dot(upOf(m), upOf(st)) > -0.9 || !sheetsOverlap(m.pts, st.pts)) continue;
+        const h = dot(sub(polyCentroid(near[i].pts), polyCentroid(near[j].pts)), upOf(st));
+        if (Math.abs(h) < 1e-4) continue;
+        const by = h > 0 ? Math.min(0, -1 - st.layer - m.layer) : Math.max(0, 1 - st.layer - m.layer);
+        const n = polyNormal(m.pts), c = polyCentroid(m.pts), up = upOf(m);
+        for (const q of by ? own : []) {
+          const f = faces[q];
+          if (Math.abs(dot(n, polyNormal(f.pts))) > 0.996 && Math.abs(dot(n, sub(polyCentroid(f.pts), c))) < 0.015) f.layer += dot(up, upOf(f)) > 0 ? by : -by;
+        }
+      }
+    }
+  }
 }
 
 function pointDistToPolyXY(px, py, pts) {
@@ -753,7 +805,8 @@ function closePhysicalFoldSet(faces, selected, movingSide, planeOrigin, planeNor
     if (movingHingeLength(joints[i].get(j), planeOrigin, planeNormal, movingSide) > minTear) return TEAR;
     // 2. Stationary paper covering the moving flap on the side it swings toward -> would be pierced
     if (motion.inward || !parts[i]) return NO;
-    const blocks = motion.upward ? faces[j].layer > faces[i].layer + 0.05 : faces[j].layer < faces[i].layer - 0.05;
+    const at = dot(upOf(faces[i]), upOf(faces[j])) < 0 ? -faces[j].layer : faces[j].layer;
+    const blocks = motion.upward ? at > faces[i].layer + 0.05 : at < faces[i].layer - 0.05;
     return blocks && boxesMeet(parts[i].box, parts[j].box, 0.02)
       && sheetsOverlapIn(parts[i].pts, parts[j].pts, facing(parts[i]), facing(parts[j])) ? COLLIDE : NO;
   };
@@ -2110,7 +2163,8 @@ const swapsSides = (L, [i, j, p, q]) => (L[i] - L[p] > LAYER_EPS && L[j] - L[q] 
 
 /** Is the stacking order impossible for real paper? */
 export function stackOrderBroken(faces, rules = stackRules(faces)) {
-  const L = faces.map(f => f.layer);
+  const backwards = countedBackwards(faces);
+  const L = faces.map((f, i) => (backwards?.[i] ? -f.layer : f.layer));
   return rules.through.some(r => liesBetween(L, r))
     || rules.nests.some(r => interleaves(L, r))
     || rules.swaps.some(r => swapsSides(L, r));
@@ -2381,6 +2435,15 @@ function foldCollides(evaluate) {
   // A corner can clip a standing flap between two of those angles. The steps are small enough to
   // go straight from one to the next, so only sheets that come close need another look.
   const end = at(SWING_STEPS);
+  // Which side of a standing sheet is one that leans on it? Only their layers tell
+  let first = null;
+  const leansOn = (m, i, n) => {
+    if (Math.abs(n.z) > 0.999) return 0;
+    first ||= evaluate(0, { progress: 0, bend: false }).faces;
+    if (first.length !== end.length || !sheetsOverlap(first[m].pts, first[i].pts)) return 0;
+    const height = (f) => f.layer * Math.sign(dot(upOf(f), n));
+    return Math.sign(height(first[m]) - height(first[i]));
+  };
   for (let m = 0; m < end.length; m++) {
     if (!end[m].moving) continue;
     const path = Array.from({ length: SWING_STEPS + 1 }, (_, k) => at(k)[m]?.piece);
@@ -2397,10 +2460,18 @@ function foldCollides(evaluate) {
         for (const p of path[k].pts) { const h = dot(n, p) - st.at; if (h < lo) lo = h; if (h > hi) hi = h; }
         return (heights[k] = [lo, hi]);
       };
-      let known = false;
+      let known = false, side = 0; // (the side of this sheet the moving one is on: 1, -1, or 2 for both)
+      const sideOf = ([lo, hi]) => (hi > 2e-3 ? (lo < -2e-3 ? 2 : 1) : lo < -2e-3 ? -1 : 0);
       for (let k = 0; k < SWING_STEPS && !known; k++) {
-        if (!boxesMeet(between[k], st.box)) continue;
-        const a = heightsAt(k), b = heightsAt(k + 1);
+        if (!boxesMeet(between[k], st.box)) { side = 0; continue; }
+        const a = heightsAt(k), b = heightsAt(k + 1), was = sideOf(a), now = sideOf(b);
+        side = was || (k ? side : sideOf(heightsAt(SWING_STEPS)) && leansOn(m, i, n));
+        // Joined along one line the two never cross. For a moment they lie flat on each other, and there it ends
+        if (now && side + now === 0) {
+          const ha = Math.max(a[1], -a[0]), hb = Math.max(b[1], -b[0]);
+          const flat = was ? path[k].pts.map((p, v) => lerp3(p, path[k + 1].pts[v], ha / (ha + hb))) : path[k].pts;
+          if (sheetsOverlap(flat, st.pts)) return true;
+        }
         if (Math.min(a[0], b[0]) > -2e-3 || Math.max(a[1], b[1]) < 2e-3) continue;
         for (const q of [0.5, 0.25, 0.75]) {
           if (!piecesCross(pieceOf(path[k].pts.map((p, v) => lerp3(p, path[k + 1].pts[v], q))), st)) continue;
@@ -3263,6 +3334,7 @@ function compilePlanarStepRaw(baseState, step) {
         height: baseState.height,
         rotationDeg: baseState.rotationDeg,
       };
+      leanAgainst(endState.faces, evaluate);
       compactLayers(endState.faces);
     }
     if (!isPrecrease && !step.turned) {
@@ -5246,6 +5318,7 @@ function compilePlanarStepRaw(baseState, step) {
       height: baseState.height,
       rotationDeg: baseState.rotationDeg,
     };
+    leanAgainst(endState.faces, evaluate);
     compactLayers(endState.faces);
   }
 
@@ -5583,7 +5656,7 @@ function applyRigidOpsToFrame(frame, ops) {
   };
 }
 
-function buildEndStateFromFaces(faces, baseState) {
+function buildEndStateFromFaces(faces, baseState, evaluate = null) {
   const endState = {
     faces: faces.map(f => ({
       pts: f.pts.map(p => ({
@@ -5602,6 +5675,7 @@ function buildEndStateFromFaces(faces, baseState) {
     height: baseState.height,
     rotationDeg: baseState.rotationDeg,
   };
+  if (evaluate) leanAgainst(endState.faces, evaluate);
   compactLayers(endState.faces);
   return endState;
 }
@@ -5751,7 +5825,7 @@ function compileStand(curState, entry, subFoldIdx, toDeg) {
     return swing.evaluate(t, { ...opts, progress: (deg + (toDeg - deg) * k) / swing.maxDeg });
   };
   const frame = isolateFlap(curState, entry, subFoldIdx, compiled, toDeg)(1, { bend: false });
-  const endState = buildEndStateFromFaces(frame.faces, curState);
+  const endState = buildEndStateFromFaces(frame.faces, curState, evaluate);
   const blocked = toDeg > swing.maxDeg + 0.5 || foldCollides(evaluate) || cannotLieLike(endState.faces, curState.faces) ? 'collide' : '';
   return { evaluate, endState, blocked, turned, entryCompiled: compiled };
 }
@@ -5877,7 +5951,9 @@ function isolateFlap(curState, entry, targetSubFoldIdx, compiled = entry.compile
   for (const sc of stayCurFaces) {
     const c = uvPolyCentroid(sc.uvs);
     const match = fZeroStay.find(fo => pointInUVPoly(c, fo.uvs));
-    if (match && dot(polyNormal(sc.pts), polyNormal(match.pts)) > 0.98) shifts.push({ from: match.layer, by: sc.layer - match.layer, c, sc });
+    if (!match || dot(polyNormal(sc.pts), polyNormal(match.pts)) <= 0.98) continue;
+    const then = spotInSpace(match, c.u, c.v);
+    shifts.push({ from: match.layer, by: sc.layer - match.layer, c, sc, stayed: !!then && dist(then, polyCentroid(sc.pts)) < 0.01 });
   }
   let layerNow = ({ layer }) => layer + (shifts[0]?.by ?? 0);
 
@@ -5895,16 +5971,27 @@ function isolateFlap(curState, entry, targetSubFoldIdx, compiled = entry.compile
     return { faces: applyCutMasks(filteredMoving, curState.cutMasks), guides: raw.guides };
   };
 
-  if (shifts.length && (entry.belowUnfolded || shifts.some(q => Math.abs(q.by - shifts[0].by) > 1e-6))) {
-    // Other flaps have moved: every sheet has to find its way back between them
-    const open = flapAt(0, { bend: false }).faces, was = new Map(shifts.map(q => [q.sc, q.from]));
-    const met = open.map(f => stayCurFaces.filter(q => sheetsOverlap(f.pts, q.pts)).map(q => ({ from: was.get(q), layer: q.layer })));
-    const beside = open.map((f, i) => open.map((q, j) => j).filter(j => j !== i && sheetsOverlap(f.pts, open[j].pts)));
-    const wrong = (now) => open.reduce((n, f, i) => n
-      + met[i].filter(q => Math.abs(now[i] - q.layer) < 1e-3 || (q.from !== undefined && (now[i] > q.layer) !== (f.layer > q.from))).length
-      + beside[i].filter(j => j > i && (Math.abs(now[i] - now[j]) < 1e-3 || (now[i] > now[j]) !== (f.layer > open[j].layer))).length, 0);
+  // Other flaps may have moved: every sheet has to find its way back between them
+  const open = flapAt(0, { bend: false }).faces, coming = flapAt(0.04, { bend: false }).faces, was = new Map(shifts.map(q => [q.sc, q]));
+  // Above or below this sheet? As before, if that one has not moved since. One that lies across the
+  // flap still does so when it is open, and on any other the flap comes down from its own side.
+  const comesOver = (f, i, q) => {
+    const on = foldedCurFaces.find(p => pointInUVPoly(uvPolyCentroid(p.uvs), f.uvs) && sheetsOverlap(p.pts, q.pts)), then = was.get(q);
+    if (on) return on.layer > q.layer;
+    if (then?.stayed) return f.layer > then.from;
+    const n = polyNormal(q.pts);
+    return dot(sub(polyCentroid(coming[i].pts), polyCentroid(q.pts)), n) * dot(n, upOf(q)) > 0;
+  };
+  const met = open.map((f, i) => stayCurFaces.filter(q => dot(upOf(f), upOf(q)) > 0 && sheetsOverlap(f.pts, q.pts))
+    .map(q => ({ sheet: q, from: was.get(q)?.from, layer: q.layer, over: comesOver(f, i, q) })));
+  const beside = open.map((f, i) => open.map((q, j) => j).filter(j => j !== i && sheetsOverlap(f.pts, open[j].pts)));
+  const wrong = (now) => open.reduce((n, f, i) => n
+    + met[i].filter(q => Math.abs(now[i] - q.layer) < 1e-3 || (now[i] > q.layer) !== q.over).length
+    + beside[i].filter(j => j > i && (Math.abs(now[i] - now[j]) < 1e-3 || (now[i] > now[j]) !== (f.layer > open[j].layer))).length, 0);
+  const shifted = open.map(layerNow);
+  if ((shifts.length && entry.belowUnfolded) || shifts.some(q => Math.abs(q.by - shifts[0].by) > 1e-6) || wrong(shifted)) {
     // It goes by the paper it is joined to, by another part of the same sheet, or by the one that was next to it …
-    const parts = open.map((f) => {
+    const parts = !shifts.length ? shifted : open.map((f) => {
       const { uvs, layer } = f, own = sheetAt(uvPolyCentroid(uvs));
       let part = null, longest = 0;
       for (const q of shifts) {
@@ -5927,9 +6014,17 @@ function isolateFlap(curState, entry, targetSubFoldIdx, compiled = entry.compile
     });
     const amiss = (now) => wrong(now) + (stackOrderBroken([...stayCurFaces, ...open.map((f, i) => ({ ...f, layer: now[i] }))]) ? 0.5 : 0);
     let best = null, least = Infinity;
-    for (const now of [parts, between, open.map(layerNow)]) {
+    for (const now of [parts, between, shifted]) {
       const much = least && amiss(now);
       if (much < least) { best = now; least = much; }
+    }
+    if (least) {
+      const all = [...stayCurFaces, ...open.map((f, i) => ({ ...f, layer: best[i] }))], first = stayCurFaces.length;
+      const above = open.flatMap((f, i) => [
+        ...met[i].map(q => (q.over ? [first + i, stayCurFaces.indexOf(q.sheet)] : [stayCurFaces.indexOf(q.sheet), first + i])),
+        ...beside[i].filter(j => f.layer > open[j].layer).map(j => [first + i, first + j]),
+      ]);
+      best = settleSheets(all, all.map((_, k) => k >= first), above)?.slice(first) ?? best;
     }
     layerNow = (mf) => {
       const c = uvPolyCentroid(mf.uvs), i = open.findIndex(f => Math.abs(f.layer - mf.layer) < 1e-6 && pointInUVPoly(c, f.uvs));
@@ -5938,7 +6033,7 @@ function isolateFlap(curState, entry, targetSubFoldIdx, compiled = entry.compile
   }
 
   // Shut, a flap has its place in the stack. One that stands comes down on what lies there by now
-  const stands = flapAngle(entry, targetSubFoldIdx) < 165;
+  const standsAt = flapAngle(entry, targetSubFoldIdx), stands = standsAt < 165;
   let places = null;
   const placeInStack = () => {
     if (!stands) return layersOfPieces(flapAt(1, { bend: false }).faces, foldedCurFaces, stayCurFaces);
@@ -5958,9 +6053,10 @@ function isolateFlap(curState, entry, targetSubFoldIdx, compiled = entry.compile
     return {
       faces: [...stayCurFaces, ...faces.map(mf => {
         let layer = layerNow(mf);
-        if (k > 0.51 && toDeg >= 165) {
+        const asNow = stands && Math.abs(k * toDeg - standsAt) < 0.5;
+        if (asNow || (k > 0.51 && toDeg >= 165)) {
           const c = uvPolyCentroid(mf.uvs);
-          const place = (places ||= placeInStack()).find(fc => pointInUVPoly(c, fc.uvs));
+          const place = (asNow ? foldedCurFaces : places ||= placeInStack()).find(fc => pointInUVPoly(c, fc.uvs));
           if (place) layer = place.layer;
         }
         return { ...mf, layer, moving: true };
@@ -5980,7 +6076,7 @@ function compileIsolatedUnfoldEntry(curState, entry, targetSubFoldIdx = null) {
     return frameAt(easeInOutCubic(u), opts, u);
   };
   const endEval = evaluate(1.0, { progress: 1, bend: false });
-  const endState = buildEndStateFromFaces(endEval.faces, curState);
+  const endState = buildEndStateFromFaces(endEval.faces, curState, evaluate);
   return { evaluate, endState };
 }
 

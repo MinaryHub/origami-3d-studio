@@ -3620,7 +3620,8 @@ function drawFreeStudioOverlay(ctx, width, height, cam, overlay, isDark, layerTh
       const [x0, x1] = [Math.min(...all.map(q => q.x)), Math.max(...all.map(q => q.x))];
       const [y0, y1] = [Math.min(...all.map(q => q.y)), Math.max(...all.map(q => q.y))];
       const covers = () => bx < x1 + 4 && bx + bw > x0 - 4 && by < y1 + 4 && by + bh > y0 - 4;
-      for (const [x, y] of [[(x0 + x1 - bw) / 2, y1 + 14], [(x0 + x1 - bw) / 2, y0 - 14 - bh]]) {
+      const { gap = 14 } = pullHandle;
+      for (const [x, y] of [[(x0 + x1 - bw) / 2, y1 + gap], [(x0 + x1 - bw) / 2, y0 - gap - bh]]) {
         if (!covers()) break;
         bx = clampX(x);
         by = clampY(y);

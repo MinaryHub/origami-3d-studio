@@ -33,7 +33,7 @@ import {
   HAND_HOME_PITCH, findPaperEdgeGrab, restingEdgeGrab, coverTest, collectFlatPaperLines, computeHandAlignTargets, edgesMeetingAt, marksAcross, materialPointAt,
   materialUVOnFace, sampleMaterialPath, projectHandPath, closestOnHandPath, handPathSag, resolveHingeRelease, shareOfSwing, trackCarry, carriesOver,
   snapStandingAngle, snapDoubt, cleanPullTolerance, createCreaseRub, advanceCreaseRub, rubbedSpans, isRubMotion, resolveTurnRelease,
-  deskVisibility, paperOutlineAngles, settleSpin, landingsAhead, trackHandRest,
+  deskVisibility, paperOutlineAngles, settleSpin, landingsAhead, trackHandRest, halvingSpots, halfBeside,
   handAngleBetween, ridgeOnPaper, middleLineAlong, thirdLineAlong, cornerHalves, slantLandings, twinCreases, sampleHandFrames, trackSpotPath, pickCarryCorner,
   outwardPath, carriedFraction, trackHandSwing, swingUnderHand, readFlapPull, trackFlapOpening, HAND_OPEN_REST_MS, liesAlike, pullsOffPaper, pullsTipAside, slideReach,
 } from './handFold.js';
@@ -135,6 +135,7 @@ export function initOrigamiStudio() {
     pull3DCompiled: null,
     pull3DStep: null,
     pull3DAt: null, // where on screen its handle was when it was grabbed
+    pull3DGrab: null, // the paper within reach there, until it is clear which of the two is meant
     pull3DProgress: 0,
     hoverSide: 0,
     lineDrawing: false, // finger/mouse is down drawing the crease line
@@ -1626,6 +1627,7 @@ export function initOrigamiStudio() {
     state.pull3DActive = false;
     state.pull3DCompiled = null;
     state.pull3DStep = null;
+    state.pull3DGrab = null;
     state.pull3DProgress = 0;
     state.hoverSide = 0;
     state.lineDrawing = false;
@@ -3184,8 +3186,12 @@ export function initOrigamiStudio() {
    */
   function springyCoverOf(under, tips, faces, sx, sy, w, h, viewSign) {
     const at = screenToPlane(sx, sy, w, h, lastCam, under.pts[0], polyNormal(under.pts));
+    if (!at) return null;
     const isInFront = (f, g) => ((f.layer ?? 0) - (g.layer ?? 0)) * viewSign > 0.05;
-    const over = tips.filter(f => at && isInFront(f, under) && pointInPoly2D(at.x, at.y, f.pts)).reduce((a, f) => (a && !isInFront(f, a) ? a : f), null);
+    const slack = (withFinger() ? 8 : 4) / paperPixelScale(at, w, h); // (hardly beside it is meant for the flap, too)
+    const covers = ({ pts }) => pointInPoly2D(at.x, at.y, pts)
+      || pts.some((a, i) => { const b = pts[(i + 1) % pts.length]; return distToSegmentSq2D(at.x, at.y, a.x, a.y, b.x, b.y) < slack * slack; });
+    const over = tips.filter(f => isInFront(f, under) && covers(f)).reduce((a, f) => (a && !isInFront(f, a) ? a : f), null);
     return over && offSeenSheet(over, faces, sx, sy) < (withFinger() ? 16 : 5) ? over : null;
   }
 
@@ -3511,10 +3517,16 @@ export function initOrigamiStudio() {
   /** The points of the folded paper a corner can be taken to: those that can be seen. */
   function pointsInSight(faces) {
     const viewSign = isViewingBackSide() ? -1 : 1, isCovered = coverTest(faces, viewSign), hair = 0.004;
+    const isMiddle = (p, a, b) => Math.hypot((a.x + b.x) / 2 - p.x, (a.y + b.y) / 2 - p.y) < 0.012;
+    // (the middle of an old crease is hard to see, unlike that of an edge)
+    const isFaint = (p) => {
+      const on = p.kind === 'midpoint' ? faces.filter(f => f.pts.some((a, i) => isMiddle(p, a, f.pts[(i + 1) % f.pts.length]))) : [];
+      return on.length > 1 && on.every(f => on.some(g => g !== f && Math.abs((g.layer || 0) - (f.layer || 0)) < 0.05));
+    };
     return state.snapPoints.filter((p) => {
       const layer = (viewSign > 0 ? p.maxLayer : p.minLayer) ?? 0;
       return [[hair, hair], [hair, -hair], [-hair, hair], [-hair, -hair]].some(([dx, dy]) => !isCovered(p.x + dx, p.y + dy, layer));
-    });
+    }).map(p => (isFaint(p) ? { ...p, isFaint: true } : p));
   }
 
   /** The plain folds made so far, the latest first, each with the paper as it lay before. */
@@ -3543,7 +3555,19 @@ export function initOrigamiStudio() {
         else places.push({ kind: 'twin', x, y, line: { a: fold.p1, b: fold.p2 } });
       }
     }
+    if (!state.freeMirror) {
+      for (const at of halvingSpots(pt, [faces, face ? flapOf(faces, face) : []])) {
+        const known = places.find(q => Math.hypot(q.x - at.x, q.y - at.y) < 0.012);
+        if (known) known.isHalf = true;
+      }
+    }
     return places;
+  }
+
+  /** The flat pieces that hang together with this one, across the creases that lie open in it. */
+  function flapOf(faces, face) {
+    const { u, v } = uvPolyCentroid(face.uvs), idx = findHeldFace(faces, [u, v]);
+    return idx < 0 ? [] : sheetAndCovers(faces, idx).sheet.map(i => faces[i]);
   }
 
   function findLinedUp(faces, { pt, face, edge }) {
@@ -3557,9 +3581,7 @@ export function initOrigamiStudio() {
       return computeHandAlignTargets(pt, [{ a: edge.a, b: edge.b }], lines);
     }
     // The sheet in the hand comes first, then the other sheets whose edges run into the same corner
-    const uv = face && uvPolyCentroid(face.uvs);
-    const idx = uv ? findHeldFace(faces, [uv.u, uv.v]) : -1;
-    const sheet = idx < 0 ? [] : sheetAndCovers(faces, idx).sheet.map(i => faces[i]);
+    const sheet = face ? flapOf(faces, face) : [];
     const held = edgesMeetingAt(sheet, pt);
     lines.push(...cornerHalves(sheet, pt, held));
     for (const f of [...sheet, ...faces]) {
@@ -4732,11 +4754,19 @@ export function initOrigamiStudio() {
         const f = ang && creaseFromTip(S, v3(sp.x, sp.y, 0));
         const turns = ang && !(f && Math.abs(dot(f.dir, ang.dir)) > Math.cos((1.2 * Math.PI) / 180));
         if (turns && d >= (withFinger() ? 12 : 9)) continue;
-        const doubt = snapDoubt(sp.kind, d, tremor) + (turns ? 1.5 : 0);
+        const doubt = snapDoubt(sp.isFaint ? 'faint' : sp.kind, d, tremor) + (turns ? 1.5 : 0);
         if (doubt < aim.doubt) Object.assign(aim, { doubt, target: sp });
       }
       if (align && align.doubt < aim.doubt) {
         Object.assign(aim, { doubt: align.doubt, target: { kind: alignKinds[align.tg.kind] || 'alignEdge', x: align.tg.x, y: align.tg.y }, line: align.tg.line });
+      }
+      const even = aim.target && halfBeside(S, aim.target, state.dragAlignTargets);
+      if (even) {
+        const q = toScr(v3(even.x, even.y, 0)), kind = alignKinds[even.kind] || 'alignEdge';
+        const grip = state.dragPressPt ? toScr(state.dragPressPt) : home, beside = Math.hypot(grip.x - home.x, grip.y - home.y);
+        if (Math.hypot(px - q.x, py - q.y) < (withFinger() ? 26 : 20) + Math.min(10, beside) && isNudge(creaseFromTip(S, v3(even.x, even.y, 0)), false, snapIdOf(kind, even.x, even.y))) {
+          Object.assign(aim, { target: { kind, x: even.x, y: even.y }, line: even.line });
+        }
       }
       const half = !ang && !state.dragByEdge && hurry < 0.5 && halfAngleAim(X, crease.dir, landScale, tremor);
       // (a place on that very way is meant all the more)
@@ -5116,13 +5146,20 @@ export function initOrigamiStudio() {
         };
         let got = limited || compiled.blocked ? null : turn(placed);
         if (!got) {
-          const goal = sub(S, scale(fold.u, fold.radius * 2));
+          const way = sub(sub(S, scale(fold.u, fold.radius * 2)), slid.at);
+          const at = (k) => { const f = creaseTo(add(slid.at, scale(way, k))); return f && turn(buildAt(f, f.radius)); };
           limited = 'blocked';
-          for (let i = 0, lo = 0, hi = 1; i < 6; i++) {
-            const k = i ? (lo + hi) / 2 : 0, f = creaseTo(add(slid.at, scale(sub(goal, slid.at), k))), now = f && turn(buildAt(f, f.radius));
+          // (a moment ago it went `share` of the way: not much will have changed, and it gets closer every time)
+          let lo = 0, hi = 1, k = slid.share || 0, by = slid.by || 1 / 32;
+          for (let i = 0; i < 12 && hi - lo > 0.032; i++) {
+            const now = at(k);
             if (now) [got, lo] = [now, k];
             else hi = k;
+            if (!now && !k) break;
+            k = hi === 1 ? Math.min(lo + by, (lo + 1) / 2) : lo === 0 && !got ? Math.max(0, hi - by) : (lo + hi) / 2;
+            by *= 2;
           }
+          Object.assign(slid, { share: lo, by: Math.max(1 / 128, Math.min(1 / 32, (hi - lo) / 2)) });
         }
         if (got) [placed, compiled] = got;
       }
@@ -5922,7 +5959,7 @@ export function initOrigamiStudio() {
     return false;
   }
 
-  let pull3DCache = { sig: '', spec: null };
+  let pull3DCache = { of: null, spec: null };
   function computePull3DHandle() {
     if (
       state.mode !== 'free' ||
@@ -5952,9 +5989,8 @@ export function initOrigamiStudio() {
     if (!lastStep || lastStep.type === 'shape3d' || lastStep.type === 'physicsDeform') {
       return null;
     }
-    const sig = `${state.lang}|${state.freeSteps.length}|${state.freePaper?.width}|${state.freePaper?.height}|${lastStep.type}`;
-    if (pull3DCache.sig !== sig) {
-      pull3DCache = { sig, spec: null };
+    if (pull3DCache.of !== state.compiledPlanar) {
+      pull3DCache = { of: state.compiledPlanar, spec: null };
       const fs = state.compiledPlanar.finalState;
       const faces = fs.faces || [];
       if (faces.length >= 4) {
@@ -6030,6 +6066,7 @@ export function initOrigamiStudio() {
       hovered: !!state.pull3DHovered,
       active: false,
       room: stageShift.room,
+      gap: withFinger() ? 22 : 14, // so far from the paper, lest it is hit instead of the edge
     };
   }
 
@@ -6505,10 +6542,14 @@ export function initOrigamiStudio() {
     updateFreeBanner();
   }
 
-  /** Grab the on-paper 3D Pull / Open Pocket / Boat Hull handle if it is under the finger. */
-  function tryStartPull3D(x, y, pad = withFinger() ? 8 : 3) {
+  /**
+   * Grab the on-paper 3D Pull / Open Pocket / Boat Hull handle if it is under the finger. `grab`: the
+   * paper within reach there; who only brushes the handle and pulls over the paper has hold of that.
+   */
+  function tryStartPull3D(x, y, grab = null) {
     const phRect = state.pickP1 ? null : lastCam.pullHandleRect;
-    if (!phRect || x < phRect.x - pad || x > phRect.x + phRect.w + pad || y < phRect.y - pad || y > phRect.y + phRect.h + pad) return false;
+    const isOn = (pad) => x >= phRect.x - pad && x <= phRect.x + phRect.w + pad && y >= phRect.y - pad && y <= phRect.y + phRect.h + pad;
+    if (!phRect || !isOn(grab ? 0 : withFinger() ? 8 : 3)) return false;
     const ph = computePull3DHandle();
     const compiled = ph?.step ? compilePlanarStep(state.compiledPlanar.finalState, ph.step) : null;
     if (!compiled || compiled.blocked) return false;
@@ -6516,6 +6557,7 @@ export function initOrigamiStudio() {
     state.pull3DAt = { x: phRect.x, y: phRect.y };
     state.pull3DStep = ph.step;
     state.pull3DCompiled = compiled;
+    state.pull3DGrab = isOn(-6) ? null : grab;
     state.pull3DActive = true;
     state.pull3DProgress = 0.04;
     paperAudio.pickup();
@@ -6523,6 +6565,20 @@ export function initOrigamiStudio() {
     triggerHaptic(8);
     updateFreeBanner();
     return true;
+  }
+
+  /** Does this pull take the corner or edge within reach across the paper it belongs to? */
+  function pullsOverPaper(grab, x, y, w, h) {
+    const [at, mid] = [grab.pt, grab.face && polyCentroid(grab.face.pts)].map(p => p && projectPoint(worldToCamera(p, lastCam), w, h));
+    let ix = mid ? mid.x - at.x : 0, iy = mid ? mid.y - at.y : 0;
+    if (grab.edge) {
+      const [a, b] = [grab.edge.a, grab.edge.b].map(p => projectPoint(worldToCamera(p, lastCam), w, h));
+      const L = Math.hypot(b.x - a.x, b.y - a.y) || 1, k = (ix * (b.x - a.x) + iy * (b.y - a.y)) / (L * L);
+      ix -= (b.x - a.x) * k;
+      iy -= (b.y - a.y) * k;
+    }
+    const dx = x - dragStartX, dy = y - dragStartY;
+    return dx * ix + dy * iy > 0.6 * Math.hypot(dx, dy) * Math.hypot(ix, iy) && (ix !== 0 || iy !== 0);
   }
 
   /**
@@ -6792,7 +6848,7 @@ export function initOrigamiStudio() {
         return;
       }
       let grab = onShownSheet(() => findHandGrab(x, y, w, h));
-      if (tryStartPull3D(x, y, grab?.snap ? 0 : undefined)) return;
+      if (tryStartPull3D(x, y, grab)) return;
       if (grab) foldWhatIsShown();
       const ridges = ridgesNear(getSpringyRidges(w, h), x, y, withFinger() ? 34 : 24);
       const chosen = preferPicked(grab);
@@ -7194,6 +7250,20 @@ export function initOrigamiStudio() {
     // 2a-pull. Live interactive 3D Pull / Open Pocket / Boat Hull dragging on paper!
     if (gestureMode === 'pull-3d' && state.pull3DActive) {
       const d = Math.hypot(x - dragStartX, y - dragStartY);
+      const { pull3DGrab: grab } = state;
+      if (grab) {
+        if (d <= 7) return;
+        state.pull3DGrab = null;
+        if (pullsOverPaper(grab, x, y, w, h)) {
+          paperAudio.stopRustle();
+          clearInteractiveDraft();
+          gestureMode = 'hand-pending';
+          handPending = { grab, ridges: [], sx: dragStartX, sy: dragStartY, forceAll: false };
+          canvas.style.cursor = 'grabbing';
+          followPointer(e);
+          return;
+        }
+      }
       if (d > 6) dragMoved = true;
       state.pull3DProgress = Math.max(0.04, Math.min(1.0, d / (withFinger() ? 110 : 135)));
       paperAudio.rustle(Math.min(1, d / 120));

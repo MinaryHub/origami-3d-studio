@@ -22,7 +22,7 @@ import {
   advanceCreaseRub, rubbedSpans, ridgeOnPaper, isRubMotion, HAND_HOME_PITCH, resolveTurnRelease, deskVisibility,
   swingRouteGap, trackFlapOpening, HAND_OPEN_REST_MS, trackCarry, carriesOver, shareOfSwing, liesAlike, readFlapPull, coverTest, edgesMeetingAt, marksAcross,
   pullsOffPaper, pullsTipAside, landingsAhead, snapDoubt, cleanPullTolerance, paperOutlineAngles, settleSpin,
-  trackHandRest, thirdLineAlong, cornerHalves, slantLandings, mirrorLines, twinCreases, slideReach, swingUnderHand,
+  trackHandRest, thirdLineAlong, cornerHalves, slantLandings, mirrorLines, halvingSpots, halfBeside, twinCreases, slideReach, swingUnderHand,
 } from '../src/handFold.js';
 import { UI_STRINGS } from '../src/i18n.js';
 
@@ -4132,6 +4132,46 @@ console.log('\n=== 44. A Whole Crane by Hand, Without a Tool ===');
   const flatEar = work([crease([-1, 0], [1, 0], 1)]).finalState.faces;
   assert([0, 45, 90, 180].every(d => !pullsTipAside([topAt(flatEar, 0.9, -0.9)], at(1, -1), at(Math.cos(d * Math.PI / 180), Math.sin(d * Math.PI / 180)))), '44i: a square corner is not a slender tip');
   assert(['en', 'ko'].every(l => UI_STRINGS[l].toastWayHint), '44i: and the hand is told so, in both languages');
+
+  // 44j. A paper plane folded shut: the ends of its short edges lie close together, but nobody means it to be askew
+  const plane = [[at(0, 1.125), at(0.86, -0.95), at(0.86, -1.125), at(-0.86, -1.125), at(-0.86, -0.95)]].map(pts => ({ pts, layer: 0 }));
+  const wing = at(0.86, -0.95), across = halvingSpots(wing, [plane]).map(q => ({ ...q, kind: 'edge', isHalf: true }));
+  assert(across.length === 1 && dist(at(across[0].x, across[0].y), at(-0.86, -0.95)) < 1e-6, `44j: folded in half, one wing tip lands on the other (${across.length})`);
+  assert([-0.98, -1.04, -1.125, -0.9].every(y => halfBeside(wing, at(-0.86, y), across)), '44j: a little higher or lower the same is meant');
+  assert(!halfBeside(wing, at(-0.86, -0.95), across) && !halfBeside(wing, at(-0.5, -0.95), across), '44j: it is that already, or runs beside it on purpose');
+  assert(!halfBeside(wing, at(-0.86, -0.7), across) && !halfBeside(wing, at(0, -0.09), across), '44j: other folds are left alone');
+  assert(!halfBeside(wing, at(-0.86, -1.04), across.map(q => ({ ...q, isHalf: false }))) && halfBeside(wing, at(0, 0), null) === null, '44j: where nothing halves the paper there is nothing to mean');
+  assert(halvingSpots(at(1, 1), [work([]).finalState.faces]).length === 4 && !halvingSpots(at(1, 1), [[], []]).length, '44j: a square can be halved four ways');
+  assert(snapDoubt('faint', 6, 9) > snapDoubt('edge', 16, 9) && snapDoubt('midpoint', 6, 9) < snapDoubt('edge', 16, 9), '44j: the middle of an old crease only counts right under the finger');
+  // 44k. One half of the paper stands on the middle crease: the other half can lean against it, but not go through it
+  const halfUp = (side, angleDeg, type = 'valley') => ({ type, p1: [-3, 0], p2: [3, 0], side, angleDeg, layerScope: 'all' });
+  const lastOf = (steps) => work(steps).compiledSteps[steps.length - 1];
+  assert([30, 45, 90].every(a => lastOf([halfUp(1, a), halfUp(-1, 180)]).blocked === 'collide' && lastOf([halfUp(1, a), halfUp(-1, 190 - a)]).blocked === 'collide'), '44k: a half that stands cannot be passed through');
+  assert([30, 45, 90].every(a => !lastOf([halfUp(1, a), halfUp(-1, 180 - a)]).blocked && !lastOf([halfUp(1, a), halfUp(-1, 170 - a)]).blocked), '44k: as far as that half it may go');
+  assert(!lastOf([halfUp(1, 90), halfUp(-1, 180, 'mountain')]).blocked, '44k: the other way round nothing is in the way');
+  for (const type of ['valley', 'mountain']) {
+    const book = work([halfUp(1, 90, type), halfUp(-1, 90, type)]).finalState.faces;
+    const outward = book.map(f => (f.uvs.reduce((m, q) => m + q.v / f.uvs.length, 0) > 0.5 ? 1 : -1) * Math.sign(f.up.y * f.layer));
+    assert(book.length === 2 && outward.every(k => k === 1), `44k: two halves standing together each lie on their own side (${type}: ${outward})`);
+  }
+  const bookSteps = [halfUp(1, 90), halfUp(-1, 90)], layDown = (targetFoldId) => ({ type: 'stand', targetFoldId, angleDeg: 180 });
+  assert([0, 1].every(k => lastOf([...bookSteps, layDown(k)]).blocked === 'collide'), '44k: neither of them can be laid down through the other');
+  assert([0, 1].every(k => !lastOf([...bookSteps, { type: 'unfoldTarget', targetFoldId: k }]).blocked), '44k: but each can be opened');
+
+  // 44l. An older fold is opened after other paper has moved: it comes to lie on the side it comes from, never in the middle of a sheet
+  const across1 = (x, side, type, layerScope, targetLayer, seedPoint) => ({ type, p1: [x, -4], p2: [x, 4], side, angleDeg: 180, layerScope, targetLayer, seedPoint });
+  const swapped = [across1(0, 1, 'valley', 'all'), across1(0.5, 1, 'mountain', 'top', -0.5, [0.75, 0]), across1(0.5, -1, 'valley', 'top', 0.5, [0.25, 0])];
+  for (const [steps, targetFoldId] of [[swapped, 1], [[
+    { type: 'mountain', p1: [-3.68328, 1.34164], p2: [3.68328, -2.34164], side: -1, angleDeg: 180, layerScope: 'bottom', targetLayer: 0, seedPoint: [0, 0] },
+    { type: 'valley', p1: [-3.96985, 0.42426], p2: [3.36985, -0.62426], side: -1, angleDeg: 180, layerScope: 'all' },
+    { type: 'valley', p1: [-3.96985, 0.42426], p2: [3.96985, -0.70998], side: 1, angleDeg: 180, layerScope: 'bottom', targetLayer: -1.5, seedPoint: [-0.26667, 0.13333] },
+  ], 1]]) {
+    const open = lastOf([...steps, { type: 'unfoldTarget', targetFoldId }]), faces = open.endState.faces, before = open.evaluate(0.95, { progress: 0.95, bend: false }).faces;
+    assert(work(steps).compiledSteps.every(c => !c.blocked) && !open.blocked && faces.length === before.length, '44l: that fold can be opened');
+    const mid = (f, k) => f.pts.reduce((m, p) => m + (p[k] || 0) / f.pts.length, 0);
+    const pairs = before.flatMap((m, i) => (m.moving ? before.map((q, j) => [i, j]).filter(([, j]) => !before[j].moving && sheetsOverlap(faces[i].pts, faces[j].pts)) : []));
+    assert(pairs.length > 0 && pairs.every(([i, j]) => Math.sign(faces[i].layer - faces[j].layer) === Math.sign(mid(before[i], 'z') - mid(before[j], 'z'))), '44l: every sheet lies on the side it came from');
+  }
   console.log(`  [OK] ${crane.compiledSteps.length} steps from a blank sheet to a crane, each one as a hand would do it`);
 }
 

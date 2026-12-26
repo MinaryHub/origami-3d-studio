@@ -811,6 +811,22 @@ function mirrorOver(p, { x, y, dx, dy }) {
   return { x: 2 * x + k * dx - p.x, y: 2 * y + k * dy - p.y };
 }
 
+/** Where does the spot S land when one of these pieces, each a list of faces, is folded exactly in half? */
+export function halvingSpots(S, pieces) {
+  return pieces.flatMap(faces => mirrorLines(faces.flatMap(f => f.pts)).map(ln => mirrorOver(S, ln)));
+}
+
+/**
+ * A fold hardly askew beside one that halves the paper is meant to halve it: with paper in the hand
+ * the edges would show that at once. The one of `places` marked `isHalf` that lies so close to `aim`.
+ */
+export function halfBeside(S, aim, places) {
+  return (places || []).find((p) => {
+    const turn = p.isHalf ? handAngleBetween(aim.x - S.x, aim.y - S.y, p.x - S.x, p.y - S.y) : 0;
+    return turn > 0.3 && turn < 6;
+  }) || null;
+}
+
 /**
  * The same fold once more: a second ear like the first one, the back like the front. `S` is the spot
  * held on the face `held`; `done` are the folds made so far, the latest first, as { faces, p1, p2,
@@ -903,7 +919,7 @@ export function pullsTipAside(sheet, S, u, slack = 24) {
 }
 
 /** What a hand is likely to aim at: a corner or an edge at once, a quarter mark nobody sees hardly ever. */
-const HAND_SNAP_DOUBT = { vertex: 0, scar: 0.1, twin: 0.15, edge: 0.2, center: 0.35, half: 0.35, marks: 0.7, intersect: 0.9, midpoint: 1.1, third: 1.2, slant: 1.8, clean: 2.2, quarter: 3.2, tenth: 3.5, face: 3.7 };
+const HAND_SNAP_DOUBT = { vertex: 0, scar: 0.1, twin: 0.15, edge: 0.2, center: 0.35, half: 0.35, marks: 0.7, intersect: 0.9, midpoint: 1.1, third: 1.2, slant: 1.8, clean: 2.2, faint: 2.2, quarter: 3.2, tenth: 3.5, face: 3.7 };
 
 /**
  * The places a hand on its way is likely to be headed for, the likeliest first. `S`: the spot held,
