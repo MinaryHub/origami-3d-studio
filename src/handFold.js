@@ -298,6 +298,39 @@ export function trackHandSwing(scr, x, y, startX, startY, prevT, homeT, reach) {
 }
 
 /**
+ * How far round is a flap that swings half a turn (1 shut, 0 open), its tip pulled along by a
+ * finger at (x, y)? A finger that goes along with the tip through the air has it right there
+ * (`arcT`, see trackHandSwing). Mostly it goes straight across the table: then midway the tip is
+ * held above that place. Near both ends the tip goes almost straight up, and following it there
+ * makes the flap lag behind or jump, so the flap rises with the first bit of the pull and comes
+ * down with the last.
+ */
+export function swingUnderHand(scr, x, y, arcT) {
+  const shut = scr[scr.length - 1], open = scr[0];
+  const dx = open.x - shut.x, dy = open.y - shut.y, L = Math.hypot(dx, dy);
+  if (L < 30) return arcT;
+  const ease = (v) => { const c = Math.max(0, Math.min(1, v)); return c * c * (3 - 2 * c); };
+  // (a flap brought all but home lies open)
+  const part = (p) => ((p.x - shut.x) * dx + (p.y - shut.y) * dy) / L / (L - Math.min(18, L * 0.1));
+  const gone = Math.max(0, Math.min(1, part({ x, y })));
+  const ends = Math.acos(2 * gone - 1) / Math.PI;
+  let above = open.t;
+  for (let i = scr.length - 2, was = part(shut); i >= 0; i--) {
+    const now = part(scr[i]);
+    if (now >= gone) {
+      above = scr[i + 1].t + (scr[i].t - scr[i + 1].t) * Math.max(0, (gone - was) / (now - was || 1));
+      break;
+    }
+    was = now;
+  }
+  const midway = ease(gone / 0.35) * ease((1 - gone) / 0.35);
+  const onTable = Math.abs((x - shut.x) * dy - (y - shut.y) * dx) / L;
+  const inAir = closestOnHandPath(scr, x, y, arcT, 1).distPx;
+  const flies = ease((1.6 * (onTable - inAir)) / (onTable + inAir + 10));
+  return arcT * flies + (above * midway + ends * (1 - midway)) * (1 - flies);
+}
+
+/**
  * How far (px) the finger is off the way a flap can swing. The hand may follow the arc in the
  * air or the straight line on the table below it: anywhere between the two counts as 0.
  */
@@ -336,6 +369,14 @@ export function readFlapPull({ home, ends, startX, startY, x, y, was = false }) 
     opens: off < HAND_OPEN_CONE + (was ? 5 : 0),
     sure: pulled >= 110 || (pulled >= 40 && Math.abs(off - HAND_OPEN_CONE) > doubt),
   };
+}
+
+/**
+ * A fold just made is still soft. Within this many px its flap only shifts, crease and all; pulled
+ * back further it opens. `way`: how far on screen it is to where the flap would lie open.
+ */
+export function slideReach(way) {
+  return Math.min(36, way * 0.3);
 }
 
 export const HAND_OPEN_REST_MS = 150;
@@ -813,8 +854,9 @@ export function twinCreases(S, held, done, byEdge = false) {
  * to; pulled outwards the whole sheet would only come along, so nothing is folded then.
  * `sheet`: the faces in the hand, `S`: the spot held, `foot` / `u`: the crease halfway to the finger
  * with its normal towards the hand, `inside`: the sheet is held by its face, not by a corner or edge.
+ * `share`: how much of the sheet such a crease may take along before nobody would fold that way.
  */
-export function pullsOffPaper(sheet, S, { foot, u }, inside = false) {
+export function pullsOffPaper(sheet, S, { foot, u }, inside = false, share = 1) {
   let out = 0, beyond = 0, all = 0;
   for (const { pts, uvs } of sheet) {
     for (const p of pts) {
@@ -825,7 +867,7 @@ export function pullsOffPaper(sheet, S, { foot, u }, inside = false) {
     all += polyArea3D(pts);
     if (part) beyond += polyArea3D(part.pts);
   }
-  return beyond > all * (inside || out > Math.sin(45 / HF_DEG) ? 0.52 : 0.6) && (inside || out > 0.5);
+  return beyond > all * Math.min(share, inside || out > Math.sin(45 / HF_DEG) ? 0.52 : 0.6) && (inside || out > 0.5);
 }
 
 /** What a hand is likely to aim at: a corner or an edge at once, a quarter mark nobody sees hardly ever. */

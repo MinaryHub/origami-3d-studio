@@ -2935,6 +2935,7 @@ function compilePlanarStepRaw(baseState, step) {
 
     // Per-face bend frames (each sub-fold bends around its own hinge)
     const mfMoving = workFaces.filter(f => f.foldIdx !== -1);
+    const turns = isPrecrease ? foldInfos.map(() => ({ rank: 0, before: [] })) : takeTurns(mfMoving, foldInfos);
     const mfBendFrames = new Map();
     let mfMaxS = 0;
     foldInfos.forEach((info, fi) => {
@@ -2956,25 +2957,29 @@ function compilePlanarStepRaw(baseState, step) {
       } else {
         e = easeInOutCubic(t);
       }
-      const bend = resolveBend(opts, e, mfAbsTarget, { maxS: mfMaxS }, workFaces.length, mfMoving.length, paperHalf);
+      // How far each flap has come: one that has to lie below another one goes ahead
+      const parts = [];
+      turns.forEach(({ before }) => parts.push(opts?.apart ? e : before.reduce((m, b) => Math.max(m, aheadOf(parts[b.other], b)), e)));
+      const bends = parts.map(k => resolveBend(opts, k, mfAbsTarget, { maxS: mfMaxS }, workFaces.length, mfMoving.length, paperHalf));
       const faces = [];
       for (const f of workFaces) {
         if (f.foldIdx === -1) {
           faces.push({ pts: f.pts, uvs: f.uvs, layer: f.layer, up: f.up, ...(f.creepShift ? { creepShift: f.creepShift } : {}) });
           continue;
         }
-        const info = foldInfos[f.foldIdx];
-        const ang = info.targetAngle * e;
+        const info = foldInfos[f.foldIdx], part = parts[f.foldIdx], bend = bends[f.foldIdx];
+        const under = turns[f.foldIdx].rank * (maxAll - minAll + 1);
+        const ang = info.targetAngle * part;
         let layer = f.layer;
-        const restacked = !isPrecrease && e > 0.51 && info.angleDeg >= 165;
+        const restacked = !isPrecrease && part > 0.51 && info.angleDeg >= 165;
         if (restacked) {
           layer = info.fType === 'valley'
-            ? maxAll + 1 + (maxAll - f.layer)
-            : minAll - 1 - (f.layer - minAll);
+            ? maxAll + 1 + (maxAll - f.layer) + under
+            : minAll - 1 - (f.layer - minAll) - under;
         }
         const hOrigin = f.hingeOrigin || info.origin;
         const hAxis = f.hingeAxis || info.axis;
-        const innerRank = info.fType === 'valley' ? Math.max(0, maxAll - f.layer) : Math.max(0, f.layer - minAll);
+        const innerRank = under + (info.fType === 'valley' ? Math.max(0, maxAll - f.layer) : Math.max(0, f.layer - minAll));
         let creepShift = rotCreep(f, hAxis, ang);
         if (restacked && innerRank > 0) {
           const pullMag = Math.min(0.012, innerRank * 0.0022);
@@ -3055,8 +3060,9 @@ function compilePlanarStepRaw(baseState, step) {
     if (!isPrecrease) {
       if (!mfBlocked && foldTears(evaluate)) mfBlocked = 'cross';
       if (!mfBlocked && !isFlatPaper(baseState.faces) && foldCollides(evaluate)) mfBlocked = 'collide';
+      if (!mfBlocked && stackOrderBroken(endState.faces) && !stackOrderBroken(baseState.faces)) mfBlocked = 'collide';
     }
-    return { evaluate, endState, physicsNote: mfNote, blocked: mfBlocked };
+    return { evaluate, endState, physicsNote: mfNote, blocked: mfBlocked, turns };
   }
 
   // 4. PLEAT / CRIMP FOLD (1-line parallel pleat OR 2-line custom width / angled crimp via step.q1, step.q2)
@@ -5187,6 +5193,64 @@ export function paperAreaBySide(faces, p1, p2) {
  * Compile one planar step. Wraps the folding kernel so every frame and end state
  * carries the scissor-cut bookkeeping (cut edges + removed-paper masks).
  */
+/**
+ * Flaps folded at the same time may come to lie on one another. Paper cannot do that at once: the
+ * one below has to go first. The first fold of the list is the one in the hand, it lies on top.
+ * Returns for each fold how many flaps lie below it there, and whom it has to go before.
+ */
+function takeTurns(moving, infos) {
+  const flaps = infos.map((_, k) => moving.filter(f => f.foldIdx === k));
+  const landed = infos.map((info, k) => (info.angleDeg < 165 ? [] : flaps[k].map(f => f.pts.map(p => rotateAroundAxis(p, f.hingeOrigin || info.origin, f.hingeAxis || info.axis, info.targetAngle)))));
+  const turns = infos.map(() => ({ rank: 0, before: [] }));
+  for (let i = infos.length - 2; i >= 0; i--) {
+    for (let j = i + 1; j < infos.length; j++) {
+      if (infos[i].fType !== infos[j].fType || !landed[i].some(a => landed[j].some(b => sheetsOverlap(a, b)))) continue;
+      turns[i].rank = Math.max(turns[i].rank, turns[j].rank + 1);
+      turns[j].before.push({ other: i, ...flapClearance([flaps[i], flaps[j]], [infos[i], infos[j]]) });
+    }
+  }
+  return turns;
+}
+
+/**
+ * How two flaps turning about their own creases get past each other. Seen from the point where the
+ * creases meet, both are sectors: `c` is the angle between the creases, `rho` how far a flap
+ * reaches from its own. (Parallel creases meet far away, there the distances do instead.)
+ */
+function flapClearance(flaps, infos) {
+  const [A, B] = infos.map(q => q.axis), w = sub(infos[1].origin, infos[0].origin), n = cross(A, B), nn = dot(n, n);
+  let room, along;
+  if (nn < 1e-6) {
+    const off = (q, info) => { const d = sub(q, info.origin); return dist(d, scale(info.axis, dot(d, info.axis))); };
+    const wide = Math.max(...flaps.flatMap((fs, k) => fs.flatMap(f => f.pts.map(p => off(p, infos[k])))));
+    [room, along] = [off(infos[1].origin, infos[0]) / Math.max(1e-6, wide), 1];
+  } else {
+    const O = add(infos[0].origin, scale(A, dot(cross(w, B), n) / nn));
+    const [a, b] = flaps.map((fs, k) => {
+      const mid = fs.reduce((m, f) => add(m, sub(polyCentroid(f.pts), O)), v3(0, 0, 0));
+      return dot(mid, infos[k].axis) < 0 ? scale(infos[k].axis, -1) : infos[k].axis;
+    });
+    const turn = (p, ax) => { const d = sub(p, O); return Math.hypot(d.x, d.y, d.z) < 0.02 ? 0 : Math.acos(Math.max(-1, Math.min(1, dot(norm(d), ax)))); };
+    const rho = Math.max(...flaps.flatMap((fs, k) => fs.flatMap(f => f.pts.map(p => turn(p, k ? b : a)))));
+    along = Math.max(-1, Math.min(1, dot(a, b)));
+    room = Math.sqrt(1 - along * along) / Math.max(1e-6, Math.tan(Math.min(rho, 1.55)));
+  }
+  // A little more than bare geometry asks for, the further they reach over one another the more
+  return { room: room - 0.25 * Math.max(0, 1 + along - room), along };
+}
+
+/** How far a flap (0..1) must have come to be clear of another one that lands on it and is at `part`. */
+function aheadOf(part, { room, along }) {
+  const b = Math.PI * (1 - part); // still to go for the other one; both together as long as that works
+  if (b < 1e-6) return 1;
+  const free = room > Math.abs(along) ? Math.atan2(1, Math.sqrt(room * room - along * along)) : Math.PI / 2;
+  const tilt = (x) => Math.atan2(1 / Math.tan(x), along);
+  const first = Math.max(0, room > Math.abs(along) ? tilt(free) : 0);
+  const a = b >= free ? first + (Math.PI - first) * (b - free) / (Math.PI - free)
+    : tilt(b) - Math.acos(Math.min(1, room / Math.hypot(1 / Math.tan(b), along)));
+  return 1 - Math.max(0, Math.min(a, b)) / Math.PI;
+}
+
 export function compilePlanarStep(baseState, step) {
   if (step.type === 'cut') return compileCutStep(baseState, step);
   const raw = compilePlanarStepRaw(baseState, step);
@@ -5362,6 +5426,12 @@ function getActiveSubFlaps(entry) {
   return subs.filter(sf => sf.subFoldIdx === null || !entry.unfoldedSubFolds.has(sf.subFoldIdx));
 }
 
+/** Does another flap of the very same fold still lie on this one? Then that has to open first. */
+function liesUnderPartner(entry, subFlap) {
+  const turn = entry.compiled.turns?.[subFlap.subFoldIdx];
+  return !!turn && turn.before.some(b => getActiveSubFlaps(entry).some(o => o.subFoldIdx === b.other));
+}
+
 function getActiveMovingUVs(entry) {
   const subs = getActiveSubFlaps(entry);
   const out = [];
@@ -5435,9 +5505,10 @@ function compileIsolatedUnfoldEntry(curState, entry, targetSubFoldIdx = null) {
     const effU = opts && Number.isFinite(opts.progress)
       ? 1 - Math.max(0, Math.min(1, opts.progress))
       : easeInOutCubic(u);
+    const apart = targetSubFoldIdx !== null || getActiveSubFlaps(entry).length === 1; // no other flap to wait for
     const innerOpts = opts && Number.isFinite(opts.progress)
-      ? { ...opts, progress: effU }
-      : opts;
+      ? { ...opts, progress: effU, apart }
+      : { ...opts, apart };
     const raw = applyRigidOpsToFrame(entry.compiled.evaluate(u, innerOpts), entry.postRigids);
     const filteredMoving = raw.faces.filter(f => {
       if (!f.moving) return false;
@@ -5470,6 +5541,7 @@ function compileIsolatedUnfoldEntry(curState, entry, targetSubFoldIdx = null) {
 function canUnfoldSubFlapAlone(curState, activeFoldStack, k, subFlap) {
   const m = activeFoldStack.length;
   if (k < 0 || k >= m || !subFlap || !subFlap.movingUVs || subFlap.movingUVs.length === 0) return false;
+  if (liesUnderPartner(activeFoldStack[k], subFlap)) return false;
   for (let j = k + 1; j < m; j++) {
     const laterUVs = getActiveMovingUVs(activeFoldStack[j]);
     if (laterUVs.length === 0) return false;
@@ -5863,7 +5935,7 @@ export function compilePlanarTimeline(initialConfig, steps) {
       const remSubs = getActiveSubFlaps(entry);
       if (remSubs.length >= 2) {
         for (const sf of remSubs) {
-          if (isTop || opensAlone(k, sf)) {
+          if (isTop ? !liesUnderPartner(entry, sf) : opensAlone(k, sf)) {
             unfoldHints.push(computeUnfoldHint(cur, entry, sf.subFoldIdx, isTop));
           }
         }

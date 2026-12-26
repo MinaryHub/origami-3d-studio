@@ -21,7 +21,7 @@ import {
   advanceCreaseRub, rubbedSpans, ridgeOnPaper, isRubMotion, HAND_HOME_PITCH, resolveTurnRelease, deskVisibility,
   swingRouteGap, trackFlapOpening, HAND_OPEN_REST_MS, liesAlike, readFlapPull, coverTest, edgesMeetingAt, marksAcross,
   pullsOffPaper, landingsAhead, snapDoubt, cleanPullTolerance, paperOutlineAngles, settleSpin,
-  trackHandRest, thirdLineAlong, cornerHalves, slantLandings, mirrorLines, twinCreases,
+  trackHandRest, thirdLineAlong, cornerHalves, slantLandings, mirrorLines, twinCreases, slideReach, swingUnderHand,
 } from '../src/handFold.js';
 import { UI_STRINGS } from '../src/i18n.js';
 
@@ -3669,6 +3669,103 @@ console.log('\n=== 40. Folding by Eye, and Letting Go Without a Jolt ===');
     assert(toastLaterBack, '40l: and there is a word for the steps coming back');
   }
   console.log('  [OK] Kites, cups, letters and second ears by eye; the hand lets go where the paper lay');
+}
+
+console.log('\n=== 41. Putting a Fold Right, and Two Flaps at Once ===');
+{
+  const at = (x, y, z = 0) => ({ x, y, z });
+  const near = (a, b, tol = 1e-6) => Math.abs(a - b) <= tol;
+
+  // 41a. A little pull shifts the fold just made, a longer one opens it
+  assert(slideReach(400) === 36 && near(slideReach(60), 18) && slideReach(0) === 0, '41a: never more than a third of the way to where the flap lies open');
+  // The flap of a corner folded in, taken by its tip and pulled on: a crease halfway there would take
+  // half of the flap or more along. Nobody folds that way, the fold itself is to lie elsewhere.
+  const ear = compilePlanarTimeline({ width: 2, height: 2 }, [{ type: 'valley', p1: [-0.4, -1.4], p2: [1.4, 0.4], side: -1, angleDeg: 180, layerScope: 'all' }])
+    .finalState.faces.filter(f => f.pts.some(p => near(p.x, 0) && near(p.y, 0)) && f.pts.length === 3);
+  const crease = (X) => { const L = Math.hypot(X.x, X.y); return { foot: at(X.x / 2, X.y / 2), u: at(-X.x / L, -X.y / L) }; };
+  const taken = (X, share) => pullsOffPaper(ear, at(0, 0), crease(X), false, share);
+  assert(ear.length === 1 && taken(at(-0.3, 0.3)) && taken(at(-0.3, 0.3), 0.38), '41a: pulled on, away from the flap, nothing else can be meant');
+  assert(!taken(at(0.1, 0.06)) && taken(at(0.1, 0.06), 0.38), '41a: pulled aside it could be a new fold just as well; how much that may take along can be asked for');
+
+  // 41b. The flap goes along with the finger from the first bit of the pull to the last
+  const arc = Array.from({ length: 37 }, (_, k) => {
+    const a = (k / 36) * Math.PI; // 0 open … PI shut; the tip rises towards the viewer
+    return { t: k / 36, x: 100 - 100 * Math.cos(a) * (1 + 0.25 * Math.sin(a)), y: 200 - 40 * Math.sin(a) };
+  });
+  const along = (gone) => { const x = 200 * (1 - gone); return swingUnderHand(arc, x, 200, closestOnHandPath(arc, x, 200, 1 - gone).t); };
+  assert(near(along(0), 1) && near(along(1), 0) && along(0.93) < 0.03, '41b: shut where it lay, open where it lies open, and a flap brought all but home counts as open');
+  let last = 1, leap = 0, back = 0;
+  for (let k = 1; k <= 200; k++) {
+    const t = along(k / 200);
+    if (k > 4 && k < 184) leap = Math.max(leap, last - t);
+    back = Math.max(back, t - last);
+    last = t;
+  }
+  assert(leap < 0.05 && back < 0.012, `41b: it neither jumps nor hesitates (${(leap * 180).toFixed(1)}° at once, ${(back * 180).toFixed(1)}° back)`);
+  assert(along(0.06) < 0.93 && along(0.06) > 0.6, `41b: it rises with the first bit of the pull (${(180 * along(0.06)).toFixed(0)}°)`);
+  const up = arc[18];
+  assert(near(swingUnderHand(arc, up.x, up.y, 0.5), 0.5, 0.06), '41b: a finger that goes along with the tip in the air keeps it');
+  assert(swingUnderHand([at(0, 0), at(10, 0)], 5, 0, 0.3) === 0.3, '41b: a swing too short to see is left alone');
+
+  // 41c. Where the fold lay before is for undoing, not for the saved work
+  const step = { type: 'valley', p1: [0, 1.4], p2: [0, -1.4], side: 1, angleDeg: 180, layerScope: 'all', was: { type: 'valley', p1: [0.1, 1.4], p2: [0.1, -1.4] } };
+  const parsed = parseWorkJsonText(JSON.stringify({ app: 'origami-3d-studio', title: 'x', steps: [step] }));
+  const kept = (parsed?.steps || parsed?.work?.steps || [])[0];
+  assert(kept && kept.p1[0] === 0 && !('was' in kept), '41c: a saved work holds the fold as it lies now');
+
+  // 41d. Two flaps folded at once that reach over one another: one lies down first
+  const pair = (p1, p2, side, more = {}) => ({
+    type: 'multiFold',
+    folds: [[p1, p2, side], [[-p1[0], p1[1]], [-p2[0], p2[1]], -side]].map(([a, b, s]) => ({ p1: a, p2: b, side: s, foldType: 'valley', angleDeg: 180, layerScope: 'all', ...more })),
+  });
+  const sheet = createInitialPaper(2, 2, 0);
+  const letterFold = (x, more) => compilePlanarStep(sheet, pair([x, 1.4], [x, -1.4], 1, more));
+  const layerOf = (c, k) => c.evaluate(1, { progress: 1, bend: false }).faces.find(f => f.subFoldIdx === k).layer;
+  const heightAt = (c, e, k) => Math.max(...c.evaluate(e, { progress: e, bend: false }).faces.filter(f => f.subFoldIdx === k).flatMap(f => f.pts.map(p => p.z)));
+  for (const [name, c] of [
+    ['a letter', letterFold(0.4)],
+    ['a letter in thirds', letterFold(0.334)],
+    ['two ears beyond the middle', compilePlanarStep(sheet, pair([0, 1], [1, -0.4], 1))],
+    ['a letter folded behind', letterFold(0.45, { foldType: 'mountain' })],
+  ]) {
+    assert(!c.blocked && !stackOrderBroken(c.endState.faces), `41d: ${name} can be folded (${c.blocked})`);
+    const [mine, other] = [layerOf(c, 0), layerOf(c, 1)];
+    assert(name.endsWith('behind') ? mine < other : mine > other, `41d: ${name}: the flap in the hand comes to lie on the other one`);
+    let through = '';
+    for (let k = 1; k < 40 && !through; k++) if (paperPassesThroughItself(c.evaluate(k / 40, { progress: k / 40, bend: false }).faces)) through = (k / 40).toFixed(2);
+    assert(!through, `41d: ${name}: the flaps get past each other (${through})`);
+  }
+  const wide = letterFold(0.4);
+  assert(near(heightAt(wide, 0.7, 0), 0.6 * Math.sin(0.7 * Math.PI)) && heightAt(wide, 0.7, 1) < 0.2, '41d: the flap in the hand goes as far as the hand does, the other one is ahead');
+  const gateFold = letterFold(0.5);
+  assert([0.2, 0.5, 0.8].every(e => near(heightAt(gateFold, e, 0), heightAt(gateFold, e, 1))) && layerOf(gateFold, 0) === layerOf(gateFold, 1), '41d: flaps that only meet go together');
+  let before = null, jump = 0;
+  for (let x = 0.52; x > 0.34; x -= 0.004) {
+    const z = heightAt(letterFold(x), 0.85, 1) / (1 - x);
+    if (before !== null) jump = Math.max(jump, Math.abs(z - before));
+    before = z;
+  }
+  assert(jump < 0.06, `41d: and there is no jump when they begin to reach over one another (${jump.toFixed(3)})`);
+  // What two flaps cannot do at once
+  assert(letterFold(0.3).blocked === 'collide', '41d: a flap cannot stick out through the ridge of the other one');
+  assert(compilePlanarStep(sheet, pair([0.45, 1.2], [0.65, -1.4], 1)).blocked === '' && compilePlanarStep(sheet, pair([-0.2, 1.2], [0.75, -1.2], 1)).blocked !== '', '41d: nor can two creases cross on the paper');
+
+  // 41e. Opened again: first the one on top, then the one below
+  const folded = compilePlanarTimeline({ width: 2, height: 2 }, [pair([0.4, 1.4], [0.4, -1.4], 1)]);
+  assert(folded.unfoldHints.length === 1 && folded.unfoldHints[0].subFoldIdx === 0, `41e: the flap below cannot open while the other one lies on it (${folded.unfoldHints.map(q => q.subFoldIdx)})`);
+  const openTop = { type: 'unfoldTarget', targetFoldId: folded.unfoldHints[0].foldId, targetSubFoldIdx: 0 };
+  const oneLeft = compilePlanarTimeline({ width: 2, height: 2 }, [pair([0.4, 1.4], [0.4, -1.4], 1), openTop]);
+  assert(oneLeft.finalState.faces.length === 3 && oneLeft.unfoldHints.length === 1, '41e: after that it can');
+  const tipZ = (u) => Math.max(...oneLeft.unfoldHints[0].evaluateUnfold(u, { progress: u, bend: false }).faces.filter(f => f.moving).flatMap(f => f.pts.map(p => p.z)));
+  assert(near(tipZ(0.5), 0.6), `41e: and it then follows the hand alone, there is nothing to wait for (${tipZ(0.5).toFixed(2)})`);
+  const gateTl = compilePlanarTimeline({ width: 2, height: 2 }, [pair([0.5, 1.4], [0.5, -1.4], 1)]);
+  assert(gateTl.unfoldHints.length === 2, '41e: flaps side by side open in any order');
+
+  // 41f. What the hand is doing has a name in both languages
+  for (const key of ['slideLabel', 'slideBackLabel', 'bannerSlide', 'bannerSlideMobile', 'toastSlideHint']) {
+    assert(UI_STRINGS.en[key] && UI_STRINGS.ko[key] && UI_STRINGS.en[key] !== UI_STRINGS.ko[key], `41f: "${key}"`);
+  }
+  console.log('  [OK] A fold can be put right by hand; two flaps at once lie down one after the other');
 }
 
 console.log(`\nSUMMARY: ${passed} passed, ${failed} failed`);

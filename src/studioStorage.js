@@ -21,7 +21,7 @@ function sanitizeSteps(steps) {
   if (!Array.isArray(steps)) return [];
   return steps
     .filter(s => s && typeof s === 'object' && typeof s.type === 'string')
-    .map((s) => {
+    .map(({ was, ...s }) => { // (`was`: where the fold lay before it was shifted, only good for Undo)
       if (typeof s.note === 'string') {
         const cleanNote = s.note.trim().slice(0, 240);
         return cleanNote ? { ...s, note: cleanNote } : (() => { const c = { ...s }; delete c.note; return c; })();

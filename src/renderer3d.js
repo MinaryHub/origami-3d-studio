@@ -3992,8 +3992,8 @@ function drawFreeStudioOverlay(ctx, width, height, cam, overlay, isDark, layerTh
       // Dashed fold crease line(s) along perpendicular bisector (+ optional mirror crease!)
       const drawCreasePair = (cr, alpha = 1) => {
         if (!cr) return;
-        const c1 = projectPoint(worldToCamera(cr.p1, cam), width, height);
-        const c2 = projectPoint(worldToCamera(cr.p2, cam), width, height);
+        const ends = [cr.p1, cr.p2].map(p => projectPoint(worldToCamera(p, cam), width, height));
+        const [c1, c2] = lineOverSheets(...ends, cam.paperItems || [], 18);
         ctx.save();
         ctx.globalAlpha = alpha * 0.75;
         ctx.beginPath();
