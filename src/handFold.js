@@ -397,7 +397,7 @@ export function swingRouteGap(scr, x, y) {
 }
 
 /** Pulling a flap within this many degrees of the way it opens means opening it. */
-const HAND_OPEN_CONE = 32;
+const HAND_OPEN_CONE = 28;
 
 /**
  * A pull that starts on a flap may open it again or carry the paper off to a new fold. The
@@ -456,7 +456,9 @@ export function trackFlapOpening(track, { scr, x, y, deg, now, reach, drift = fa
     const cx = open.x - shut.x, cy = open.y - shut.y;
     track.way = Math.max(track.way || 0, ((x - from.x) * cx + (y - from.y) * cy) / (cx * cx + cy * cy || 1));
     if (gap < reach * 0.5) track.led = Math.max(track.led || 0, track.way);
-    if ((track.led || 0) < 0.4 && gap > reach * 0.6 && handAngleBetween(x - from.x, y - from.y, cx, cy) > HAND_OPEN_CONE + 5) return 'aside';
+    // (a finger that has left the flap far behind means it, even if it does not go that much aside)
+    const limit = gap > reach * 2.2 ? HAND_OPEN_CONE - 8 : HAND_OPEN_CONE + 5;
+    if ((track.led || 0) < 0.4 && gap > reach * 0.6 && handAngleBetween(x - from.x, y - from.y, cx, cy) > limit) return 'aside';
   }
   if (drift) track.open = false;
   else if (deg <= 12) {
@@ -861,6 +863,14 @@ export function mirrorLines(points) {
 function mirrorOver(p, { x, y, dx, dy }) {
   const k = 2 * ((p.x - x) * dx + (p.y - y) * dy);
   return { x: 2 * x + k * dx - p.x, y: 2 * y + k * dy - p.y };
+}
+
+/** The middle lines of these pieces, each a list of faces, that run alongside a pinched edge: there two shutters would meet. */
+export function middlesAlong(edge, pieces, reach) {
+  const L = Math.hypot(edge.b.x - edge.a.x, edge.b.y - edge.a.y) || 1, ux = (edge.b.x - edge.a.x) / L, uy = (edge.b.y - edge.a.y) / L;
+  return pieces.flatMap(faces => mirrorLines(faces.flatMap(f => f.pts)))
+    .filter(ln => Math.abs(ln.dx * uy - ln.dy * ux) < 0.01 && Math.abs((ln.x - edge.a.x) * uy - (ln.y - edge.a.y) * ux) > 0.1)
+    .map(ln => middleLineAlong(edge, ln, reach));
 }
 
 /** Where does the spot S land when one of these pieces, each a list of faces, is folded exactly in half? */

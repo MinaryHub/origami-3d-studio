@@ -22,7 +22,7 @@ import {
   advanceCreaseRub, rubbedSpans, ridgeOnPaper, isRubMotion, HAND_HOME_PITCH, resolveTurnRelease, deskVisibility,
   swingRouteGap, trackFlapOpening, HAND_OPEN_REST_MS, trackCarry, carriesOver, shareOfSwing, liesAlike, readFlapPull, coverTest, edgesMeetingAt, marksAcross,
   pullsOffPaper, pullsTipAside, landingsAhead, snapDoubt, cleanPullTolerance, paperOutlineAngles, settleSpin,
-  trackHandRest, thirdLineAlong, cornerHalves, slantLandings, mirrorLines, halvingSpots, halfBeside, twinCreases, slideReach, swingUnderHand,
+  trackHandRest, thirdLineAlong, middlesAlong, cornerHalves, slantLandings, mirrorLines, halvingSpots, halfBeside, twinCreases, slideReach, swingUnderHand,
   layOnTable, twinsOnSheet, hingeOfArc, endUnderHand,
 } from '../src/handFold.js';
 import { UI_STRINGS } from '../src/i18n.js';
@@ -3299,7 +3299,7 @@ console.log('\n=== 39. An Unsteady Hand Is Understood, and the Sheet Lies the Wa
   assert(!pull(40, 110).opens && pull(40, 110).sure, '39a: across that way it is folded anew');
   assert(!pull(-120, 0).opens && !pull(0, 0).sure, '39a: away from it as well; a hand that has not moved says nothing');
   assert(!pull(36, 24).sure && pull(90, 66).sure, '39a: a short pull near the limit stays undecided, a long one does not');
-  assert(!pull(100, 70).opens && pull(100, 70, true).opens, '39a: once understood as opening it is not given up over a tremor');
+  assert(!pull(100, 60).opens && pull(100, 60, true).opens, '39a: once understood as opening it is not given up over a tremor');
   const arc = Array.from({ length: 25 }, (_, i) => ({ x: 300 + 100 * Math.cos((Math.PI * i) / 24), y: 200 - 60 * Math.sin((Math.PI * i) / 24) }));
   const swing = (moves, from) => {
     const track = {};
@@ -3312,9 +3312,21 @@ console.log('\n=== 39. An Unsteady Hand Is Understood, and the Sheet Lies the Wa
   };
   assert(swing([[205, 215, 178], [212, 250, 172], [220, 285, 165]], { x: 200, y: 200 }) === 'aside', '39a: a flap hardly lifted and carried aside was never meant to open');
   assert(swing([[210, 190, 160], [260, 160, 120], [330, 150, 70]], { x: 200, y: 200 }) === '', '39a: swinging it over is no such thing');
-  const bow = [[230, 205, 150], [260, 235, 125], [280, 252, 115]];
+  const bow = [[230, 205, 150], [260, 235, 125], [280, 245, 115]];
   assert(swing(bow, { x: 200, y: 200 }) === '' && swing([...bow, [290, 285, 110]], { x: 200, y: 200 }) === 'aside', '39a: nor is a pull that bends away from early on');
   assert(swing([[240, 170, 140], [300, 160, 90], [320, 262, 85]], { x: 200, y: 200 }) === 'away', '39a: led half over and then carried off, the flap is opened and folded on');
+  // Folded back beside the way it came (the wings of a cicada): as soon as the finger has left the flap far behind
+  const wide = Array.from({ length: 25 }, (_, i) => ({ x: 450 + 250 * Math.cos((Math.PI * i) / 24), y: 200 - 100 * Math.sin((Math.PI * i) / 24) }));
+  const beside = (deg) => {
+    const track = {};
+    for (let d = 10; d <= 380; d += 10) {
+      const got = trackFlapOpening(track, { scr: wide, x: 200 + d * Math.cos(deg * RAD), y: 200 + d * Math.sin(deg * RAD), deg: 150 - d * 0.3, now: d, reach: 26, from: { x: 200, y: 200 } });
+      if (got) return [got, d];
+    }
+    return ['', 0];
+  };
+  assert(beside(25)[0] === 'aside' && beside(25)[1] > 110 && beside(40)[1] < beside(25)[1], `39a: a flap folded a little beside the way it opens is no flap opened (${beside(25)}, ${beside(40)})`);
+  assert(beside(14)[0] === '' && beside(-25)[0] !== 'aside', `39a: a careless hand still opens it, and so does one that lifts it over (${beside(14)}, ${beside(-25)})`);
 
   // 39b. Which place is meant: what the eye goes to first, unless the finger is right on something else
   const doubt = (kind, px) => snapDoubt(kind, px, 9);
@@ -4147,6 +4159,11 @@ console.log('\n=== 44. A Whole Crane by Hand, Without a Tool ===');
   assert(!halfBeside(wing, at(-0.86, -0.7), across) && !halfBeside(wing, at(0, -0.09), across), '44j: other folds are left alone');
   assert(!halfBeside(wing, at(-0.86, -1.04), across.map(q => ({ ...q, isHalf: false }))) && halfBeside(wing, at(0, 0), null) === null, '44j: where nothing halves the paper there is nothing to mean');
   assert(halvingSpots(at(1, 1), [work([]).finalState.faces]).length === 4 && !halvingSpots(at(1, 1), [[], []]).length, '44j: a square can be halved four ways');
+  // The sides of a folded strip meet in its middle like shutters, also where no crease shows it
+  const strip = [{ pts: [at(-1, -1), at(1, -1), at(1, 0), at(-1, 0)] }], mids = (a, b, ...pieces) => middlesAlong({ a, b }, pieces, 1);
+  const [between, ...others] = mids(at(-1, -1), at(-1, 0), strip);
+  assert(!others.length && between.center && Math.abs(between.a.x) < 1e-6 && Math.abs(between.b.x) < 1e-6 && Math.abs(between.a.y - between.b.y) > 1.9, '44j: a strip has a middle for its short edges');
+  assert(!mids(at(-1, -1), at(0, 0), strip).length && !mids(at(0, -1), at(0, 0), strip).length && !mids(at(-1, -1), at(-1, 0), []).length, '44j: but none for a slanted line or one that runs there already');
   assert(snapDoubt('faint', 6, 9) > snapDoubt('edge', 16, 9) && snapDoubt('midpoint', 6, 9) < snapDoubt('edge', 16, 9), '44j: the middle of an old crease only counts right under the finger');
   // 44k. One half of the paper stands on the middle crease: the other half can lean against it, but not go through it
   const halfUp = (side, angleDeg, type = 'valley') => ({ type, p1: [-3, 0], p2: [3, 0], side, angleDeg, layerScope: 'all' });
@@ -4452,6 +4469,37 @@ console.log('\n=== 48. One Sheet Drawn Out of a Stack ===');
   // 48d. A saved pull whose crease no longer meets the held sheet does nothing
   const beside = done(steps.slice(0, 4), { ...draw(steps, [0, 0], [-1, 0], [0.01, 0.99]), side: -1 });
   assert(beside.blocked === 'notPetal' && beside.endState.faces.length === 9, `48d: nothing to fold (${beside.blocked})`);
+
+  // 48e. Fish: the two flaps of a kite are drawn out along its axis, one by one or both at once, with their creases in the paper behind
+  const slope = Math.SQRT2 - 1, kite = [fold([-2, 2], [2, -2], 1), { type: 'unfoldLast' }, fold([1, -1 + 2 * slope], [-1, -1], 1), fold([-1, -1], [-1 + 2 * slope, 1], 1)];
+  const laid = compilePlanarTimeline(square, kite).finalState, flat = laid.faces;
+  assert(flat.length === 6 && near(materialPointAt(flat, { u: 1, v: 0 }).x, slope), '48e: a kite with a crease across it');
+  const [L, R] = [[0.97, 0.03], [0.03, 0.97]], spotOf = (c, u) => materialPointAt(c.endState.faces, { u, v: 1 - u });
+  const flap = draw(kite, [slope, slope], [0, 0], L), lifted = sheetsLiftedWith(laid, { ...flap, type: 'valley' }, { x: slope, y: slope, z: 0 }, { x: Math.SQRT1_2, y: Math.SQRT1_2, z: 0 }, 0.25);
+  const own = flat.filter(f => f.uvs.some(q => q.u > 0.99 && q.v < 0.01));
+  assert(lifted && lifted.every(uv => own.includes(flat[findHeldFace(flat, uv)])), `48e: an old crease through its corner is no bend that would lift other sheets (${lifted?.length})`);
+  for (const both of [false, true]) {
+    for (const [to, at] of [[0.2, 0.2], [-0.2, -0.2], [-slope, -slope], [-0.45, -slope], [-0.8, -slope]]) {
+      const c = done(kite, { ...draw(kite, [slope, slope], [to, to], L), ...(both ? { heldWith: [R] } : {}) }), name = `48e (${both ? 'both' : 'one'}, ${to.toFixed(2)})`;
+      assert(!c.blocked && c.sides === (both ? 2 : 1), `${name}: the pocket opens (${c.blocked || c.sides})`);
+      if (c.blocked) continue;
+      const [a, b] = [spotOf(c, 1), spotOf(c, 0)], { faces } = c.endState;
+      assert(near(a.x, at) && near(a.y, at) && near(b.x, both ? at : slope) && near(b.y, both ? at : slope), `${name}: the points lie where they were taken, as far as the paper goes (${a.x.toFixed(3)}, ${b.x.toFixed(3)})`);
+      assert(near(c.gaveWay, Math.max(0, -slope - to) * Math.SQRT1_2), `${name}: and beyond that it holds them back (${c.gaveWay.toFixed(4)})`);
+      assert(!stackOrderBroken(faces) && !paperPassesThroughItself(faces), `${name}: no paper runs through another`);
+      if (to <= -slope) assert(faces.length === (both ? 10 : 8), `${name}: with just the creases of a fish base (${faces.length} sheets)`);
+    }
+  }
+
+  // 48f. Windmill: a corner of shut doors drawn out sideways at once, though the top was never folded down before
+  const doors = steps.slice(0, 2);
+  const mill = done(doors, draw(doors, [0, 1], [-1, 0], [0.01, 0.99])), millFaces = mill.endState.faces;
+  const tip = materialPointAt(millFaces, { u: 0, v: 1 }), other = materialPointAt(millFaces, { u: 1, v: 1 });
+  assert(!mill.blocked && mill.sides === 1 && near(tip.x, -1) && near(tip.y, 0), `48f: the point lies out at the side (${mill.blocked || mill.sides})`);
+  assert(near(Math.max(...millFaces.flatMap(f => f.pts.map(p => p.y))), 0.5) && near(other.x, 0) && near(other.y, 0), `48f: and the whole top came down with it (${other.x.toFixed(3)}, ${other.y.toFixed(3)})`);
+  for (const p of [0.15, 0.4, 0.6, 0.85]) assert(!paperPassesThroughItself(mill.evaluate(p, { progress: p, bend: false }).faces), `48f: nothing runs through anything on the way (${p})`);
+  const onRidge = ridgesOfSheet(compilePlanarTimeline(square, [...doors, fold([-2, 0.5], [2, 0.5], 1), { type: 'unfoldLast' }]).finalState.faces, [0.01, 0.99]);
+  assert(onRidge.length === 1 && onRidge[0].ends.length === 3 && onRidge[0].ends.some(q => near(q.x, -0.5) && near(q.y, 0.5)), '48f: an old crease leaves a mark on the ridge where the new one can start');
   console.log('  [OK] A sheet drawn out from among others lies where real paper would');
 }
 

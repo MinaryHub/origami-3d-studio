@@ -33,7 +33,7 @@ import {
   HAND_HOME_PITCH, findPaperEdgeGrab, restingEdgeGrab, coverTest, collectFlatPaperLines, computeHandAlignTargets, edgesMeetingAt, marksAcross, materialPointAt,
   materialUVOnFace, sampleMaterialPath, projectHandPath, closestOnHandPath, handPathSag, resolveHingeRelease, shareOfSwing, trackCarry, carriesOver,
   snapStandingAngle, snapDoubt, cleanPullTolerance, createCreaseRub, advanceCreaseRub, rubbedSpans, isRubMotion, resolveTurnRelease,
-  deskVisibility, paperOutlineAngles, settleSpin, landingsAhead, layOnTable, trackHandRest, halvingSpots, halfBeside,
+  deskVisibility, paperOutlineAngles, settleSpin, landingsAhead, layOnTable, trackHandRest, middlesAlong, halvingSpots, halfBeside,
   handAngleBetween, ridgeOnPaper, middleLineAlong, thirdLineAlong, cornerHalves, slantLandings, twinCreases, twinsOnSheet, sampleHandFrames, trackSpotPath, pickCarryCorner,
   outwardPath, carriedFraction, trackHandSwing, swingUnderHand, endUnderHand, readFlapPull, trackFlapOpening, HAND_OPEN_REST_MS, hingeOfArc, liesAlike, pullsOffPaper, pullsTipAside, slideReach,
 } from './handFold.js';
@@ -3635,12 +3635,16 @@ export function initOrigamiStudio() {
   function findLinedUp(faces, { pt, face, edge }) {
     const lines = collectFlatPaperLines(faces, { viewSign: isViewingBackSide() ? -1 : 1 });
     if (edge) {
-      if (state.freeMirror || !state.compiledPlanar.activeFoldCount) {
-        const pb = computePaperBounds(faces);
-        lines.push(middleLineAlong(edge, pb.center, pb.radius * 0.7));
-        if (!state.freeMirror) lines.push(thirdLineAlong(edge, pb.center, pb.radius * 0.7));
+      const { center, radius } = computePaperBounds(faces), isPlain = !state.compiledPlanar.activeFoldCount;
+      if (state.freeMirror || isPlain) {
+        lines.push(middleLineAlong(edge, center, radius * 0.7));
+        if (!state.freeMirror) lines.push(thirdLineAlong(edge, center, radius * 0.7));
+        return computeHandAlignTargets(pt, [{ a: edge.a, b: edge.b }], lines);
       }
-      return computeHandAlignTargets(pt, [{ a: edge.a, b: edge.b }], lines);
+      // Folded paper has a middle, too, as a whole and flap by flap, unless there is something to see right beside it
+      lines.push(...middlesAlong(edge, [faces, face ? flapOf(faces, face) : []], radius * 0.7));
+      const all = computeHandAlignTargets(pt, [{ a: edge.a, b: edge.b }], lines);
+      return all.filter(q => q.kind !== 'center' || !all.some(o => o.kind !== 'center' && Math.hypot(o.x - q.x, o.y - q.y) < 0.1));
     }
     // The sheet in the hand comes first, then the other sheets whose edges run into the same corner
     const sheet = face ? flapOf(faces, face) : [];
@@ -5179,8 +5183,10 @@ export function initOrigamiStudio() {
 
     const plainStep = (step) => (step.folds ? { ...step.folds[0], type: step.folds[0].foldType } : step);
 
+    /** Does paper come along that is not between the fingers? (Two flaps ending in one corner both are.) */
+    const beside = state.dragLegs?.also || [];
     const bringsOthers = (base) => {
-      const own = sheetInHand(base.faces);
+      const own = [...sheetInHand(base.faces), ...beside.map(i => base.faces[i])];
       return (state.dragSheets || []).some(m => !own.includes(base.faces[findHeldFace(base.faces, m)]));
     };
 
@@ -5188,21 +5194,21 @@ export function initOrigamiStudio() {
      * The held sheet alone goes taut, yet the hand pulls on: the paper joined to its sides folds in, as
      * it does in the hand (a petal fold; with a joint on one side only the pocket opens and is squashed).
      */
-    const openPocket = (base) => {
+    const openPocket = (base, pair = beside) => {
       if (!heldUV || tilt || mirror || slid || foldAngle < 180 || worldTool !== worldDir) return null;
       if (bringsOthers(base)) return null;
+      const also = pair.map(i => uvPolyCentroid(base.faces[i].uvs)).map(q => [q.u, q.v]);
       const at = (q, f = fold) => {
-        const c = buildAt(f, q), step = { ...c.step, type: 'petal', pull: true };
+        const c = buildAt(f, q), step = { ...c.step, type: 'petal', pull: true, heldWith: also };
         const cc = compilePlanarStep(base, step);
         return cc.blocked ? null : [c, step, cc];
       };
       // As far as the sides can follow is a good place to stop: the hand need not hit it exactly
-      const near = (withFinger() ? 24 : 17) / pxScale;
+      const near = (withFinger() ? 24 : 17) / pxScale, ridges = ridgesOfSheet(base.faces, heldUV), goal = scale(fold.u, -fold.radius * 2);
       // Nor the line of a ridge that the sheet hangs on, where it is drawn out as far as it goes
       const alongRidge = () => {
-        const goal = scale(fold.u, -fold.radius * 2);
         let best = null, least = Infinity;
-        for (const { a, d } of ridgesOfSheet(base.faces, heldUV)) {
+        for (const { a, d } of ridges) {
           const w = sub(a, S), v = scale(sub(w, scale(d, dot(w, d))), 2), len = Math.hypot(v.x, v.y);
           if (len < minDrag) continue;
           const on = dot(goal, v) / len, aside = Math.hypot(goal.x - (v.x * on) / len, goal.y - (v.y * on) / len);
@@ -5212,10 +5218,27 @@ export function initOrigamiStudio() {
         }
         return best;
       };
-      const ridge = alongRidge(), end = ridge || at(fold.radius + near), isFull = !!end && (!!ridge || end[2].gaveWay > 1e-6);
+      // Nor the place on such a ridge where an old crease ends: the new one starts there, most likely at an even angle
+      const fromMark = () => {
+        const spots = ridges.flatMap(({ d, ends }) => ends.flatMap(K => {
+          const turn = Math.atan2(cross(d, fold.dir).z, dot(d, fold.dir)), even = Math.round(turn / (Math.PI / 8)) * (Math.PI / 8);
+          return (Math.abs(turn - even) < 0.1 ? [even, turn] : [turn]).map((angle, k) => {
+            const w = sub(S, K), [c, s] = [Math.cos(angle), Math.sin(angle)], v = v3(d.x * c - d.y * s, d.x * s + d.y * c, 0);
+            const to = scale(sub(scale(v, dot(w, v)), w), 2);
+            return { to, gap: Math.hypot(to.x - goal.x, to.y - goal.y) * (k ? 2 : 1) };
+          });
+        })).filter(q => q.gap < near && Math.hypot(q.to.x, q.to.y) > minDrag).sort((q, r) => q.gap - r.gap);
+        for (const { to } of spots.slice(0, 3)) {
+          const f = creaseTo(add(S, to)), got = f && at(f.radius, f);
+          if (got && Math.abs(got[2].gaveWay) < 1e-3) return got;
+        }
+        return null;
+      };
+      const ridge = alongRidge() || fromMark(), end = ridge || at(fold.radius + near), isFull = !!end && (!!ridge || end[2].gaveWay > 1e-6);
       const got = isFull ? end : at(fold.radius);
-      if (!got) return null;
-      const [, step, compiled] = got, kind = compiled.sides === 2 ? 'petal' : 'squash';
+      // (if two flaps will not go together, the one that was pressed comes by itself)
+      if (!got) return pair.length ? openPocket(base, []) : null;
+      const [, step, compiled] = got, kind = compiled.sides === 2 && !pair.length ? 'petal' : 'squash';
       const placed = isFull && !ridge ? buildAt(fold, fold.radius + near - compiled.gaveWay) : got[0];
       return [{ ...placed, step: namedFold({ ...step, type: kind }, kind), pocket: kind, isFull }, compiled];
     };
