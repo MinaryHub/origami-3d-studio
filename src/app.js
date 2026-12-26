@@ -3465,7 +3465,9 @@ export function initOrigamiStudio() {
         if (!held.some(e => Math.min(Math.hypot(e.a.x - far.x, e.a.y - far.y), Math.hypot(e.b.x - far.x, e.b.y - far.y)) < 0.01)) held.push({ a, b });
       });
     }
-    const places = computeHandAlignTargets(pt, held, lines, marksAcross(sheet, pt));
+    // (a line that is only imagined does not count close to one that can be seen)
+    const all = computeHandAlignTargets(pt, held, lines, marksAcross(sheet, pt)), seen = all.filter(q => q.kind === 'edge' || q.kind === 'scar');
+    const places = all.filter(q => q.kind !== 'half' || !seen.some(o => Math.hypot(o.x - q.x, o.y - q.y) < 0.16));
     const slants = slantLandings(pt, state.dragRefAngle, lines).filter(q => !places.some(o => Math.hypot(o.x - q.x, o.y - q.y) < 0.02));
     return [...places, ...slants];
   }
@@ -3668,7 +3670,8 @@ export function initOrigamiStudio() {
     state.dragHingeActive = true;
     hg.arcT = hit.t;
     hg.t = at;
-    if (state.dragMotion === 'swing' && hg.t < hg.t0) makeRoomFor(hg.compiled.evaluate(0, { progress: 0, bend: false }).faces, sx, sy, w, h);
+    // (the eye stays where it is until the flap really goes over)
+    if (state.dragMotion === 'swing' && hg.t < Math.min(hg.t0, 0.58)) makeRoomFor(hg.compiled.evaluate(0, { progress: 0, bend: false }).faces, sx, sy, w, h);
     showHingePose();
     return true;
   }
@@ -3963,15 +3966,18 @@ export function initOrigamiStudio() {
     const { dragSoft: soft, dragStart: at } = state;
     if (!soft || state.dragReopened || isWholeStackGrip()) return false;
     const [home, open] = [at, soft.open].map(p => projectPoint(worldToCamera(p, lastCam), w, h));
+    // The corner goes just as far as the finger does
+    const offset = state.dragOffset || { x: home.x - dragStartX, y: home.y - dragStartY, sx: dragStartX, sy: dragStartY };
+    if (!state.dragOffset) ({ x: sx, y: sy } = underFinger(sx, sy, offset));
+    const sheet = sheetInHand(state.compiledPlanar.finalState.faces), reach = slideReach(Math.hypot(open.x - home.x, open.y - home.y));
+    if (goesOver({ at, open: soft.open, sheet, reach }, state.dragInside, sx, sy, w, h)) return false;
     if (!state.dragOffset) {
-      // The corner goes just as far as the finger does
-      state.dragOffset = { x: home.x - dragStartX, y: home.y - dragStartY, sx: dragStartX, sy: dragStartY };
-      ({ x: sx, y: sy } = underFinger(sx, sy));
+      state.dragOffset = offset;
       [dragStartX, dragStartY] = [home.x, home.y];
       state.dragPressPt = null;
     }
     const held = Object.fromEntries(Object.entries(state).filter(([k]) => /^drag(?!Pointer|Pace|Speed|LastMove|Lift|Ahead)/.test(k)));
-    const slid = { ...soft, at, held, sheet: sheetInHand(state.compiledPlanar.finalState.faces), reach: slideReach(Math.hypot(open.x - home.x, open.y - home.y)), sure: false };
+    const slid = { ...soft, at, held, sheet, reach, sure: false };
     if (soft.scope === 'all') state.dragScopeMode = 'all';
     if (!holdAnew(state.freeSteps.slice(0, -1), soft.hint, w, h)) {
       Object.assign(state, held, { dragSoft: null });
@@ -3994,16 +4000,22 @@ export function initOrigamiStudio() {
     return pullsOffPaper(sheet, S, crease, inside, 0.38);
   }
 
-  /** Pulled back further than a shift would go, the flap is meant to open or to be folded on. */
+  /** Pulled back further than a shift would go: is the flap meant to open or to be folded on? */
+  function goesOver({ at, open, sheet, reach }, inside, sx, sy, w, h) {
+    const [home, end] = [at, open].map(p => projectPoint(worldToCamera(p, lastCam), w, h));
+    if (Math.hypot(sx - home.x, sy - home.y) <= reach) return false;
+    const X = screenToPlane(sx, sy, w, h, lastCam, v3(0, 0, 0), v3(0, 0, 1));
+    const crease = X && creaseFromTip(at, X);
+    return readFlapPull({ home, ends: [end], startX: home.x, startY: home.y, x: sx, y: sy }).opens
+      || (!!crease && !pullsFoldAlong(sheet, at, crease, inside));
+  }
+
   function leaveSlide(sx, sy, w, h) {
     const { dragSlid: slid } = state;
     if (!slid || slid.sure) return;
-    const [home, open] = [slid.at, slid.open].map(p => projectPoint(worldToCamera(p, lastCam), w, h));
+    const home = projectPoint(worldToCamera(slid.at, lastCam), w, h);
     if (Math.hypot(sx - home.x, sy - home.y) <= slid.reach) return;
-    const X = screenToPlane(sx, sy, w, h, lastCam, v3(0, 0, 0), v3(0, 0, 1));
-    const crease = X && creaseFromTip(slid.at, X);
-    const opens = readFlapPull({ home, ends: [open], startX: home.x, startY: home.y, x: sx, y: sy }).opens;
-    slid.sure = !opens && (!crease || pullsFoldAlong(slid.sheet, slid.at, crease, slid.held.dragInside));
+    slid.sure = !goesOver(slid, slid.held.dragInside, sx, sy, w, h);
     if (slid.sure) return;
     takeBackReopened();
     Object.assign(state, slid.held, { dragSlid: null, dragSlideOver: true });
@@ -4333,7 +4345,7 @@ export function initOrigamiStudio() {
         state.dragLiveCompiled = { evaluate: hint.evaluateUnfold };
         state.dragProgress = Math.max(0, Math.min(1, progressU));
         settleMotion('unfold');
-        if (state.dragMotion === 'unfold') makeRoomFor(hint.evaluateUnfold(1, { progress: 1, bend: false }).faces, sx, sy, w, h);
+        if (state.dragMotion === 'unfold' && progressU > 0.42) makeRoomFor(hint.evaluateUnfold(1, { progress: 1, bend: false }).faces, sx, sy, w, h);
         return;
       }
     }
@@ -4738,7 +4750,7 @@ export function initOrigamiStudio() {
           && !had.some(o => findHeldFace(base.faces, o) === findHeldFace(base.faces, m)));
         if (extra.length) state.dragSheets = [...had, ...extra];
       }
-      let limited = '', asked = false;
+      let limited = '', asked = null;
       let made = fold;
       if (isPlainFold) {
         const goal = sub(tip, scale(fold.u, fold.radius * 2));
@@ -4746,12 +4758,14 @@ export function initOrigamiStudio() {
           return reachPinchedPaper(base, plainStep(buildAt(fold, fold.radius).step), tip, goal, sheetNormal, state.dragPlaced?.landing);
         };
         let got = reach();
-        asked = wasLimited && state.dragPlaced.asked && Math.hypot(sx - home.x, sy - home.y) > 110;
+        // (a pull that has turned since then may well be meant for more sheets)
+        const before = wasLimited && state.dragPlaced.asked;
+        asked = before && Math.hypot(sx - home.x, sy - home.y) > 110 && dot(before, fold.u) > Math.cos(Math.PI / 24) ? before : null;
         const missBy = (r) => Math.hypot(goal.x - r.landing.x, goal.y - r.landing.y) * landScale;
         if (got.limited && !asked && heldUV && missBy(got) > 14) {
           // The hand set out askew: the sheets that come up at once with a pull this way are the
-          // ones it holds. That shows when the paper goes taut; later on it does not change any more.
-          asked = true;
+          // ones it holds. That shows when the paper goes taut.
+          asked = fold.u;
           const had = state.dragSheets || [];
           const mates = liftedNow();
           const extra = mates.filter(m => !had.some(o => findHeldFace(base.faces, o) === findHeldFace(base.faces, m)));
@@ -6349,8 +6363,7 @@ export function initOrigamiStudio() {
   }
 
   /** Where the held corner is wanted while it catches up with a finger that began beside it. */
-  function underFinger(x, y) {
-    const off = state.dragOffset;
+  function underFinger(x, y, off = state.dragOffset) {
     if (!off) return { x, y };
     const k = Math.max(0, 1 - Math.hypot(x - off.sx, y - off.sy) / 150);
     return { x: x + off.x * k, y: y + off.y * k };

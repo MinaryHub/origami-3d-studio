@@ -7,7 +7,7 @@
 import {
   v3, add, sub, scale, dot, cross, norm, dist, lerp3,
   rotateAroundAxis, rotationAbout, splitPolygonByPlane, polyCentroid, polyNormal, polyArea3D,
-  easeInOutCubic,
+  convexOutline, easeInOutCubic,
 } from './math3d.js';
 import { getPaperMaterial, applyCreaseMemoryRelief, solveInextensibleDeform } from './paperPhysics.js';
 
@@ -4814,7 +4814,8 @@ function compilePlanarStepRaw(baseState, step) {
     compactLayers(endState.faces);
     // The solver only keeps the sheet from stretching; it does not know that paper is solid
     const spoiled = !paperPassesThroughItself(baseState.faces)
-      && ([0.5, 1].some(p => paperPassesThroughItself(evaluate(p, { progress: p, bend: false }).faces)) || foldTears(evaluate));
+      && ([0.5, 1].some(p => paperPassesThroughItself(evaluate(p, { progress: p, bend: false }).faces)) || foldTears(evaluate)
+        || [stackOrderBroken, coversStandingFlap].some(isWrong => isWrong(endState.faces) && !isWrong(baseState.faces)));
     return { evaluate, endState, physicsNote: '', blocked: spoiled ? 'collide' : '' };
   }
 
@@ -6449,8 +6450,14 @@ export function computeSnapPoints(paperState, { dense = false, scaleMode = 'tent
     if ((p.z || 0) < minZ) minZ = p.z || 0;
     if ((p.z || 0) > maxZ) maxZ = p.z || 0;
   }
-  if (raw.length > 0 && Math.abs(maxZ - minZ) < 0.05) {
-    addUnique({ x: (minX + maxX) * 0.5, y: (minY + maxY) * 0.5, z: (minZ + maxZ) * 0.5 }, 'center', gMaxLayer, 1);
+  // (the eye finds a middle only in paper that looks the same from either side of it)
+  const midX = (minX + maxX) * 0.5, midY = (minY + maxY) * 0.5;
+  const hasMiddle = () => {
+    const outline = convexOutline(raw, 1e-3);
+    return outline.every(p => outline.some(q => Math.hypot(2 * midX - p.x - q.x, 2 * midY - p.y - q.y) < 0.02));
+  };
+  if (raw.length > 0 && Math.abs(maxZ - minZ) < 0.05 && (dense || hasMiddle())) {
+    addUnique({ x: midX, y: midY, z: (minZ + maxZ) * 0.5 }, 'center', gMaxLayer, 1);
     const cPt = raw.find(q => q.kind === 'center');
     if (cPt) { cPt.minLayer = gMinLayer; cPt.maxLayer = gMaxLayer; }
   }

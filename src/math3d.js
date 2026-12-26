@@ -120,6 +120,24 @@ export function polyArea3D(pts) {
   return 0.5 * Math.hypot(ax, ay, az);
 }
 
+/** The corners of the convex outline around points in the plane, counterclockwise; bends below `eps` do not count. */
+export function convexOutline(points, eps = 1e-9) {
+  const P = [...points].sort((a, b) => a.x - b.x || a.y - b.y);
+  const half = (list) => {
+    const out = [];
+    for (const p of list) {
+      while (out.length > 1) {
+        const [a, b] = out.slice(-2);
+        if ((b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x) > eps) break;
+        out.pop();
+      }
+      out.push(p);
+    }
+    return out.slice(0, -1);
+  };
+  return [...half(P), ...half(P.reverse())];
+}
+
 export function polyCentroid(pts) {
   let x = 0, y = 0, z = 0;
   const n = pts.length || 1;

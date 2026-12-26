@@ -3295,6 +3295,9 @@ console.log('\n=== 39. An Unsteady Hand Is Understood, and the Sheet Lies the Wa
   };
   assert(swing([[205, 215, 178], [212, 250, 172], [220, 285, 165]], { x: 200, y: 200 }) === 'aside', '39a: a flap hardly lifted and carried aside was never meant to open');
   assert(swing([[210, 190, 160], [260, 160, 120], [330, 150, 70]], { x: 200, y: 200 }) === '', '39a: swinging it over is no such thing');
+  const bow = [[230, 205, 150], [260, 235, 125], [280, 252, 115]];
+  assert(swing(bow, { x: 200, y: 200 }) === '' && swing([...bow, [290, 285, 110]], { x: 200, y: 200 }) === 'aside', '39a: nor is a pull that bends away from early on');
+  assert(swing([[240, 170, 140], [300, 160, 90], [320, 262, 85]], { x: 200, y: 200 }) === 'away', '39a: led half over and then carried off, the flap is opened and folded on');
 
   // 39b. Which place is meant: what the eye goes to first, unless the finger is right on something else
   const doubt = (kind, px) => snapDoubt(kind, px, 9);
@@ -3589,6 +3592,14 @@ console.log('\n=== 40. Folding by Eye, and Letting Go Without a Jolt ===');
   assert(lines([at(0, 0), at(3, 0), at(3, 1), at(0, 1)]) === 2 && lines([at(0, 0), at(3, 0), at(4, 1), at(1, 1)]) === 0, '40e: a strip has two, a slanted one none');
   assert(lines([at(-1, 0), at(1, 0), at(0, 1.4), at(0, 0)]) === 1 && lines([]) === 0 && lines([at(0, 0), at(1, 1)]) === 0, '40e: a triangle that stands evenly has one, a line none');
   assert(kite.length === 2, '40e: (the first wing of the kite is folded)');
+
+  // … and where the eye finds a middle in it
+  {
+    const middle = (steps) => computeSnapPoints(compilePlanarTimeline({ width: 2, height: 2 }, steps).finalState).find(p => p.kind === 'center');
+    const ears = [fold('valley', [0, 1], [-1, 0], 1), fold('valley', [1, 0], [0, 1], 1)];
+    assert(near(middle([])?.x, 0) && near(middle([])?.y, 0) && near(middle([fold('valley', [0, -1.5], [0, 1.5], 1)])?.y, 0), '40e: a square has a middle, a rectangle as well');
+    assert(!middle(ears) && !middle(ears.slice(0, 1)), '40e: the shape of a house has none');
+  }
 
   // 40f. The same once more: the second ear like the first, the back like the front
   const base = [fold('valley', [-1.5, -1.5], [1.5, 1.5], 1)]; // a triangle, sharp at (1,1) and (-1,-1), square at (1,-1)

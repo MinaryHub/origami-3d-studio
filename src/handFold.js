@@ -10,7 +10,7 @@
 // plus turning the whole sheet over        -> resolveTurnRelease
 // ============================================================================
 
-import { v3, sub, dot, cross, norm, worldToCamera, projectPoint, splitPolygonByPlane, polyArea3D, polyCentroid } from './math3d.js';
+import { v3, sub, dot, cross, norm, worldToCamera, projectPoint, splitPolygonByPlane, polyArea3D, polyCentroid, convexOutline } from './math3d.js';
 
 const HF_DEG = 180 / Math.PI;
 
@@ -388,8 +388,9 @@ export const HAND_OPEN_REST_MS = 150;
  * 'open' - it lies open and the hand rested there, pulled past it or left it to the side: the
  *          corner is held anew where it lies now;
  * 'away' - halfway the hand clearly went somewhere the old crease cannot take the paper;
- * 'aside' - it did so before the flap was really opened (only asked with `from`, where the pull
- *          began): nothing was meant to open, the paper is folded as it lies;
+ * 'aside' - it never led the flap far along its way (only asked with `from`, where the pull
+ *          began), and pulling straight to where it is now would not have opened anything:
+ *          nothing was meant to open, the paper is folded as it lies;
  * ''     - still swinging. `track` is kept by the caller for the length of one swing.
  * While the view itself moves (`drift`) the paper slides away under a hand that means nothing by
  * it: nothing is decided then, and being off the way counts from where the view came to rest.
@@ -409,7 +410,8 @@ export function trackFlapOpening(track, { scr, x, y, deg, now, reach, drift = fa
   if (from) {
     const cx = open.x - shut.x, cy = open.y - shut.y;
     track.way = Math.max(track.way || 0, ((x - from.x) * cx + (y - from.y) * cy) / (cx * cx + cy * cy || 1));
-    if (track.way < 0.4 && gap > Math.max(reach * 0.6, Math.hypot(x - from.x, y - from.y) * 0.45)) return 'aside';
+    if (gap < reach * 0.5) track.led = track.way;
+    if ((track.led || 0) < 0.4 && gap > reach * 0.6 && handAngleBetween(x - from.x, y - from.y, cx, cy) > HAND_OPEN_CONE + 5) return 'aside';
   }
   if (deg <= 12) {
     if (!track.open) Object.assign(track, { open: true, near: d, restX: x, restY: y, restAt: now });
@@ -422,7 +424,8 @@ export function trackFlapOpening(track, { scr, x, y, deg, now, reach, drift = fa
     const limit = reach * (0.8 + 0.7 * Math.min(1, deg / 60));
     return gap > limit && d > track.near + reach * 0.8 ? 'open' : '';
   }
-  return gap > reach * 1.5 ? 'away' : '';
+  // (a hand that has been off the way from early on shows a little later what it is after)
+  return gap > reach * 1.5 && !(from && (track.led || 0) < 0.4 && track.way < 0.8) ? 'away' : '';
 }
 
 /** Do two sets of faces show the same folded paper: every spot in the same place, stacked alike? */
@@ -782,20 +785,7 @@ export function slantLandings(S, refAngle, lines) {
 
 /** The lines about which a flat outline is its own mirror image: { x, y, dx, dy }, a point and a direction. */
 export function mirrorLines(points) {
-  const P = [...points].sort((a, b) => a.x - b.x || a.y - b.y);
-  const half = (list) => {
-    const out = [];
-    for (const p of list) {
-      while (out.length > 1) {
-        const [a, b] = out.slice(-2);
-        if ((b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x) > 1e-3) break;
-        out.pop();
-      }
-      out.push(p);
-    }
-    return out.slice(0, -1);
-  };
-  const hull = [...half(P), ...half(P.reverse())], n = hull.length;
+  const hull = convexOutline(points, 1e-3), n = hull.length;
   if (n < 3) return [];
   let area = 0, cx = 0, cy = 0;
   hull.forEach((a, i) => {
@@ -1096,22 +1086,8 @@ export function trackHandRest(rest, at, now, { slack = 2.5, room = 13, wait = 90
 
 /** The directions (radians) of the long straight sides the paper shows around it. */
 export function paperOutlineAngles(faces) {
-  const pts = (faces || []).flatMap(f => f.pts).sort((a, b) => a.x - b.x || a.y - b.y);
-  if (pts.length < 3) return [];
-  const half = (list) => {
-    const out = [];
-    for (const p of list) {
-      while (out.length > 1) {
-        const [a, b] = out.slice(-2);
-        if ((b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x) > 1e-9) break;
-        out.pop();
-      }
-      out.push(p);
-    }
-    return out;
-  };
-  const low = half(pts), high = half([...pts].reverse());
-  const hull = [...low.slice(0, -1), ...high.slice(0, -1)];
+  const hull = convexOutline((faces || []).flatMap(f => f.pts));
+  if (hull.length < 3) return [];
   const sides = hull.map((a, i) => {
     const b = hull[(i + 1) % hull.length];
     return { len: Math.hypot(b.x - a.x, b.y - a.y), a: Math.atan2(b.y - a.y, b.x - a.x) };
