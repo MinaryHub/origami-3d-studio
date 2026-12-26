@@ -4032,6 +4032,25 @@ export function initOrigamiStudio() {
     [dragStartX, dragStartY] = [home.x, home.y];
   }
 
+  /** The last fold cannot be shifted to where the hand is, it stops `short` of it. Would a new one get there? */
+  function foldsAnewInstead(sx, sy, w, h, short) {
+    const { dragSlid: slid } = state, start = [dragStartX, dragStartY], T = performance.now(), { tried } = slid;
+    // (asked now and then on the way, and once more where the hand stops)
+    if (tried && (Math.hypot(sx - tried.x, sy - tried.y) < 4 || T - tried.at < tried.wait)) return false;
+    const home = projectPoint(worldToCamera(slid.at, lastCam), w, h);
+    const now = Object.fromEntries(Object.entries(state).filter(([k]) => /^(drag|freeSteps|compiledPlanar|playPos|snapPoints|lineSnapPoints|unpressed|lastSnapId)/.test(k)));
+    takeBackReopened();
+    Object.assign(state, slid.held, { dragSlid: null, dragSoft: null, dragSlideOver: true });
+    [dragStartX, dragStartY] = [home.x, home.y];
+    updateDirectDragFold(sx, sy, w, h);
+    const { dragPlaced: made } = state;
+    if (made && (!made.limited || made.shortPx < short - 28)) return true;
+    Object.assign(state, now);
+    [dragStartX, dragStartY] = start;
+    slid.tried = { x: sx, y: sy, at: performance.now(), wait: Math.max(120, (performance.now() - T) * 8) };
+    return false;
+  }
+
   /** The hand let go: what was opened on the way stays opened. Returns the paper it all began with. */
   function keepReopened() {
     const re = state.dragReopened;
@@ -4936,6 +4955,7 @@ export function initOrigamiStudio() {
       paperAudio.snapTick();
     }
     const placed = state.dragPlaced;
+    if (slid && placed.limited && placed.shortPx > 28 && !state.settle && foldsAnewInstead(sx, sy, w, h, placed.shortPx)) return;
     state.dragCurrent = placed.landing;
     state.dragCrease = { p1: placed.p1, p2: placed.p2 };
     state.dragMirrorCrease = placed.mirrorCrease;
