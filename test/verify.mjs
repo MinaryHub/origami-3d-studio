@@ -3361,6 +3361,10 @@ console.log('\n=== 39. An Unsteady Hand Is Understood, and the Sheet Lies the Wa
   assert(!pull(-120, 0).opens && !pull(0, 0).sure, '39a: away from it as well; a hand that has not moved says nothing');
   assert(!pull(36, 24).sure && pull(90, 66).sure, '39a: a short pull near the limit stays undecided, a long one does not');
   assert(!pull(100, 60).opens && pull(100, 60, true).opens, '39a: once understood as opening it is not given up over a tremor');
+  // The tip of the flap runs back another way: between folding it there and opening it the nearer way counts
+  const tip = (deg, folds, was) => readFlapPull({ ...flap, x: 300 + 90 * Math.cos(deg * RAD), y: 300 + 90 * Math.sin(deg * RAD), was, folds: { x: Math.cos(folds * RAD), y: Math.sin(folds * RAD) } });
+  assert(tip(18, 45).opens && !tip(26, 45).opens && !tip(29, 45, true).opens && tip(25, 45, true).opens, '39a: a tip pulled more along its own middle than the way it opens is folded');
+  assert(tip(26, 20).opens && tip(26, 120).opens && !tip(30, 120).opens, '39a: ways that are much alike, or far apart, change nothing');
   const arc = Array.from({ length: 25 }, (_, i) => ({ x: 300 + 100 * Math.cos((Math.PI * i) / 24), y: 200 - 60 * Math.sin((Math.PI * i) / 24) }));
   const swing = (moves, from) => {
     const track = {};
@@ -3577,6 +3581,17 @@ console.log('\n=== 39. An Unsteady Hand Is Understood, and the Sheet Lies the Wa
     assert([20, 45, 70].every(deg => bound(once, at(-1, -1), 0, deg).names === null), '39j: towards the ridge its corner folds by itself');
     const longer = stateOf([fold('valley', [-1.5, -0.3], [1.5, -0.3], 1)]);
     assert(bound(longer, at(-1, -1.6), 0, -20).names === null, '39j: a sheet that does not lie between the fingers is not taken along');
+    // A flap of a waterbomb base turned over like a page: by its edge or by its face, both its plies go
+    const { finalState: base } = compilePlanarTimeline({}, [{ type: 'waterbombBase' }]);
+    const low = Math.min(...base.faces.flatMap(f => f.pts.map(p => p.y))), top = Math.max(...base.faces.map(f => f.layer || 0));
+    for (const S of [at(-0.4, low), at(-0.4, low + 0.05), at(-0.5, low + 0.3)]) {
+      const page = base.faces.find(f => f.layer === top && f.pts.some(p => p.x < -0.5)), { u, v } = materialUVOnFace(page, at(S.x, S.y + 0.003));
+      const step = { ...fold('valley', [0, 3], [0, -3], 1), layerScope: 'top', targetLayer: top, seedPoint: [S.x, S.y], heldUV: [u, v] };
+      const mates = sheetsBoundTo(base, { ...step, p1: [S.x + 0.1, 3], p2: [S.x + 0.1, -3] }, S, at(-1, 0)) || [], names = mates.map(m => base.faces[findHeldFace(base.faces, m)].layer).join();
+      assert(names === String(top - 1), `39j: the ply below is turned as well (${S.x},${S.y}: ${names})`);
+      const whole = { ...step, heldWith: mates }, turned = compilePlanarStep(base, whole);
+      assert(!reachPinchedPaper(base, whole, S, at(-S.x, S.y)).limited && !turned.blocked && turned.endState.faces.length === base.faces.length, `39j: and the page goes right over, without a new crease (${S.x},${S.y})`);
+    }
   }
 
   // 39k. Just beyond the furthest place it can be pulled to, the same paper is still in the air

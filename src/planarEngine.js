@@ -1071,7 +1071,7 @@ function liftedWith(baseState, step, tip, n, q, byEdge, also) {
  * Paper the pinched sheet cannot do without when it is pulled this way, because it hangs on it
  * right where the crease sets out. Such a pull is only possible with all of it in the hand: returns
  * those sheets (as spots of the paper) if every one lies between the fingers too and they fold over
- * together, otherwise null.
+ * together, otherwise null. (A flap taken by its face lies between them with all that is under that spot.)
  */
 export function sheetsBoundTo(baseState, step, tip, n) {
   const faces = baseState.faces, heldIdx = findHeldFace(faces, step.heldUV), q = 0.04;
@@ -1083,7 +1083,8 @@ export function sheetsBoundTo(baseState, step, tip, n) {
     return part && polyArea3D(part) > sliver;
   });
   if (!bound.length) return null;
-  const pinched = new Set(faces.flatMap((f, i) => (spotOnFace(f, tip) ? sheetAndCovers(faces, i).sheet : [])));
+  const isByFace = !spotOnFace(faces[heldIdx], tip), isPinched = (f) => (isByFace ? pointDistToPolySeed([tip.x, tip.y], f.pts) < 1e-6 : !!spotOnFace(f, tip));
+  const pinched = new Set(faces.flatMap((f, i) => (isPinched(f) ? sheetAndCovers(faces, i).sheet : [])));
   if (!bound.every(i => pinched.has(i))) return null;
   const mates = bound.map(i => middleOfFace(faces[i]));
   return foldsOverTogether(baseState, step, tip, n, q)([...(step.heldWith || []), ...mates]) ? mates : null;

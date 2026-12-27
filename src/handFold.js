@@ -433,18 +433,22 @@ const HAND_OPEN_CONE = 28;
  * direction tells: `opens` is the better reading right now, `sure` says the hand has gone far
  * enough to believe it. A short pull says little about its direction, so close to the limit
  * the question stays open for longer. `home` is where the flap lies on screen, `ends` where its
- * crease can lay it.
+ * crease can lay it. `folds`: the way it is most likely folded, if it is not to open. Unless the two
+ * are much alike, the nearer one counts.
  */
-export function readFlapPull({ home, ends, startX, startY, x, y, was = false }) {
+export function readFlapPull({ home, ends, startX, startY, x, y, was = false, folds = null }) {
   const dx = x - startX, dy = y - startY;
   const pulled = Math.hypot(dx, dy);
-  let off = 180;
+  let off = 180, cone = HAND_OPEN_CONE;
   for (const e of ends) {
-    if (Math.hypot(e.x - home.x, e.y - home.y) > 18) off = Math.min(off, handAngleBetween(dx, dy, e.x - home.x, e.y - home.y));
+    if (Math.hypot(e.x - home.x, e.y - home.y) <= 18) continue;
+    off = Math.min(off, handAngleBetween(dx, dy, e.x - home.x, e.y - home.y));
+    const apart = folds ? handAngleBetween(folds.x, folds.y, e.x - home.x, e.y - home.y) : 0;
+    if (apart > 36) cone = Math.min(cone, apart / 2);
   }
   const doubt = Math.max(4, Math.min(16, 560 / Math.max(1, pulled)));
   const isClearOf = (limit) => pulled >= 110 || (pulled >= 40 && Math.abs(off - limit) > doubt);
-  return { off, opens: off < HAND_OPEN_CONE + (was ? 5 : 0), sure: isClearOf(HAND_OPEN_CONE), isClearOf };
+  return { off, opens: off < cone + (was ? 5 : 0), sure: isClearOf(cone), isClearOf };
 }
 
 /**

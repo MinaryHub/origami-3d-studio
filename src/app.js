@@ -200,7 +200,8 @@ export function initOrigamiStudio() {
     dragStill: null, // since when the hand rests, and where: see trackStillness()
     dragBack: null, // a flap pulled back is folded back there and not opened: { x, y, id, was }
     dragBackOff: null, // where the hand has waited for the flap to stand: { x, y }
-    dragOutOfReach: null, // a crease the drag wanted to click into and could not reach: { key, sheets, placed }
+    dragTip: null, // which way the held tip runs: { S, uv, of, axis }
+    dragOutOfReach: null, // creases the drag wanted to click into and could not reach: { keys, sheets, placed }
     dragLimited: '', // 'taut' | 'blocked' when the paper stopped before the finger did
     dragBlocked: '', // 'cross' | 'collide' when real paper could not make the dragged fold
     dragHeldSpot: null, // the pinched corner itself in sheet coordinates
@@ -4617,6 +4618,20 @@ export function initOrigamiStudio() {
     return readFlapPull({ home, ends: openSpots(home, open, w, h), ...pullOfHand(x, y, w, h) }).opens;
   }
 
+  /** Which way on the screen does the held tip run back along its own middle? That way it is folded. */
+  function ownWayOfTip(w, h) {
+    const { dragStart: S, dragPickedFaceUV: uv, dragByEdge, dragInside, dragTip: known, compiledPlanar: { finalState: { faces } } } = state;
+    if (dragByEdge || dragInside || !uv) return null;
+    if (known?.S !== S || known.uv !== uv || known.of !== faces) {
+      const held = findHeldFace(faces, [uv.u, uv.v]);
+      state.dragTip = { S, uv, of: faces, axis: held < 0 ? null : tipAxis(faces, [held], S) };
+    }
+    const { axis } = state.dragTip;
+    if (axis === null) return null;
+    const [from, to] = [S, add(S, v3(Math.cos(axis) * 0.1, Math.sin(axis) * 0.1, 0))].map(p => projectPoint(worldToCamera(p, lastCam), w, h));
+    return { x: to.x - from.x, y: to.y - from.y };
+  }
+
   /** Which way the held edge runs on the screen, and how far it may drift along under a hand that opens the flap. */
   function driftOfEdge(home, open, w, h) {
     const { dragByEdge, dragHeldEdge: held } = state;
@@ -4801,9 +4816,10 @@ export function initOrigamiStudio() {
   /**
    * Nearest landing spot that lines paper up exactly. Held by an edge, the paper may slide
    * sideways under the finger, so mostly the distance to the target line counts; but the way the
-   * hand went tells how the edge is to turn, the more so the shorter the pull.
+   * hand went tells how the edge is to turn, the more so the shorter the pull. `angSnap`: a clean angle
+   * would do as well, the hand is `askewPx` beside that way. `keeps`: is this the place it is held at now?
    */
-  function findAlignTarget(sx, sy, w, h, radiusPx, tremor, angSnap, accept) {
+  function findAlignTarget(sx, sy, w, h, radiusPx, tremor, angSnap, askewPx, keeps, accept) {
     const S = state.dragStart;
     const toScr = (p) => projectPoint(worldToCamera(p, lastCam), w, h), home = toScr(S);
     let best = null;
@@ -4820,11 +4836,13 @@ export function initOrigamiStudio() {
       if (angSnap && !(state.dragByEdge && angSnap.kind === 45)) { // (hardly ever is an edge meant to be folded askew)
         const f = creaseFromTip(S, v3(tg.x, tg.y, 0));
         const sameDir = f && Math.abs(f.dir.x * angSnap.dir.x + f.dir.y * angSnap.dir.y) > 0.9997;
-        if (!sameDir) limit = radiusPx * (tg.isTwin ? 0.75 : 0.45);
+        // (an edge is folded to a line far more often than just anywhere, parallel to where it was)
+        const room = state.dragByEdge ? Math.min(radiusPx * 0.7, Math.hypot(tremor * 2.05, askewPx)) * (limit / radiusPx) : radiusPx * 0.45;
+        if (!sameDir) limit = tg.isTwin ? radiusPx * 0.75 : room;
         if (!sameDir && state.dragByEdge && !tg.isTwin) askew = 0.8; // (an edge pulled straight is to stay parallel)
       }
       const doubt = snapDoubt(tg.kind, d, tremor) + askew + (tg.doubt || 0) - (tg.isTwin ? 0.8 : 0);
-      if (d < limit && (!best || doubt < best.doubt) && accept(tg, doubt)) best = { d, doubt, tg };
+      if (d < limit * (keeps(tg) ? 1.15 : 1) && (!best || doubt < best.doubt) && accept(tg, doubt)) best = { d, doubt, tg };
     }
     return best;
   }
@@ -4954,7 +4972,7 @@ export function initOrigamiStudio() {
 
       const readPull = (pair, was) => {
         const [home, open] = [pair.folded, pair.unfolded].map(p => projectPoint(worldToCamera(p, lastCam), w, h));
-        return readFlapPull({ home, ends: openSpots(home, open, w, h), ...pullOfHand(sx, sy, w, h), was });
+        return readFlapPull({ home, ends: openSpots(home, open, w, h), ...pullOfHand(sx, sy, w, h), was, folds: ownWayOfTip(w, h) });
       };
 
       if (state.dragIsUnfold && state.dragUnfoldArc && state.dragUnfoldArc.hint) {
@@ -5204,7 +5222,7 @@ export function initOrigamiStudio() {
    * the exact `landing` it means: a place that can be seen (`target`), or one that folds at a clean
    * angle (`ang`); and what lies `ahead`, if it is still on its way.
    */
-  function takeAim(X, sx, sy, w, h, { faces, snapRadius, hurry, ownWay, radius, pxScale, landScale }) {
+  function takeAim(X, sx, sy, w, h, { faces, snapRadius, hurry, ownWay, radius, pxScale, landScale, without }) {
     const S = state.dragStart;
     // A snap may nudge the crease, but not carry it off to another part of the paper
     const MINOR_SNAPS = new Set(['quarter', 'intersect', 'midpoint', 'tenth', 'face']);
@@ -5253,13 +5271,14 @@ export function initOrigamiStudio() {
       // angle win, unless the finger sits practically on top of a point.
       // A corner lands on points; a held edge lands on lines (its grip point is arbitrary).
       const points = state.dragByEdge ? [] : findSnapCandidates(px, py, w, h, snapRadius, S, hurry < 0.5, false, state.dragPoints || state.snapPoints)
-        .filter(({ sp }) => isNudge(creaseFromTip(S, v3(sp.x, sp.y, 0)), MINOR_SNAPS.has(sp.kind), snapIdOf(sp.kind, sp.x, sp.y)));
+        .filter(({ sp }) => !without.includes(snapIdOf(sp.kind, sp.x, sp.y)) && isNudge(creaseFromTip(S, v3(sp.x, sp.y, 0)), MINOR_SNAPS.has(sp.kind), snapIdOf(sp.kind, sp.x, sp.y)));
       // (a slender tip goes straight back unless some other place is the more likely one)
       const clean = ang?.kind === 1 ? null : ang, aside = ang ? sub(X, lockToDir(X, ang.dir)) : null;
       const byAngle = ang ? snapDoubt(clean ? 'clean' : 'tip', Math.hypot(aside.x, aside.y) * landScale, tremor) : Infinity, straight = clean ? Infinity : byAngle;
       const turnsTip = (q) => !(Math.abs(dot(creaseFromTip(S, v3(q.x, q.y, 0))?.dir || ang.dir, ang.dir)) > Math.cos((1.2 * Math.PI) / 180));
-      const align = findAlignTarget(px, py, w, h, snapRadius, tremor, clean,
-        (tg, doubt) => isNudge(creaseFromTip(S, v3(tg.x, tg.y, 0)), false, snapIdOf(alignKinds[tg.kind] || 'alignEdge', tg.x, tg.y), turnRoom * (tg.isTwin ? 1.5 : 1))
+      const idOf = (tg) => snapIdOf(alignKinds[tg.kind] || 'alignEdge', tg.x, tg.y);
+      const align = findAlignTarget(px, py, w, h, snapRadius, tremor, clean, aside ? Math.hypot(aside.x, aside.y) * landScale : 0, tg => idOf(tg) === state.lastSnapId,
+        (tg, doubt) => !without.includes(idOf(tg)) && isNudge(creaseFromTip(S, v3(tg.x, tg.y, 0)), false, idOf(tg), turnRoom * (tg.isTwin ? 1.5 : 1))
           && !(straight < doubt && turnsTip(tg)));
       const aim = { ang, target: null, line: null, doubt: Infinity, byAngle };
       for (const { sp, d } of points) {
@@ -5274,7 +5293,7 @@ export function initOrigamiStudio() {
         Object.assign(aim, { doubt: align.doubt, target: { kind: alignKinds[align.tg.kind] || 'alignEdge', x: align.tg.x, y: align.tg.y }, line: align.tg.line });
       }
       const even = aim.target && halfBeside(S, aim.target, state.dragAlignTargets);
-      if (even) {
+      if (even && !without.includes(snapIdOf(alignKinds[even.kind] || 'alignEdge', even.x, even.y))) {
         const q = toScr(v3(even.x, even.y, 0)), kind = alignKinds[even.kind] || 'alignEdge';
         const grip = state.dragPressPt ? toScr(state.dragPressPt) : home, beside = Math.hypot(grip.x - home.x, grip.y - home.y);
         if (Math.hypot(px - q.x, py - q.y) < (withFinger() ? 26 : 20) + Math.min(10, beside) && isNudge(creaseFromTip(S, v3(even.x, even.y, 0)), false, snapIdOf(kind, even.x, even.y))) {
@@ -5432,9 +5451,12 @@ export function initOrigamiStudio() {
     return true;
   }
 
-  /** Make a new fold with the pinched paper: the crease lies halfway between corner and finger. */
-  function foldPinchedPaper(sx, sy, w, h, rawPt, useSnaps = true) {
-    const S = state.dragStart;
+  /**
+   * Make a new fold with the pinched paper: the crease lies halfway between corner and finger. The places
+   * in `without` cannot be reached.
+   */
+  function foldPinchedPaper(sx, sy, w, h, rawPt, useSnaps = true, without = []) {
+    const S = state.dragStart, { lastSnapId: snappedTo, dragAngleSnap: snappedAt } = state;
     const faces = state.compiledPlanar.finalState.faces;
     const snapRadius = withFinger() ? 36 : 26;
 
@@ -5482,7 +5504,7 @@ export function initOrigamiStudio() {
       const X = table ? table.put(rawPt) : rawPt, home = state.dragStart;
       const scales = { pxScale: paperPixelScale(home, w, h), landScale: paperPixelScale(X, w, h) };
       const canAim = freeCrease && useSnaps && !state.dragAltFree;
-      return { ...scales, ...(canAim ? takeAim(X, sx, sy, w, h, { ...scales, faces: table ? table.faces : faces, snapRadius, hurry, ownWay, radius: paperBounds.radius }) : null) };
+      return { ...scales, ...(canAim ? takeAim(X, sx, sy, w, h, { ...scales, faces: table ? table.faces : faces, snapRadius, hurry, ownWay, radius: paperBounds.radius, without }) : null) };
     };
     const { pxScale, landScale, landing: aimAt = null, target = null, line = null, ang: angSnap = null, kind: snapAngleKind = 0, id: snapId = '', ahead = [] } = table ? onTheTable(table, look) : look();
     const home = projectPoint(worldToCamera(S, lastCam), w, h);
@@ -5728,15 +5750,21 @@ export function initOrigamiStudio() {
     // Work it out again only when the hand asked for another crease (lift easing re-runs this every frame)
     const key = [worldTool, worldDir, worldScope, mirror, foldAngle, state.freePleatOffset,
       state.dragPickedLayer ?? '', heldUV || '', seedPoint || '', ...[fold.foot.x, fold.foot.y, fold.foot.z || 0, fold.u.x, fold.u.y, fold.u.z || 0].map(v => v.toFixed(4))].join('|');
-    // A crease that was to click into place turns out to be out of reach: follow the bare finger
-    // instead, and do not try that place again before the paper has moved on
-    const isSnapped = !!(snapTarget || angSnap), out = state.dragOutOfReach;
-    const followFinger = () => {
-      const sheets = state.dragSheets;
-      foldPinchedPaper(sx, sy, w, h, rawPt, false);
-      state.dragOutOfReach = { key, sheets, placed: state.dragPlaced };
+    // A crease that was to click into place turns out to be out of reach: another place close by may be
+    // meant, or the paper follows the bare finger. That place is not tried again before the paper has moved on
+    const isSnapped = !!(snapTarget || angSnap), isOut = () => {
+      const { keys, placed, sheets } = state.dragOutOfReach || {}, now = state.dragSheets;
+      return !!placed && placed === state.dragPlaced && keys.includes(key)
+        && (sheets === now || (sheets?.length === now?.length && !!now && now.every((m, i) => m[0] === sheets[i][0] && m[1] === sheets[i][1])));
     };
-    if (isSnapped && out?.key === key && out.placed && out.placed === state.dragPlaced && out.sheets === state.dragSheets) {
+    const followFinger = () => {
+      const { dragSheets: sheets } = state, others = snapId && without.length < 2 ? [...without, snapId] : null;
+      Object.assign(state, { lastSnapId: snappedTo, dragAngleSnap: snappedAt });
+      foldPinchedPaper(sx, sy, w, h, rawPt, !!others, others || []);
+      const { keys = [], placed } = state.dragOutOfReach || {}, known = placed === state.dragPlaced ? keys : [];
+      state.dragOutOfReach = { keys: known.includes(key) ? known : [...known, key], sheets, placed: state.dragPlaced };
+    };
+    if (isSnapped && isOut()) {
       followFinger();
       return;
     }
