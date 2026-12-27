@@ -525,8 +525,11 @@ export function ridgesOfSheet(faces, heldUV) {
 
 /** The sheets a step was pinched by: the held one, and those that were lifted along with it; or the whole pile there. */
 function pinchOf(step) {
-  return step.heldUV ? { uv: step.heldUV, also: step.heldWith || [], isPile: !!step.pile, of: null, sheets: [], kin: [] } : null;
+  return step.heldUV ? { uv: step.heldUV, also: step.heldWith || [], isPile: takesAllThere(step), of: null, sheets: [], kin: [] } : null;
 }
+
+/** Was all the paper at the spot folded? (In the middle of the paper a pile is just the sheets that end there: `heldWith` names them.) */
+const takesAllThere = (step) => !!step.pile && step.layerScope === 'all';
 
 /** The faces a pinch holds, the one between the fingers first; none if that one is not to be found. */
 function pinchedFaces(faces, pinch) {
@@ -1208,6 +1211,51 @@ export function bodyBehind(faces, heldUV, tip, back, also = []) {
 }
 
 /**
+ * All the sheets a hand can have between its fingers where the held one ends on top of paper that goes on behind it:
+ * those that end in this spot as well, with nothing that goes on in between. An edge that is pulled over straight comes
+ * along from end to end, with all that end along it. One that cannot come without the paper behind stays there with it.
+ * Returns them (without the held one and those in `also`) as spots of the paper, or null if nothing goes on there: then
+ * it is all the paper.
+ */
+export function sheetsEndingAt(faces, heldUV, tip, back, { also = [], type = 'valley' } = {}) {
+  if (!bodyBehind(faces, heldUV, tip, back, also)) return null;
+  const heldIdx = findHeldFace(faces, heldUV), sheetOf = flatSheets(faces), layerOf = (i) => faces[i].layer || 0;
+  const turned = [-0.26, 0, 0.26].map(t => scale(v3(back.x * Math.cos(t) - back.y * Math.sin(t), back.x * Math.sin(t) + back.y * Math.cos(t), 0), 0.06));
+  const lieAt = (spots) => faces.flatMap(({ pts }, i) => (spots.some(p => pointInPolyXY(p.x, p.y, pts)) ? [i] : []));
+  const along = faces.filter((_, i) => sheetOf[i] === sheetOf[heldIdx]).flatMap(({ pts }) => pts.flatMap((a, k) => {
+    const way = sub(pts[(k + 1) % pts.length], a), long = Math.hypot(way.x, way.y), d = long > 0.02 && scale(way, 1 / long), w = sub(tip, a);
+    return d && Math.abs(d.x * w.y - d.y * w.x) < 0.012 && Math.abs(dot(d, back)) < 0.42 ? [0.1, 0.3, 0.5, 0.7, 0.9].map(q => add(a, scale(way, q))) : [];
+  }));
+  const spots = [tip, ...along].map(at => ({ at, behind: lieAt(turned.map(d => add(at, d))), ahead: new Set(lieAt(turned.map(d => sub(at, d)))) }))
+    .filter(({ behind }, k) => !k || !behind.some(i => sheetOf[i] === sheetOf[heldIdx]));
+  const goesOn = new Set(spots.flatMap(({ behind }) => behind.map(i => sheetOf[i]))), known = new Set([heldIdx, ...also].map(i => sheetOf[i])), ending = [];
+  const sliver = sheetAreas(faces).reduce((sum, area) => sum + area, 0) * 0.004, inHand = also.map(i => middleOfFace(faces[i]));
+  const isStuck = (uv) => {
+    const { movers, partAt } = pulledCrease({ faces }, { type, layerScope: type === 'mountain' ? 'bottom' : 'top', heldUV, heldWith: [...inHand, uv] }, tip, back);
+    return [...movers(0.04)].some((i) => {
+      const part = goesOn.has(sheetOf[i]) && partAt(i, 0.04);
+      return !!part && polyArea3D(part.pts) > sliver;
+    });
+  };
+  for (const { at, behind, ahead } of spots) {
+    const isParted = (i) => behind.some(b => (layerOf(b) - layerOf(i)) * (layerOf(b) - layerOf(heldIdx)) < 0);
+    faces.forEach((f, i) => {
+      // (the tip of a flap that lies beside it points here, too: that one has no paper where this goes to)
+      if (known.has(sheetOf[i]) || goesOn.has(sheetOf[i]) || !ahead.has(i) || isParted(i) || !spotOnFace(f, at)) return;
+      known.add(sheetOf[i]);
+      if (!isStuck(middleOfFace(f))) ending.push(middleOfFace(f));
+    });
+  }
+  return ending;
+}
+
+/** Where on the rim of its sheet a hand took hold: a step names that by a spot 3 % of the way to the middle of the face. */
+export function tipOfGrip(faces, heldUV) {
+  const f = faces[findHeldFace(faces, heldUV)], p = f && spotInSpace(f, heldUV[0], heldUV[1]);
+  return p ? scale(sub(p, scale(polyCentroid(f.pts), 0.03)), 1 / 0.97) : null;
+}
+
+/**
  * Paper the pinched sheet cannot do without when it is pulled this way, because it hangs on it
  * right where the crease sets out. Such a pull is only possible with all of it in the hand: returns
  * those sheets (as spots of the paper) if every one lies between the fingers too and they fold over
@@ -1255,7 +1303,7 @@ export function limitFoldReach(baseState, step, tip, n, reach) {
   const own = step.heldUV ? held(lo) : null;
   const strangers = own ? [...set].filter(i => !own.has(i)) : [];
   const changed = (A, B, q) => {
-    if (step.pile) return false; // (all the paper there is in the hand: what the crease comes to goes along)
+    if (takesAllThere(step)) return false; // (all the paper there is in the hand: what the crease comes to goes along)
     for (const i of B) if (!A.has(i) && areaAt(i, q) > sliver) return true;
     for (const i of A) if (!B.has(i) && areaAt(i, q) > sliver) return true;
     return false;
@@ -3970,7 +4018,8 @@ const uvTurn = ({ uvs }) => Math.sign(uvs.reduce((sum, p, i) => { const q = uvs[
 
 /**
  * A fold of a tip in which several sheets end, made with all of them instead of only those in front, or the other
- * way round, along the same crease. Null where that comes to the same.
+ * way round, along the same crease. Null where that comes to the same. In the middle of the paper all of them are
+ * those that end there; the first `lead` sheets in `heldWith` come along with the one in front as well.
  */
 export function foldWithPile(baseState, step) {
   if (step.type === 'multiFold') {
@@ -3979,15 +4028,24 @@ export function foldWithPile(baseState, step) {
     const { was: _, ...pair } = step, both = { ...pair, folds: others.map(({ type, ...own }) => ({ ...own, foldType: type })) };
     return compilePlanarStep(baseState, both).blocked ? null : both;
   }
-  const { targetLayer, seedPoint, was, pile, ...fold } = step;
-  if (!step.heldUV || step.planeNormal || (step.type !== 'valley' && step.type !== 'mountain') || !isFlatPaper(baseState.faces)) return null;
-  const other = pile ? { ...fold, layerScope: step.type === 'mountain' ? 'bottom' : 'top' } : { ...fold, layerScope: 'all', pile: true };
-  const lifted = (made) => {
-    const { blocked, evaluate } = compilePlanarStep(baseState, made);
-    return blocked ? 0 : poseOf(evaluate, 1).reduce((sum, f) => (f.moving ? sum + polyArea3D(f.pts) : sum), 0);
+  const { targetLayer, seedPoint, was, pile, lead, ...fold } = step, { faces } = baseState;
+  if (!step.heldUV || step.planeNormal || (step.type !== 'valley' && step.type !== 'mountain') || !isFlatPaper(faces)) return null;
+  const mates = fold.heldWith || [], front = { ...fold, layerScope: step.type === 'mountain' ? 'bottom' : 'top' };
+  let stays = [];
+  const allThere = () => {
+    const p1 = v3(step.p1[0], step.p1[1], 0), out = scale(cross(Z_UP, norm(sub(v3(step.p2[0], step.p2[1], 0), p1))), step.side >= 0 ? 1 : -1), tip = tipOfGrip(faces, step.heldUV);
+    const also = mates.map(uv => findHeldFace(faces, uv)).filter(i => i >= 0), ending = tip && sheetsEndingAt(faces, step.heldUV, tip, out, { also, type: step.type });
+    if (!ending) return { ...fold, layerScope: 'all', pile: true };
+    stays = bodyBehind(faces, step.heldUV, tip, out, also).behind.map(({ face }) => face);
+    return { ...front, pile: true, lead: mates.length, heldWith: [...mates, ...ending] };
   };
-  const [mine, its] = [step, other].map(lifted);
-  return its && Math.abs(mine - its) > Math.max(mine, its) * 0.08 ? other : null; // (a mere sliver more makes no difference)
+  const other = !pile ? allThere() : lead === undefined ? front : { ...front, heldWith: mates.slice(0, lead) };
+  const lifted = (made) => {
+    const { blocked, evaluate, movingBase } = compilePlanarStep(baseState, made);
+    return { area: blocked ? 0 : poseOf(evaluate, 1).reduce((sum, f) => (f.moving ? sum + polyArea3D(f.pts) : sum), 0), moves: new Set(movingBase) };
+  };
+  const [mine, its] = [step, other].map(lifted), isSame = Math.abs(mine.area - its.area) <= Math.max(mine.area, its.area) * 0.08; // (a mere sliver more makes no difference)
+  return its.area && !isSame && !stays.some(i => its.moves.has(i) && !mine.moves.has(i)) ? other : null;
 }
 
 /**

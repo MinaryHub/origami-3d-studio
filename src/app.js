@@ -6,7 +6,7 @@
 // ============================================================================
 
 import { buildCamera, focalPixels, turnFlat, v3, add, sub, scale, dot, cross, norm, dist, polyNormal, polyCentroid, polyArea3D, screenToPlane, worldToCamera, projectPoint, splitPolygonByPlane, convexOutline } from './math3d.js';
-import { BEND_FACE_BUDGET, compilePlanarTimeline, compilePlanarStep, computeSnapPoints, computeAngleBisectorTargets, getScaleTicks, analyzeLineFoldSides, createInitialPaper, paperAreaBySide, findHeldFace, reachPinchedPaper, foldsAsFarAs, sheetsLiftedWith, bodyBehind, twinGap, bodiesAtTip, bodiesBeside, tipAxis, wanderingCreases, sheetsBoundTo, seekFoldVariants, seekPairVariants, foldWithPile, isFlatPaper, analyzeGrabPoint, suggestGrabLayer, listSheetsAt, sheetAndCovers, sheetsOverlap, findUnfoldTargetForUV, uvPolyCentroid, withoutStep, foldedLast, stepsWithout, stepsWith, ridgesOfSheet, otherPlies, endOfBox } from './planarEngine.js';
+import { BEND_FACE_BUDGET, compilePlanarTimeline, compilePlanarStep, computeSnapPoints, computeAngleBisectorTargets, getScaleTicks, analyzeLineFoldSides, createInitialPaper, paperAreaBySide, findHeldFace, reachPinchedPaper, foldsAsFarAs, sheetsLiftedWith, bodyBehind, sheetsEndingAt, twinGap, bodiesAtTip, bodiesBeside, tipAxis, wanderingCreases, sheetsBoundTo, seekFoldVariants, seekPairVariants, foldWithPile, isFlatPaper, analyzeGrabPoint, suggestGrabLayer, listSheetsAt, sheetAndCovers, sheetsOverlap, findUnfoldTargetForUV, uvPolyCentroid, withoutStep, foldedLast, stepsWithout, stepsWith, ridgesOfSheet, otherPlies, endOfBox } from './planarEngine.js';
 import { ORIGAMI_CATALOG, PAPER_PRESETS } from './kinematicModels.js';
 import { renderOrigami3D, sheetsOverlap2D, drawDragBadge, renderCreasePattern2D, computeLayerThick, isScreenPointOccluded, distToSegmentSq2D, pick3DCreaseAtPoint, PAPER_PATTERNS } from './renderer3d.js';
 import { GifEncoder, createGifWorker } from './gifEncoder.js';
@@ -161,6 +161,8 @@ export function initOrigamiStudio() {
     // Interactive Direct Drag-to-Fold / Unfold live state
     dragFoldActive: false,
     dragScopeMode: 'single', // 'single' (one-click drag = 1 sheet) | 'all' (long-click drag = all sheets)
+    dragPile: false, // "All sheets" is on, but the hand took hold in the middle of the paper: flaps open there as ever
+    dragLead: 0, // how many of the `dragSheets` come along with the front sheet anyway
     dragStart: null,
     dragCurrent: null,
     dragSnapLabel: '',
@@ -1758,6 +1760,7 @@ export function initOrigamiStudio() {
     state.angleScrubHoldInfo = null;
     state.dragFoldActive = false;
     state.dragScopeMode = 'single';
+    state.dragPile = false;
     state.dragStart = null;
     state.dragCurrent = null;
     state.dragSnapLabel = '';
@@ -4221,7 +4224,9 @@ export function initOrigamiStudio() {
     });
     let lies = false;
     try {
-      lies = foldAt(sx, sy, near) && !/^(quarter|tenth|face):/.test(state.lastSnapId) && gapToLanding(sx, sy, w, h) <= inAir + 4;
+      const gap = () => gapToLanding(sx, sy, w, h), beside = () => (near === 1 ? standsBeside(hg, w, h) : 0);
+      lies = foldAt(sx, sy, near) && !/^(quarter|tenth|face):/.test(state.lastSnapId)
+        && (gap() <= Math.max(inAir + 4, beside() / 2) || (near === 1 && beside() < (withFinger() ? 22 : 14)));
     } finally {
       if (!lies) Object.assign(state, as);
     }
@@ -4273,6 +4278,18 @@ export function initOrigamiStudio() {
     const at = onScreen(landing), on = onScreen(add(landing, sub(p2, p1))), L = Math.hypot(on.x - at.x, on.y - at.y);
     if (!state.dragByEdge || L < 1) return Math.hypot(at.x - sx, at.y - sy);
     return Math.abs((sx - at.x) * (on.y - at.y) - (sy - at.y) * (on.x - at.x)) / L;
+  }
+
+  /**
+   * How far beside its landing is the end of a flap seen that stands above it? A hand that rests nearer to the landing
+   * wants it folded there. With a short flap both are the same to a finger: it is folded, and stands if the hand waits.
+   */
+  function standsBeside(hg, w, h) {
+    if (!hg) return 0;
+    const { samples } = hg.path, { landing } = state.dragPlaced, foot = hingeOfFlap(hg), off = Math.hypot(landing.x - foot.x, landing.y - foot.y);
+    const up = Math.sqrt(Math.max(0, dist(samples[samples.length - 1].p, foot) ** 2 - off ** 2)) * (samples[samples.length >> 1].p.z < foot.z ? -1 : 1);
+    const end = projectPoint(worldToCamera(add(landing, v3(0, 0, up)), lastCam), w, h);
+    return gapToLanding(end.x, end.y, w, h);
   }
 
   /** Is the flap folded at this moment, its end lined up with something right under the finger? */
@@ -4564,7 +4581,7 @@ export function initOrigamiStudio() {
       dragStart: U, dragPressPt: null, dragCurrent: U, dragStackedCorner: stacked, dragOnePiece: stacked && isOnePieceAt(U),
       dragAutoFlap: state.dragScopeMode !== 'all' && toolLayerScope() === 'all' && (stacked || isRaisedInteriorFlapSnap(snap)),
       dragIsUnfold: false, dragUnfoldArc: null, dragUnfoldGhost: null, dragHingeActive: false, dragHingeHeld: false,
-      dragLiveStep: null, dragLiveCompiled: null, dragLiveKey: '', dragPlaced: null, dragSheets: null, dragPlies: null, dragKeep: mates,
+      dragLiveStep: null, dragLiveCompiled: null, dragLiveKey: '', dragPlaced: null, dragSheets: null, dragPlies: null, dragKeep: mates, dragPile: false,
       dragCrease: null, dragMirrorCrease: null, dragAlignLine: null, dragAngleSnap: 0, dragSnapped: false, dragSnapLabel: '',
       dragLimited: '', dragBlocked: '', dragProgress: 0, lastSnapId: '',
       dragRefAngle: computeEdgeRefAngle(U), dragMotion: '', dragLift: 0.3,
@@ -5650,16 +5667,16 @@ export function initOrigamiStudio() {
     };
     const snapKey = snapTarget ? (snapKeyMap[snapTarget.kind] || 'snapMid') : '';
     const labelKeys = [];
+    let ending = null; // "all sheets" in the middle of the paper: the other ones that end in the spot, too
     const scopeWord = () => {
       if (state.dragPicked && state.dragScopeMode !== 'all') return null; // (named separately below)
       if (state.dragKeep?.length) return null; // Several sheets opened together are folded on together
-      if (state.dragScopeMode !== 'all' && holdsAllThere()) return null; // No sheet is left behind: nothing to say about layers
+      const isAll = !!ending || state.dragScopeMode === 'all' || state.dragPile;
+      if (isAll ? ending?.length === 0 : holdsAllThere()) return null; // No sheet is left behind: nothing to say about layers
       if (toolLayerScope() !== 'all') return null;
-      if (state.dragStackedCorner) return state.dragScopeMode === 'all' ? 'dragAllLayersLabel' : 'autoFlapLabel';
+      if (state.dragStackedCorner || ending) return isAll ? 'dragAllLayersLabel' : 'autoFlapLabel';
       return state.dragAutoFlap ? 'autoFlapLabel' : null;
     };
-    const scopeSaid = scopeWord();
-    if (scopeSaid) labelKeys.push(scopeSaid);
     if (snapKey) labelKeys.push(snapKey);
     state.dragSnapped = !!snapTarget;
 
@@ -5679,7 +5696,7 @@ export function initOrigamiStudio() {
     // Back where the finger came down nothing is folded, also if that was a little beside the corner
     const hasReturned = !slid && !state.settle && gone < (withFinger() ? 9 : 7);
     const mayTurn = isHandMode() && state.handFlapAction !== 'crease' && !slid && !tilt && freeCrease && !hasReturned && uiTool === uiDir && foldAngle === 180 && !mirror;
-    if (mayTurn && !isWholeStackGrip() && turnPinchedFlap(rawPt, pxScale)) return;
+    if (mayTurn && !isWholeStackGrip() && !state.dragPile && turnPinchedFlap(rawPt, pxScale)) return;
     if (targetDist < minDrag || hasReturned || state.dragOutwards) {
       state.dragAngleSnap = 0;
       state.dragSnapLabel = '';
@@ -5705,6 +5722,27 @@ export function initOrigamiStudio() {
     state.dragAngleSnap = newAngleKind;
     if (newAngleKind && !state.dragAlignLine) labelKeys.push({ 45: 'snapAngle45', 22: 'snapAngle22', 1: 'snapAngleTip' }[newAngleKind] || 'snapAngle90');
     // Sheets joined to the picked one where the hand holds it have to come along
+    const uvInHand = state.dragPickedFaceUV, worldTool = (uiTool === 'valley' || uiTool === 'mountain') ? worldDir : uiTool;
+    const isPlainFold = worldTool === 'valley' || worldTool === 'mountain' || worldTool === 'precrease';
+    let effUiScope = toolLayerScope();
+    if (toolLayerScope() === 'all') {
+      effUiScope = (state.dragScopeMode === 'all' || state.dragPile)
+        ? 'all'
+        : ((state.dragAutoFlap || state.dragStackedCorner) ? 'top' : 'all');
+    }
+    if (state.dragLayerToggle && state.dragStackedCorner) {
+      effUiScope = effUiScope === 'all' ? 'top' : 'all';
+    }
+    if (slid) effUiScope = slid.scope;
+    // All sheets, that is all that end between the fingers: in the middle of the paper those behind stay on the table
+    else if (fold && effUiScope === 'all' && uvInHand && isPlainFold && !tilt && isHandMode() && isFlatPaper(faces)) {
+      ending = sheetsEndingAt(faces, [uvInHand.u, uvInHand.v], v3(S.x, S.y, 0), fold.u, { also: state.dragLegs?.also, type: worldTool });
+      // (an edge in the middle of the paper that is pulled along itself: that is just this flap)
+      if (!ending && state.dragPile && isWithinPile(faces, S)) ending = [];
+      if (ending) effUiScope = 'top';
+    }
+    const scopeSaid = scopeWord();
+    if (scopeSaid) labelKeys.unshift(scopeSaid);
     const joined = state.dragPicked && (state.dragSheets || []).some(m => !state.dragPicked.sheet.includes(findHeldFace(state.compiledPlanar.finalState.faces, m)));
     const pickedLabel = (lang) => (state.dragPicked && state.dragScopeMode !== 'all'
       ? [UI_STRINGS[lang][joined ? 'sheetJoinedLabel' : 'sheetOnlyLabel'](state.dragPicked.n + 1)] : []);
@@ -5717,25 +5755,13 @@ export function initOrigamiStudio() {
     const halfCrease = Math.max(0.45, Math.min(1.45, paperBounds.radius * 1.15));
     const sheetNormal = tilt ? tilt.n : v3(0, 0, 1);
 
-    const worldTool = (uiTool === 'valley' || uiTool === 'mountain') ? worldDir : uiTool;
-    let effUiScope = toolLayerScope();
-    if (toolLayerScope() === 'all') {
-      effUiScope = (state.dragScopeMode === 'all')
-        ? 'all'
-        : ((state.dragAutoFlap || state.dragStackedCorner) ? 'top' : 'all');
-    }
-    if (state.dragLayerToggle && state.dragStackedCorner) {
-      effUiScope = effUiScope === 'all' ? 'top' : 'all';
-    }
-    if (slid) effUiScope = slid.scope;
-    const isPlainFold = worldTool === 'valley' || worldTool === 'mountain' || worldTool === 'precrease';
     // A sheet picked out of the stack folds by itself, sliding in under those in front of it
     const picked = !tilt && isPlainFold && state.dragScopeMode !== 'all' ? state.dragPicked : null;
     if (picked) effUiScope = 'top';
     const heldUV = isPlainFold && state.dragPickedFaceUV && (tilt || effUiScope !== 'all')
       ? [state.dragPickedFaceUV.u, state.dragPickedFaceUV.v] : null;
     // Whatever lies between the fingers goes along, but not what the same line crosses elsewhere
-    const uvInHand = state.dragPickedFaceUV, pile = isPlainFold && !tilt && effUiScope === 'all' && uvInHand
+    const pile = isPlainFold && !tilt && effUiScope === 'all' && uvInHand
       && isHandMode() && (!slid || handsOwn(slid.step).pile) && isFlatPaper(faces) ? [uvInHand.u, uvInHand.v] : null;
     // A flap folded away from the viewer goes behind the whole model, unless paper lies right behind it
     const goesBehind = heldUV && !tilt && uiDir === 'mountain' && effUiScope === 'top' && isClearBehind(faces, fold);
@@ -5760,12 +5786,13 @@ export function initOrigamiStudio() {
     /** The paper between the fingers, as a step names it ... */
     const inHand = () => {
       const also = heldUV ? state.dragSheets || [] : (state.dragLegs?.also || []).map(i => uvPolyCentroid(faces[i].uvs)).map(q => [q.u, q.v]);
-      return heldUV || pile ? { heldUV: heldUV || pile, ...(heldUV ? {} : { pile: true }), ...(also.length ? { heldWith: also } : {}) } : null;
+      const all = !heldUV ? { pile: true } : ending?.length ? { pile: true, lead: Math.min(state.dragLead, also.length) } : {};
+      return heldUV || pile ? { heldUV: heldUV || pile, ...all, ...(also.length ? { heldWith: also } : {}) } : null;
     };
     /** ... and its like on the other half of the model. */
-    const twinOf = ({ heldUV: uv, heldWith = [], ...how }) => {
-      const spot = (q) => mirroredSpot(faces, q, paperBounds.center.x, isViewingBackSide()), at = spot(uv), also = heldWith.map(spot).filter(Boolean);
-      return at && { ...how, heldUV: at, ...(also.length ? { heldWith: also } : {}) };
+    const twinOf = ({ heldUV: uv, heldWith = [], lead, ...how }) => {
+      const spots = (list) => list.map(q => mirroredSpot(faces, q, paperBounds.center.x, isViewingBackSide())).filter(Boolean), [at] = spots([uv]), also = spots(heldWith);
+      return at && { ...how, ...(lead === undefined ? {} : { lead: spots(heldWith.slice(0, lead)).length }), heldUV: at, ...(also.length ? { heldWith: also } : {}) };
     };
 
     /** What the hand does to this half of the model, done to the other one as well; null if that has no such flap. */
@@ -5957,12 +5984,16 @@ export function initOrigamiStudio() {
         state.dragTook = { all, own };
         return all;
       };
-      const isAnew = heldUV && (!state.dragMotion || !state.dragSheets || state.dragByEdge) && state.settle?.kind !== 'lower';
+      const isAnew = heldUV && (!state.dragMotion || !state.dragSheets || state.dragByEdge || ending?.length) && state.settle?.kind !== 'lower';
       if (isAnew) {
         // Sheets joined right at the pinched corner come up with it. That is settled in the
         // first bit of the pull; paper that would only join later makes the flap go taut.
         // (Along an edge the crease can turn towards either end, and with it what hangs on it)
         state.dragSheets = liftedNow();
+        if (ending?.length) {
+          const lead = state.dragSheets, known = lead.map(m => findHeldFace(base.faces, m));
+          Object.assign(state, { dragLead: lead.length, dragSheets: [...lead, ...ending.filter(m => !known.includes(findHeldFace(base.faces, m)))] });
+        }
       }
       if (heldUV && state.dragKeep?.length && state.settle?.kind !== 'lower') {
         const had = state.dragSheets || [];
@@ -6056,7 +6087,7 @@ export function initOrigamiStudio() {
           // the fingers as well, the hand must have them all
           state.dragSheets = had;
           const bound = tilt ? null : inFingers(sheetsBoundTo(base, plainStep(buildAt(fold, fold.radius).step), tip, fold.u));
-          for (const set of [extra.length ? [...had, ...extra] : null, mates.length < had.length + extra.length ? mates : null, bound && [...had, ...bound]]) {
+          for (const set of [extra.length ? [...had, ...extra] : null, !ending?.length && mates.length < had.length + extra.length ? mates : null, bound && [...had, ...bound]]) {
             if (!set || !got.limited) continue;
             state.dragSheets = set;
             const now = reach();
@@ -6585,6 +6616,8 @@ export function initOrigamiStudio() {
       dragOnePiece: state.dragOnePiece,
       dragLayerToggle: state.dragLayerToggle,
       dragScopeMode: state.dragScopeMode,
+      dragPile: state.dragPile,
+      dragLead: state.dragLead,
       dragShiftFlip: state.dragShiftFlip,
       dragAltFree: state.dragAltFree,
       dragLift: state.dragLift,
@@ -7448,7 +7481,13 @@ export function initOrigamiStudio() {
     return analyzeGrabPoint(faces, state.dragStart, isViewingBackSide() ? -1 : 1).every(q => !q.present || mine.some(l => Math.abs(l - q.layer) < 0.05));
   }
 
-  function maybeArmStackHold(ev, sx, sy, pt, snap, pendingSmart = false) {
+  /** In the middle of the paper: do other sheets end where this one does, so that the hand can have them all? */
+  function endsWithOthers({ face, pt, edge }) {
+    const { uv, into } = describeGrip(face, pt, edge) || {}, long = into && Math.hypot(into.x, into.y);
+    return !!long && !!sheetsEndingAt(state.compiledPlanar.finalState.faces, [uv.u, uv.v], pt, scale(into, -1 / long))?.length;
+  }
+
+  function maybeArmStackHold(ev, sx, sy, pt, snap, pendingSmart = false, grab = null) {
     if (
       state.mode !== 'free' ||
       toolLayerScope() !== 'all' ||
@@ -7456,7 +7495,7 @@ export function initOrigamiStudio() {
       (ev.button !== undefined && ev.button !== 0) ||
       !isStackedGrabPoint(pt, snap) ||
       isOnePieceAt(pt) ||
-      (isHandMode() && isWithinPile(state.compiledPlanar.finalState.faces, pt))
+      (isHandMode() && isWithinPile(state.compiledPlanar.finalState.faces, pt) && !(grab?.face && endsWithOthers(grab)))
     ) {
       state.stackHold = null;
       return false;
@@ -7482,6 +7521,7 @@ export function initOrigamiStudio() {
     state.hoverCorner = null;
     state.dragFoldActive = true;
     state.dragScopeMode = forceAll ? 'all' : 'single';
+    state.dragPile = false;
     state.dragStackedCorner = stacked;
     state.dragOnePiece = stacked && isOnePieceAt(startPt);
     state.dragLayerToggle = false;
@@ -7859,14 +7899,13 @@ export function initOrigamiStudio() {
   }
 
   /**
-   * With "All sheets" switched on the whole pile is folded over from its rim. From a spot behind which the paper goes
-   * on nobody can do that: a flap pulled from there the way it opens is meant to open.
+   * With "All sheets" switched on the whole pile is folded over from its rim. At a spot behind which the paper goes
+   * on nobody can do that: there it is a flap that is taken, with all the sheets that end in it, and it may open as well.
    */
-  function opensFromWithin({ grab, sx, sy, chosen, item }, x, y, w, h) {
+  function pullsFromWithin({ grab, sx, sy, chosen, item }, x, y, w, h) {
     if (chosen || item || !grab?.face) return false;
     const [from, to] = [[sx, sy], [x, y]].map(([a, b]) => screenToPlane(a, b, w, h, lastCam, v3(0, 0, 0), v3(0, 0, 1)));
-    return !!from && !!to && goesOnBehind(state.compiledPlanar.finalState.faces, grab.pt, to.x - from.x, to.y - from.y)
-      && askewOpening(grab, x - sx, y - sy, w, h) < 28;
+    return !!from && !!to && goesOnBehind(state.compiledPlanar.finalState.faces, grab.pt, to.x - from.x, to.y - from.y);
   }
 
   /** Corner and edge zones a thumb reaches that did not quite land on them. */
@@ -7912,7 +7951,8 @@ export function initOrigamiStudio() {
     // A thumb on the edge close to a corner: which of the two it means shows in the way it pulls
     const nook = e.pointerType !== 'mouse' && hp.grab?.edge && !hp.chosen
       ? besideGrab(hp.sx, hp.sy, x, y, w, h, { corner: thumbReach().corner, edge: 0 }) : null;
-    const useAll = (hp.forceAll && !opensFromWithin(hp, x, y, w, h)) || !!state.stackHold?.triggered, flap = useAll ? null : flapBesideTip(hp, x, y, w, h);
+    hp.pile = hp.forceAll && pullsFromWithin(hp, x, y, w, h);
+    const useAll = (hp.forceAll && !hp.pile) || !!state.stackHold?.triggered, flap = useAll ? null : flapBesideTip(hp, x, y, w, h);
     if ((nook || flap) && Math.hypot(dx, dy) < 12) return;
     dragMoved = true;
     handPending = null;
@@ -7943,9 +7983,10 @@ export function initOrigamiStudio() {
 
   /** The hand has the paper and sets off with it. */
   function liftPaper(hp, useAll, e, x, y, w, h) {
-    const stack = hp.grab.picked || hp.grab.inside || useAll ? null : stackUnder(hp.grab);
+    const stack = hp.grab.picked || hp.grab.inside || useAll || hp.pile ? null : stackUnder(hp.grab);
     closeSheetFan();
     startDirectDragFold(hp.grab.pt, hp.grab.snap, hp.sx, hp.sy, w, h, e, useAll);
+    state.dragPile = !!hp.pile;
     armHandGrip(hp.grab);
     const beside = hp.item || hp.beside;
     if (beside) {
@@ -8142,7 +8183,7 @@ export function initOrigamiStudio() {
         gestureMode = 'hand-pending';
         handPending = { grab, ridges: chosen ? [] : ridges, sx: x, sy: y, forceAll: all, chosen };
         if (grab?.face) lookAtFoldOf(grab);
-        if (grab && !chosen && !all) maybeArmStackHold(e, x, y, grab.pt, grab.snap, true);
+        if (grab && !chosen && !all) maybeArmStackHold(e, x, y, grab.pt, grab.snap, true, grab);
         canvas.style.cursor = grab ? 'grabbing' : 'pointer';
         return;
       }
@@ -9717,8 +9758,8 @@ export function initOrigamiStudio() {
     const { way, was, foldDir, spread, onHinge, front, folds, ...fold } = step;
     for (let p = was; p; p = p.was) if (!p.way && `${p.p1},${p.p2}` === `${fold.p1},${fold.p2}`) return p; // (with its full name)
     if (!folds) return namedFold({ ...fold, foldDir, type: foldDir }, foldDir);
-    const both = folds.map(({ p1, p2, side, angleDeg, layerScope, targetLayer, seedPoint, heldUV, heldWith, pile }) => ({
-      p1, p2, side, foldType: foldDir, angleDeg, layerScope, targetLayer, seedPoint, heldUV, heldWith, pile,
+    const both = folds.map(({ p1, p2, side, angleDeg, layerScope, targetLayer, seedPoint, heldUV, heldWith, pile, lead }) => ({
+      p1, p2, side, foldType: foldDir, angleDeg, layerScope, targetLayer, seedPoint, heldUV, heldWith, pile, lead,
     }));
     return namedAsPair({ type: 'multiFold', folds: both }, namedFold({}, foldDir));
   }
@@ -10039,7 +10080,9 @@ export function initOrigamiStudio() {
     changeLastStep(info.index, (step) => {
       for (const own of step.folds || [step]) {
         own.layerScope = nextScope;
+        if (own.lead !== undefined) own.heldWith = own.heldWith.slice(0, own.lead);
         delete own.pile;
+        delete own.lead;
         if (nextScope !== 'all') continue;
         delete own.targetLayer;
         if (own.heldUV && !own.planeNormal) own.pile = true;

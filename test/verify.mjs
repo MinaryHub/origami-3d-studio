@@ -1,6 +1,6 @@
 import fs from 'fs';
 import { ORIGAMI_CATALOG } from '../src/kinematicModels.js';
-import { compilePlanarTimeline, bodyBehind, compactLayers, computeSnapPoints, computeAngleBisectorTargets, getScaleTicks, analyzeLineFoldSides, compilePlanarStep, foldWithPile, seekPairVariants, createInitialPaper, estimateBendRadius, bendTipOffset, paperAreaBySide, suggestGrabLayer, analyzeGrabPoint, findUnfoldTargetForUV,
+import { compilePlanarTimeline, bodyBehind, sheetsEndingAt, tipOfGrip, compactLayers, computeSnapPoints, computeAngleBisectorTargets, getScaleTicks, analyzeLineFoldSides, compilePlanarStep, foldWithPile, seekPairVariants, createInitialPaper, estimateBendRadius, bendTipOffset, paperAreaBySide, suggestGrabLayer, analyzeGrabPoint, findUnfoldTargetForUV,
   findHeldFace, reachPinchedPaper, limitFoldReach, sheetsLiftedWith, twinGap, sheetsBoundTo, paperPassesThroughItself, coversStandingFlap, stackOrderBroken, listSheetsAt, sheetAndCovers, withoutStep, foldedLast, stepsWithout, stepsWith, sheetsOverlap, isFlatPaper,
   bodiesAtTip, bodiesBeside, closeStackRules, foldVariants, ridgesOfSheet, wanderingCreases, tipAxis, otherPlies, endOfBox } from '../src/planarEngine.js';
 import { localizeModel } from '../src/i18n.js';
@@ -5672,6 +5672,35 @@ console.log('\nTest Group 69: Only What Lies Between the Fingers');
   const creased = [piece(0, 100, ['border', 'crease', 'border', 'border']), piece(100, 200, ['border', 'border', 'border', 'crease'])], cut = creased.map(it => ({ ...it, edgeKinds: ['border', 'border', 'border', 'border'] }));
   assert([99, 100, 101].every(x => isScreenPointOccluded(x, 50, 0, creased) && !isScreenPointOccluded(x, 50, 0, cut)), '69c: under an old crease the paper stays hidden');
   assert(!isScreenPointOccluded(1, 50, 0, creased) && !isScreenPointOccluded(100, 1, 0, creased) && isScreenPointOccluded(50, 50, 0, cut), '69c: at the rim of the covering sheet it is not');
+  // "All sheets" in the middle of the paper: all that end in the spot. A sheet folded in half, both its open edges folded down
+  const line = (y, side, more) => ({ type: 'valley', foldDir: 'valley', p1: [-2, y], p2: [2, y], side, angleDeg: 180, ...more }), square = { width: 2, height: 2 };
+  const { finalState: hem } = compilePlanarTimeline(square, [line(0, -1, { layerScope: 'all' }), line(0.6, 1, { layerScope: 'all' })]), down = v3(0, -1, 0);
+  const ends = hem.faces.map((f, i) => ({ f, i })).filter(({ f }) => Math.abs(Math.min(...f.pts.map(q => q.y)) - 0.2) < 1e-6).sort((a, b) => b.f.layer - a.f.layer);
+  const gripOf = (f, x, y) => { const at = f.pts.map((q, i) => ({ q, uv: f.uvs[i] })).filter(({ q }) => Math.abs(q.y - y) < 1e-6).sort((a, b) => a.q.x - b.q.x), k = (x - at[0].q.x) / (at[1].q.x - at[0].q.x), c = f.uvs.reduce((m, q) => [m[0] + q.u / f.uvs.length, m[1] + q.v / f.uvs.length], [0, 0]); const u = at[0].uv.u + (at[1].uv.u - at[0].uv.u) * k, v = at[0].uv.v + (at[1].uv.v - at[0].uv.v) * k; return [u + (c[0] - u) * 0.03, v + (c[1] - v) * 0.03]; };
+  const held = gripOf(ends[0].f, 0.3, 0.2), mates = sheetsEndingAt(hem.faces, held, v3(0.3, 0.2, 0), down);
+  assert(ends.length === 2 && mates?.length === 1 && findHeldFace(hem.faces, mates[0]) === ends[1].i, `69d: with all sheets the hand has both plies of the hem (${mates?.length})`);
+  const top = tipOfGrip(hem.faces, held);
+  assert(Math.hypot(top.x - 0.3, top.y - 0.2) < 1e-6, `69d: a grip tells where on the rim it was taken (${top.x.toFixed(4)},${top.y.toFixed(4)})`);
+  const body = hem.faces.findIndex(f => Math.abs(Math.min(...f.pts.map(q => q.y))) < 1e-6);
+  assert(sheetsEndingAt(hem.faces, gripOf(hem.faces[body], 0.3, 0), v3(0.3, 0, 0), down) === null, '69d: at the rim it is all the paper there is');
+  // The same crease with the front ply alone, with both, and back again
+  const alone = line(0.4, -1, { layerScope: 'top', heldUV: held }), both = foldWithPile(hem, alone), lifted = (step) => compilePlanarStep(hem, step).evaluate(1, { progress: 1, bend: false }).faces.filter(f => f.moving).length;
+  assert(both?.pile && both.layerScope === 'top' && both.lead === 0 && both.heldWith.length === 1 && !compilePlanarStep(hem, both).blocked, '69e: folded together these two go, the paper behind stays');
+  assert(lifted(alone) === 1 && lifted(both) === 2, `69e: one ply or both of them (${lifted(alone)}, ${lifted(both)})`);
+  const again = foldWithPile(hem, both);
+  assert(again && !again.pile && again.lead === undefined && again.heldWith.length === 0 && lifted(again) === 1, '69e: and back to the one in front');
+  assert(!stackOrderBroken(compilePlanarStep(hem, both).endState.faces), '69e: they lie as paper can');
+  // Four flaps meeting in the middle: the tips beside it are not in the same hand
+  const k3 = Math.SQRT1_2, { finalState: { faces: four } } = compilePlanarTimeline(square, [[k3, k3], [k3, -k3], [-k3, -k3], [-k3, k3]].map(([x, y]) => ({ type: 'valley', foldDir: 'valley', p1: [x * k3 - y * 2, y * k3 + x * 2], p2: [x * k3 + y * 2, y * k3 - x * 2], side: 1, angleDeg: 180, layerScope: 'all' })));
+  const tips = four.filter(f => f.pts.length === 3);
+  assert(tips.length === 4 && tips.every(f => { const c = f.pts.reduce((m, q) => add(m, scale(q, 1 / 3)), v3(0, 0, 0)), L = Math.hypot(c.x, c.y); return sheetsEndingAt(four, tipAt(f, [0, 0]), v3(0, 0, 0), v3(-c.x / L, -c.y / L, 0))?.length === 0; }), '69f: of four tips meeting in the middle the hand has just one');
+  // A tip of two plies on the very edge of a strip that hangs on the paper behind: that strip cannot come without it
+  const { finalState: strip } = compilePlanarTimeline(square, [line(0.5, 1, { layerScope: 'all' }), { type: 'valley', foldDir: 'valley', p1: [1.5, -0.5], p2: [0, 1], side: -1, angleDeg: 180, layerScope: 'all' }]);
+  const ears = strip.faces.map((f, i) => ({ f, i })).filter(({ f }) => f.pts.length === 3).sort((a, b) => b.f.layer - a.f.layer), awayFrom = v3(-Math.SQRT1_2, -Math.SQRT1_2, 0);
+  const ear = tipAt(ears[0].f, [0.5, 0]), pair = sheetsEndingAt(strip.faces, ear, v3(0.5, 0, 0), awayFrom);
+  assert(ears.length === 2 && pair?.length === 1 && findHeldFace(strip.faces, pair[0]) === ears[1].i, `69g: the strip below stays with the paper it hangs on (${ears.length}, ${pair?.length})`);
+  const tipFold = { type: 'valley', foldDir: 'valley', p1: [1.2, -0.4], p2: [-0.2, 1], side: 1, angleDeg: 180, layerScope: 'top', heldUV: ear };
+  assert(compilePlanarStep(strip, tipFold).movingBase.length === 2 && foldWithPile(strip, tipFold) === null, '69g: these two hang together, and no more can come along');
   console.log('  [OK] The hand takes flaps by their edges, and the rest of the paper stays where it is');
 }
 
