@@ -792,10 +792,29 @@ export function coverTest(faces, viewSign) {
     && x > q.x0 && x < q.x1 && y > q.y0 && y < q.y1 && hfPointInPoly(x, y, q.pts));
 }
 
+/** Is there something to see of this sheet right beside its corner (or edge) at `pt`, from where its paper lies towards `into`? */
+export function showsBeside({ pts, layer }, pt, into, isCovered) {
+  const L = Math.hypot(into.x, into.y) || 1, [x, y] = [into.x / L, into.y / L];
+  return [-0.015, 0.015].map(d => [pt.x + x * 0.025 - y * d, pt.y + y * 0.025 + x * d])
+    .some(([u, v]) => hfPointInPoly(u, v, pts) && !isCovered(u, v, layer || 0)); // (beside the paper there is nothing to see)
+}
+
+/** How far (deg) does paper lie around this corner of a flat model? */
+export function paperAngleAt(faces, { x, y }, r = 0.02) {
+  const n = 120, turn = (k) => ((k + 0.5) * 2 * Math.PI) / n;
+  return Array.from({ length: n }, (_, k) => faces.some(({ pts }) => hfPointInPoly(x + r * Math.cos(turn(k)), y + r * Math.sin(turn(k)), pts))).filter(Boolean).length * (360 / n);
+}
+
 /** Does paper lie all around this spot, seen from above? Fingers get hold of a whole pile only at its rim. */
 export function isWithinPile(faces, { x, y }, r = 0.06) {
   return Array.from({ length: 16 }, (_, k) => (k * Math.PI) / 8)
     .every(a => faces.some(({ pts }) => hfPointInPoly(x + r * Math.cos(a), y + r * Math.sin(a), pts)));
+}
+
+/** Does the paper go on behind this spot, seen the way (dx, dy) it is pulled? Nobody folds all of it over from there. */
+export function goesOnBehind(faces, { x, y }, dx, dy, r = 0.06) {
+  const back = Math.atan2(-dy, -dx);
+  return [back, back - 0.26, back + 0.26].some(a => faces.some(({ pts }) => hfPointInPoly(x + r * Math.cos(a), y + r * Math.sin(a), pts)));
 }
 
 /**
@@ -1426,15 +1445,17 @@ export const HAND_HOME_PITCH = -0.4;
 /**
  * Where the sheet comes to rest after it was turned. A sideways flick turns it over. A flat
  * sheet cannot balance on its edge: it drops back, or over once it was turned far enough.
- * A model with standing parts stays exactly as held, unless it was only nudged.
+ * A model with standing parts stays exactly as held, unless it was only nudged, and so does the view of
+ * somebody who looked at the sheet from elsewhere before, as long as there is something to see of it.
  * vx is in px/ms. Returns { yaw, pitch, flipped } or null.
  */
-export function resolveTurnRelease({ yaw, pitch, startYaw, vx, vy, dx, flat = false }) {
+export function resolveTurnRelease({ yaw, pitch, startYaw, startPitch = HAND_HOME_PITCH, vx, vy, dx, flat = false }) {
   const face = Math.round(startYaw / Math.PI);
   if (Math.abs(vx) > 0.75 && Math.abs(vx) > Math.abs(vy) * 1.4 && Math.abs(dx) > 40) {
     return { yaw: (face + (vx > 0 ? -1 : 1)) * Math.PI, pitch: HAND_HOME_PITCH, flipped: true };
   }
-  if (flat) {
+  const elsewhere = Math.hypot(startYaw - face * Math.PI, startPitch - HAND_HOME_PITCH) > 0.2;
+  if (flat && !(elsewhere && Math.abs(Math.cos(yaw) * Math.cos(pitch)) > 0.5)) {
     const turned = yaw - face * Math.PI;
     const over = Math.abs(turned) > 0.9 ? Math.max(1, Math.round(Math.abs(turned) / Math.PI)) * Math.sign(turned) : 0;
     return { yaw: (face + over) * Math.PI, pitch: HAND_HOME_PITCH, flipped: over % 2 !== 0 };
@@ -1458,6 +1479,20 @@ export function flickOver(trail, now) {
   const p = [...trail].reverse().find(q => now - q.t >= 50) || from, ms = Math.max(8, now - 16 - p.t, to.t - p.t);
   const vx = (to.x - p.x) / ms, vy = (to.y - p.y) / ms;
   return Math.abs(vx) > 0.75 && Math.abs(vx) > Math.abs(vy) * 1.4 && vx * (to.x - from.x) > 0 ? vx : 0;
+}
+
+/**
+ * A flick that came to a stop before the hand let go, as most do with a mouse: one short push, far and
+ * straight to the side. Somebody may also fold in such a hurry: only ask when the paper found no place to go.
+ * Returns 1 if it went to the right, -1 to the left, or 0.
+ */
+export function pushOver(trail, now) {
+  const from = trail[0], to = trail[trail.length - 1];
+  if (!from || now - from.t > 380 || now - to.t > 120) return 0;
+  const dx = to.x - from.x, away = (p, q) => Math.hypot(p.x - q.x, p.y - q.y) > 4;
+  if (Math.abs(dx) < 80 || Math.abs(to.y - from.y) > Math.abs(dx) * 0.36) return 0;
+  const start = trail[Math.max(0, trail.findIndex(q => away(q, from)) - 1)], end = trail.find(q => !away(q, to)), way = Math.sign(dx);
+  return Math.abs(dx) / Math.max(16, end.t - start.t) > 0.42 && trail.every((q, i) => !i || (q.x - trail[i - 1].x) * way > -3) ? way : 0;
 }
 
 /**

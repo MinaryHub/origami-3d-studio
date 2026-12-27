@@ -1686,6 +1686,8 @@ button, summary, label, .topbar, .viewport-wrap {
 }
 
 .quick-btn.active-layer .q-lbl { color: #0f766e; }
+.quick-btn .q-opt { opacity: 0.5; }
+.quick-btn .q-opt.on { opacity: 1; font-weight: 800; }
 
 .quick-btn.quick-new {
   border-top: 1px solid var(--border, rgba(120, 100, 80, 0.18));
@@ -3163,6 +3165,15 @@ details.panel-fold > summary .fold-summary { margin-left: 0; }
   box-shadow: 0 2px 8px rgba(207, 68, 54, 0.28);
 }
 
+.ctx-chip.ctx-pressed,
+.ctx-chip.ctx-pressed:hover {
+  background: transparent;
+  border-color: transparent;
+  color: var(--muted-foreground, #57534e);
+  font-weight: 700;
+  cursor: default;
+}
+
 .ctx-chip.ctx-press-crease:hover {
   background: #b8372a;
   border-color: #b8372a;
@@ -4222,7 +4233,7 @@ details.panel-fold > summary .fold-summary { margin-left: 0; }
   .practice-hud-bar { margin-left: env(safe-area-inset-left, 0px); }
   .work-card { max-width: 34%; }
   .studio-toast,
-  .studio-toast.at-top { top: auto; bottom: 12px; }
+  .studio-toast.at-top { top: auto; bottom: 12px; margin-left: 40px; }
 
   .quick-rail {
     top: 48px;
@@ -4249,13 +4260,36 @@ details.panel-fold > summary .fold-summary { margin-left: 0; }
     text-align: left;
     text-wrap: wrap;
   }
-  .free-context-bar,
   .press-crease-pill,
   .practice-hud-bar { bottom: var(--over-banner, 74px); }
-  .practice-hud-bar {
+  .practice-hud-bar,
+  .free-context-bar,
+  .free-context-bar:has(.ctx-ways) {
     flex-direction: column;
     align-items: stretch;
     border-radius: 14px;
+  }
+  /* What may be done with the last fold is a column of buttons, and the word of advice goes to the foot of the stage */
+  .free-context-bar,
+  .free-context-bar:has(.ctx-ways) {
+    flex-wrap: nowrap;
+    justify-content: flex-start;
+    gap: 3px;
+    padding: 5px;
+    max-width: 150px;
+    max-height: calc(100% - 78px);
+    overflow: hidden auto;
+  }
+  .free-context-bar .ctx-ways { flex: none; flex-direction: column; align-items: stretch; overflow: visible; }
+  .free-context-bar .ctx-chip { flex-shrink: 0; text-align: center; }
+  .free-context-bar .ctx-ways .ctx-chip { justify-content: center; }
+  .free-context-bar .ctx-sep { width: auto; height: 1px; margin: 1px 6px; }
+  .free-context-bar:not([style*='none']) ~ .free-banner {
+    left: 50%;
+    transform: translateX(-50%);
+    max-width: calc(100% - 250px);
+    white-space: nowrap;
+    border-radius: 999px;
   }
 
   .timeline-dock {
@@ -4270,8 +4304,14 @@ details.panel-fold > summary .fold-summary { margin-left: 0; }
   .sidebar { height: 94vh; height: 94dvh; }
 }
 
-/* Very narrow phones: the export button shows its sign only */
-@media (max-width: 350px) {
+@media (max-width: 385px) {
+  .mode-tab { padding: 5px 6px; }
+  .topbar-right { gap: 3px; }
+  #btn-open-gif { padding: 6px 7px; }
+}
+
+/* Very narrow phones: the export button shows its sign only, the switch of the sheets its words */
+@media (max-width: 355px) {
   .gif-btn-short {
     position: absolute;
     width: 1px;
@@ -4279,6 +4319,7 @@ details.panel-fold > summary .fold-summary { margin-left: 0; }
     overflow: hidden;
     clip-path: inset(50%);
   }
+  #qbtn-layer .q-svg { display: none; }
 }
 
 /* A fingertip needs more than the small buttons at the top show: they also answer right beside them */

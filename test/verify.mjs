@@ -1,7 +1,7 @@
 import fs from 'fs';
 import { ORIGAMI_CATALOG } from '../src/kinematicModels.js';
 import { compilePlanarTimeline, compactLayers, computeSnapPoints, computeAngleBisectorTargets, getScaleTicks, analyzeLineFoldSides, compilePlanarStep, foldWithPile, seekPairVariants, createInitialPaper, estimateBendRadius, bendTipOffset, paperAreaBySide, suggestGrabLayer, analyzeGrabPoint, findUnfoldTargetForUV,
-  findHeldFace, reachPinchedPaper, limitFoldReach, sheetsLiftedWith, sheetsBoundTo, paperPassesThroughItself, coversStandingFlap, stackOrderBroken, listSheetsAt, sheetAndCovers, withoutStep, foldedLast, stepsWithout, stepsWith, sheetsOverlap, isFlatPaper,
+  findHeldFace, reachPinchedPaper, limitFoldReach, sheetsLiftedWith, twinGap, sheetsBoundTo, paperPassesThroughItself, coversStandingFlap, stackOrderBroken, listSheetsAt, sheetAndCovers, withoutStep, foldedLast, stepsWithout, stepsWith, sheetsOverlap, isFlatPaper,
   bodiesAtTip, bodiesBeside, closeStackRules, foldVariants, ridgesOfSheet, wanderingCreases, tipAxis, otherPlies, endOfBox } from '../src/planarEngine.js';
 import { localizeModel } from '../src/i18n.js';
 import { GifEncoder, buildGifWorkerSource } from '../src/gifEncoder.js';
@@ -26,7 +26,8 @@ import {
   pullsOffPaper, pullsTipAside, takesHingeAlong, isWithinPile, landingsAhead, snapDoubt, cleanPullTolerance, paperOutlineAngles, settleSpin,
   trackHandRest, thirdLineAlong, middlesAlong, cornerHalves, slantLandings, mirrorLines, halvingSpots, landingsOnMiddle, halfBeside, twinCreases, slideReach, swingUnderHand,
   layOnTable, twinsOnSheet, hingeOfArc, endUnderHand, withoutDrift, wayOfCorner, askewOfSwing, widthAt,
-  trackStillness, asksWhereStill, standsAbove, HAND_BACK_REST_MS, HAND_BACK_STAY_MS, HAND_BACK_STOP_MS, HAND_BACK_SURE_MS, HAND_BACK_STAND_MS, HAND_STAND_MS, wholeEdgeLandings
+  trackStillness, asksWhereStill, standsAbove, HAND_BACK_REST_MS, HAND_BACK_STAY_MS, HAND_BACK_STOP_MS, HAND_BACK_SURE_MS, HAND_BACK_STAND_MS, HAND_STAND_MS, wholeEdgeLandings, showsBeside,
+  paperAngleAt, goesOnBehind, pushOver
 } from '../src/handFold.js';
 import { UI_STRINGS } from '../src/i18n.js';
 
@@ -5481,6 +5482,108 @@ console.log('\nTest Group 64: The Wing of a Paper Plane Comes Down on Its Keel')
   const [plain, creased] = [sheet, halves].map(own => wholeEdgeLandings(v3(-0.75, -0.95, 0), own, [hem], 0.25));
   assert(plain.length === 1 && creased.length === 1 && Math.hypot(plain[0].x - creased[0].x, plain[0].y - creased[0].y) < 1e-6, `64b: a crease that lies open in the sheet is no edge (${plain.length}, ${creased.length})`);
   console.log('  [OK] The slanted edge finds the keel, wherever its corner is taken');
+}
+
+console.log('\nTest Group 65: The Front Flap Alone, Whichever Way the Hand Sets Out');
+{
+  // A bird base made by hand. At its side corners the front flap and the back one end together, but they are joined only far away, at the tip of the leg
+  const fold = (type, p1, p2, more) => ({ type, foldDir: 'valley', p1, p2, side: 1, angleDeg: 180, layerScope: 'top', ...more });
+  const petal = (y, more) => fold('petal', [-1.4, y], [1.4, y], { pull: true, heldWith: [], ...more });
+  const steps = [
+    { type: 'rotate', angleDeg: 45 },
+    fold('valley', [1.45, 0], [-1.45, 0], { layerScope: 'all', heldUV: [0.015, 0.015], pile: true }),
+    fold('valley', [0, 1.45], [0, -1.45], { targetLayer: 0.5, seedPoint: [1.188, 0.075], heldUV: [0.98, 0.01], heldWith: [[0.6667, 0.6667]] }),
+    fold('squash', [0.10606601717798203, -0.10606601717798203], [-1.5202795795510768, 1.5202795795510768], { targetLayer: 1.5, seedPoint: [-1.263, 0.075], heldUV: [0.995, 0.015], heldWith: [[0.5, 0.1667]], way: 'squash' }),
+    { type: 'flip', axis: 'y' },
+    fold('squash', [1.7324116139070413, 1.7324116139070413], [-0.3181980515339464, -0.3181980515339464], { targetLayer: 1.5, seedPoint: [1.263, 0.075], heldUV: [0.015, 0.995], heldWith: [[0.1667, 0.5]], way: 'squash' }),
+    petal(0.4, { targetLayer: 1.5, seedPoint: [0.0377, 1.301], heldUV: [0.005, 0.99] }),
+    { type: 'flip', axis: 'y' },
+    petal(0.327, { targetLayer: 2.5, seedPoint: [0.0376, 1.301], heldUV: [0.995, 0.01] }),
+  ];
+  const { compiledSteps, finalState } = compilePlanarTimeline({ width: 2, height: 2 }, steps), { faces } = finalState;
+  assert(compiledSteps.every(c => !c.blocked) && faces.length === 20, `65: the bird base (${faces.length} sheets)`);
+  const middle = (f) => [f.uvs.reduce((a, c) => a + c.u, 0) / f.uvs.length, f.uvs.reduce((a, c) => a + c.v, 0) / f.uvs.length];
+  const at = (f, x) => f.pts.findIndex(p => Math.hypot(p.x - x, p.y - Math.SQRT2 + 1) < 1e-3), side = Math.SQRT2 - 1;
+  for (const x of [-side, side]) {
+    const ending = faces.filter(f => at(f, x) >= 0), held = ending.reduce((a, f) => (f.layer > a.layer ? f : a)), tip = held.pts[at(held, x)];
+    assert(ending.length === 10 && ending.filter(f => f.layer > 0).length === 5, `65a: five sheets in front and five behind end in the corner (${ending.map(f => f.layer)})`);
+    const [u, v] = middle(held), own = held.uvs[at(held, x)], heldUV = [own.u + (u - own.u) * 0.05, own.v + (v - own.v) * 0.05];
+    const wrong = [];
+    for (let deg = -24; deg <= 24; deg += 4) for (const q of [0.12, 0.19, 0.27, 0.35]) {
+      const way = Math.atan2(0.332 - tip.y, -tip.x) + (deg * Math.PI) / 180, n = v3(-Math.cos(way), -Math.sin(way), 0), mid = sub(tip, scale(n, 0.21)), d = v3(-n.y, n.x, 0);
+      const [p1, p2] = [-1.6, 1.6].map(k => add(mid, scale(d, k))).map(p => [p.x, p.y]);
+      const step = fold('valley', p1, p2, { side: 1, targetLayer: held.layer, seedPoint: middle(held), heldUV });
+      const layers = sheetsLiftedWith(finalState, step, tip, n, q, { close: true }).map(m => faces[findHeldFace(faces, m)].layer);
+      if (layers.length < 4 || layers.some(l => l < 0)) wrong.push(`${deg}° ${q}: ${layers}`);
+    }
+    assert(!wrong.length, `65a: the front flap comes up by itself at ${x.toFixed(2)}, straight to the middle line or a good way beside it (${wrong.slice(0, 3).join(' | ')})`);
+
+    // What can be seen of them right there: the front of the petal and of the leg above it, nothing of what lies behind
+    for (const view of [1, -1]) {
+      const isCovered = coverTest(faces, view), seen = ending.filter(f => {
+        const c = f.pts.reduce((a, p) => add(a, scale(p, 1 / f.pts.length)), v3(0, 0, 0));
+        return showsBeside(f, tip, sub(c, tip), isCovered);
+      });
+      assert(seen.length === 2 && seen.every(f => f.layer * view > 0), `65b: seen from ${view > 0 ? 'the front' : 'behind'} only the paper lying there can be meant (${seen.map(f => f.layer)})`);
+    }
+  }
+  console.log('  [OK] The hand takes the flap in front, and what lies behind stays');
+}
+
+console.log('\nTest Group 66: What the Hand Means, Read From Where and How It Pulls');
+{
+  // A push to the side turns the sheet over, also when the hand comes to rest before it lets go
+  const push = (dx, ms, { dy = 0, rest = 0, back = 0 } = {}) => {
+    const n = 14, trail = Array.from({ length: n + 1 }, (_, i) => { const t = i / n, e = t * t * (3 - 2 * t); return { x: 200 + dx * e, y: 300 + dy * e, t: 1000 + ms * t }; });
+    if (back) trail.push({ x: trail.at(-1).x - back, y: 300 + dy, t: 1000 + ms + 16 });
+    return pushOver(trail, trail.at(-1).t + rest);
+  };
+  assert(push(100, 200) === 1 && push(-150, 250) === -1 && push(180, 220, { rest: 60 }) === 1, '66a: a short straight push turns the sheet over');
+  assert(!push(70, 150) && !push(260, 420) && !push(150, 250, { dy: 80 }) && !push(150, 250, { back: 12 }) && !push(150, 200, { rest: 150 }), '66a: not a small one, a slow one, one that goes down as well, that comes back or that waits');
+
+  // How much paper lies around a corner, and whether it goes on behind the hand
+  const square = { width: 2, height: 2 }, sheet = createInitialPaper(2, 2).faces;
+  assert(Math.abs(paperAngleAt(sheet, { x: 1, y: 1 }) - 90) < 7 && paperAngleAt(sheet, { x: 0, y: 1 }) > 170, '66b: a quarter turn at a corner, half a turn at an edge');
+  const fold = (p1, p2, more) => ({ type: 'valley', foldDir: 'valley', p1, p2, side: 1, angleDeg: 180, layerScope: 'all', ...more });
+  const corner = compilePlanarTimeline(square, [fold([1.4, -0.4], [-0.4, 1.4], { side: -1 })]).finalState.faces, bend = { x: 1, y: 0 };
+  assert(corner.length === 2 && paperAngleAt(corner, bend) > 125, `66b: more than a square corner beside a folded one (${paperAngleAt(corner, bend)})`);
+  assert(!goesOnBehind(sheet, { x: 0.98, y: 0 }, -1, 0) && goesOnBehind(sheet, { x: 0.98, y: 0 }, 1, 0) && !goesOnBehind(sheet, { x: 0.97, y: 0.97 }, -1, -1), '66c: nothing lies behind the rim that is pulled inwards');
+  assert(goesOnBehind(corner, { x: 0.02, y: 0.02 }, 1, 1) && goesOnBehind(sheet, { x: 0.98, y: 0 }, 0, 1), '66c: behind the tip of a flap that lies on the sheet, and along its edge, the paper goes on');
+
+  // Both halves at once, another way than over: the very same way on both sides
+  const half = compilePlanarTimeline(square, [fold([-1.4, 0], [1.4, 0])]).finalState;
+  const spotsOf = (faces) => faces.flatMap(f => f.pts.map(p => [p.x, p.y]));
+  let ways = 0;
+  for (const [x, y] of [[0.2, -0.5], [0.35, -0.7], [0.5, -0.35], [0.1, -0.25]]) {
+    const mid = [(1 + x) / 2, y / 2], L = Math.hypot(1 - x, y), [ux, uy] = [(1 - x) / L, -y / L], at = (k) => [mid[0] - uy * k, mid[1] + ux * k];
+    const one = [1, -1].map(q => ({ p1: at(-2), p2: at(2), side: q, foldType: 'valley', angleDeg: 180, layerScope: 'all' }))
+      .find(f => compilePlanarStep(half, { type: 'valley', ...f }).endState.faces.every(q => q.pts.every(p => (p.x - mid[0]) * ux + (p.y - mid[1]) * uy < 1e-6)));
+    const its = { ...one, p1: [-one.p1[0], one.p1[1]], p2: [-one.p2[0], one.p2[1]], side: -one.side };
+    for (const way of [...seekPairVariants(half, { type: 'multiFold', folds: [one, its] })].filter(Boolean)) {
+      ways++;
+      const all = spotsOf(way.compiled.endState.faces);
+      const lone = all.filter(([a, b]) => !all.some(([c, d]) => Math.hypot(a + c, b - d) < 0.012));
+      assert(!lone.length, `66d: ${way.way} at the corners brought to ${x}, ${y}: the halves are mirror images (${lone.slice(0, 2).map(q => q.map(k => k.toFixed(2)))})`);
+    }
+  }
+  assert(ways >= 4, `66d: such ways are found (${ways})`);
+  const [left, right] = [-1, 1].map(k => [{ pts: [[0.2, 0], [0.9, 0.1], [0.5, 0.8]].map(([x, y]) => v3(x * k, y, 0)) }]);
+  assert(twinGap(left, right, 0) < 1e-9 && twinGap(left, right, 0.1) > 0.15, '66d: mirror images are known as such, about their own middle only');
+  assert(twinGap(left, [{ pts: right[0].pts.map((p, i) => (i === 2 ? v3(p.x, p.y * 1.1, 0) : p)) }], 0) > 0.05, '66d: a bigger flap is no mirror image');
+
+  // A pair folded one after the other is one step: it cannot be taken out and done last by halves
+  const ears = { type: 'inTurn', folds: [[0.6, 1], [-0.6, -1]].map(([x, k]) => ({ type: 'valley', foldDir: 'valley', p1: [x, 2], p2: [x, -2], side: k, angleDeg: 180, layerScope: 'all' })) };
+  const steps = [ears, fold([-2, 0.7], [2, 0.7])], now = compilePlanarTimeline(square, steps);
+  assert(foldedLast(square, steps, 0, now) === null, '66e: a pair is not folded last by halves');
+
+  // From the chair a flat sheet drops back to the desk. Who looked at it from elsewhere goes on from where they like
+  const turn = (o) => resolveTurnRelease({ yaw: 0.6, pitch: -0.7, startYaw: 0, vx: 0, vy: 0, dx: 60, flat: true, ...o });
+  assert(turn()?.pitch === HAND_HOME_PITCH && turn().yaw === 0, '66f: turned in the hands it drops back');
+  assert(turn({ startYaw: 0.38, startPitch: -0.66 }) === null, '66f: looked at from the side, it is seen from where the hand left it');
+  assert(turn({ startYaw: 0.38, startPitch: -0.66, yaw: 0.1, pitch: -0.45 })?.yaw === 0, '66f: near the desk view it goes there');
+  assert(turn({ startYaw: 0.38, startPitch: -0.66, yaw: 1.4 }) !== null, '66f: nobody looks at the sheet edge-on');
+  assert(turn({ startYaw: 0.38, startPitch: -0.66, vx: 1.2 })?.flipped === true, '66f: a flick turns it over from there as well');
+  console.log('  [OK] Pushes, pulls, pairs and the way one looks at the paper are taken as meant');
 }
 
 console.log(`\nSUMMARY: ${passed} passed, ${failed} failed`);

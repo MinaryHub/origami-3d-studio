@@ -529,13 +529,23 @@ function faceTextureMatrix(face, scrPts) {
   return { a, b, c, d, e, f };
 }
 
-function buildStudioLights(cam) {
-  const toCam = scale(cam.forward, -1);
-  const camVec = (rx, uy, cz) => norm(add(add(scale(cam.right, rx), scale(cam.up, uy)), scale(toCam, cz)));
+/**
+ * What is held up to the eye is lit from beside it, wherever the eye goes. A desk has its lamp above, on the side of
+ * the chair: paper that lies flat is as bright from every side as it is from there (`LAMP_LEAN` off the upright),
+ * and only what stands up gets its shade. `overDesk`: 0..1, how much of a desk it is.
+ */
+const LAMP_LEAN = 0.4;
+function buildStudioLights(cam, overDesk = 0) {
+  const seenBy = (right, up, toward) => (rx, uy, cz) => norm(add(add(scale(right, rx), scale(up, uy)), scale(toward, cz)));
+  const beside = seenBy(cam.right, cam.up, scale(cam.forward, -1));
+  const n = cam.forward.z > 0 ? -1 : 1, far = Math.hypot(cam.up.x, cam.up.y), c = Math.cos(LAMP_LEAN), q = Math.sin(LAMP_LEAN);
+  const [ux, uy] = far > 1e-3 ? [cam.up.x / far, cam.up.y / far] : [0, 1]; // away from the viewer, on the desk
+  const above = seenBy(v3(uy * n, -ux * n, 0), v3(ux * c, uy * c, n * q), v3(-ux * q, -uy * q, n * c));
+  const from = (...at) => (overDesk > 0 ? norm(add(scale(beside(...at), 1 - overDesk), scale(above(...at), overDesk))) : beside(...at));
   return {
-    keyLight: camVec(-0.42, 0.68, 0.65),
-    fillLight: camVec(0.55, -0.28, 0.52),
-    rimLight: camVec(0.15, 0.35, -0.92),
+    keyLight: from(-0.42, 0.68, 0.65),
+    fillLight: from(0.55, -0.28, 0.52),
+    rimLight: from(0.15, 0.35, -0.92),
     sky: turnFlat(v3(0, 1, 0), -(cam.spin || 0)),
   };
 }
@@ -1789,15 +1799,20 @@ function drawHandModeCues(ctx, width, height, cam, cues, isDark, layerThick) {
     ctx.restore();
   }
 
-  // Ridge that is still springy: a fingertip slides along it to show what to do
+  // Ridge that is still springy: a fingertip slides along it to show what to do.
+  // It keeps off the ends: there the corners are, and who takes hold of one folds it
   if (rubHint && rubHint.length && !hoverEdge) {
     const cyc = (clock / 2.6) % 1;
     const go = Math.max(0, Math.min(1, (cyc - 0.12) / 0.6));
     const fade = Math.min(1, cyc / 0.1) * Math.min(1, Math.max(0, (0.92 - cyc) / 0.14));
+    const along = ({ s1, s2 }, k) => {
+      const off = Math.min(0.24, 44 / (Math.hypot(s2.x - s1.x, s2.y - s1.y) || 1)), q = off + (1 - 2 * off) * k;
+      return { x: s1.x + (s2.x - s1.x) * q, y: s1.y + (s2.y - s1.y) * q };
+    };
     ctx.save();
     ctx.lineCap = 'round';
-    for (const { s1, s2 } of rubHint) {
-      const tip = { x: s1.x + (s2.x - s1.x) * go, y: s1.y + (s2.y - s1.y) * go };
+    for (const ridge of rubHint) {
+      const { s1, s2 } = ridge, from = along(ridge, 0), tip = along(ridge, go);
       ctx.beginPath();
       ctx.moveTo(s1.x, s1.y);
       ctx.lineTo(s2.x, s2.y);
@@ -1808,15 +1823,15 @@ function drawHandModeCues(ctx, width, height, cam, cues, isDark, layerThick) {
       ctx.setLineDash([]);
       if (fade > 0.02 && go > 0) {
         ctx.beginPath();
-        ctx.moveTo(s1.x, s1.y);
+        ctx.moveTo(from.x, from.y);
         ctx.lineTo(tip.x, tip.y);
         ctx.lineWidth = 4;
         ctx.strokeStyle = `rgba(255, 255, 255, ${(0.75 * fade).toFixed(3)})`;
         ctx.stroke();
       }
     }
-    const { s1, s2 } = rubHint[0];
-    drawHandGlyph(ctx, s1.x + (s2.x - s1.x) * go, s1.y + (s2.y - s1.y) * go, { alpha: Math.max(0, fade) * 0.95, scale: 0.86, press: 0.7 });
+    const { x, y } = along(rubHint[0], go);
+    drawHandGlyph(ctx, x, y, { alpha: Math.max(0, fade) * 0.95, scale: 0.86, press: 0.7 });
     ctx.restore();
   }
 
@@ -1983,7 +1998,7 @@ function drawPaper(ctx, width, height, cam, frameData, options) {
   const viewSideZ = (cam.eye.z - cam.target.z) >= 0 ? 1 : -1;
   // Which side of the z = 0 table plane the eye is on (for lifted-flap shadow partitioning)
   const eyeSideZ = cam.eye.z >= 0 ? 1 : -1;
-  const studioLights = buildStudioLights(cam);
+  const studioLights = buildStudioLights(cam, desk ? desk.alpha ?? 1 : 0);
 
   for (let i = 0; i < faces.length; i++) {
     const f = faces[i];
@@ -2636,6 +2651,8 @@ function drawPaper(ctx, width, height, cam, frameData, options) {
     ctx.restore();
   };
 
+  const signedArea = (pts) => pts.reduce((sum, a, k) => sum + a.x * pts[(k + 1) % pts.length].y - pts[(k + 1) % pts.length].x * a.y, 0) / 2;
+
   const drawFlapShadow = () => {
     // Project every lifted face onto the table plane along the (softened) key light.
     // Mostly overhead soft-box light with a hint of the key direction: the shadow sits
@@ -2660,13 +2677,9 @@ function drawPaper(ctx, width, height, cam, frameData, options) {
         hSum += Math.abs(p.z);
       }
       if (!ok) continue;
-      let area2 = 0;
-      for (let k = 0; k < proj.length; k++) {
-        const a = proj[k], b = proj[(k + 1) % proj.length];
-        area2 += a.x * b.y - b.x * a.y;
-      }
-      if (Math.abs(area2) < 0.5) continue;
-      if (area2 < 0) proj.reverse();
+      const area = signedArea(proj);
+      if (Math.abs(area) < 0.25) continue;
+      if (area < 0) proj.reverse();
       shadowPolys.push({ pts: proj, h: hSum / src.length, pxPerUnit: it.avgScale || 200 });
     }
     if (!shadowPolys.length) return;
@@ -2677,7 +2690,8 @@ function drawPaper(ctx, width, height, cam, frameData, options) {
 
     ctx.save();
     ctx.beginPath();
-    for (const it of restingFlat) tracePoly(it.scrPts);
+    // (all sheets the same way round: fronts and backs that lie on each other would leave holes)
+    for (const { scrPts } of restingFlat) tracePoly(signedArea(scrPts) < 0 ? [...scrPts].reverse() : scrPts);
     ctx.clip('nonzero');
     ctx.fillStyle = '#000';
     ctx.shadowOffsetX = OFF * dpr;

@@ -1106,19 +1106,22 @@ export function bodiesBeside({ bodies }, sheet) {
  * An edge taken by its middle (`byEdge`) may run out far from the fingers: what is joined there is
  * not in the hand, it comes along only where the crease gets past that place. Nor is a body that
  * ends in the same tip beside the held one, unless the hand has taken it as well (`also`: its sheets).
+ * `close`: only what is joined near the fingers. Of what hangs together at the far end of the crease alone
+ * (the front and the back flap of a bird base) it depends on a hair's breadth whether the crease gets there.
  * (The same is asked several times while the hand is in one place, so the last answers are kept.)
  */
-export function sheetsLiftedWith(baseState, step, tip, n, q, { byEdge = false, also = [] } = {}) {
+export function sheetsLiftedWith(baseState, step, tip, n, q, { byEdge = false, also = [], close = false } = {}) {
   const { faces } = baseState, known = (factsOf(faces).lifted ||= new Map());
   const key = JSON.stringify([step, tip, n, q, byEdge, also, faces.map(f => f.layer)]);
   if (known.size > 60) known.clear();
   if (!known.has(key)) known.set(key, liftedWith(baseState, step, tip, n, q, byEdge, also));
-  return [...known.get(key)];
+  const { all, near } = known.get(key);
+  return [...(close && !byEdge ? near : all)];
 }
 function liftedWith(baseState, step, tip, n, q, byEdge, also) {
   const faces = baseState.faces;
   const heldIdx = findHeldFace(faces, step.heldUV);
-  if (heldIdx < 0) return [];
+  if (heldIdx < 0) return { all: [], near: [] };
   const spots = faces.map(f => spotOnFace(f, tip)?.spot);
   const spot = spots[heldIdx];
   const around = spot ? faces.flatMap((f, i) => (spots[i] && Math.hypot(spots[i].u - spot.u, spots[i].v - spot.v) < 6e-3 ? [i] : [])) : [heldIdx];
@@ -1127,32 +1130,60 @@ function liftedWith(baseState, step, tip, n, q, byEdge, also) {
   const apart = new Set(ends ? bodiesBeside(ends, heldIdx).flatMap(b => b.sheets) : []);
   const inBend = faces.flatMap((f, i) => (also.includes(i) || (spots[i] && !apart.has(i) && (f.layer || 0) > from && (f.layer || 0) < to) ? [i] : []));
   const middle = (i) => middleOfFace(faces[i]);
-  let set = new Set([heldIdx, ...around, ...inBend]);
-  const grip = set.size > 1 ? { ...step, heldWith: [...(step.heldWith || []), ...[...set].filter(i => i !== heldIdx).map(middle)] } : step;
-  const { movers, originAt } = pulledCrease(baseState, grip, tip, n);
+  const first = new Set([heldIdx, ...around, ...inBend]);
+  const grip = first.size > 1 ? { ...step, heldWith: [...(step.heldWith || []), ...[...first].filter(i => i !== heldIdx).map(middle)] } : step;
+  const { movers, originAt } = pulledCrease(baseState, grip, tip, n), known = new Map();
+  const moversAt = (at) => known.get(at) || known.set(at, movers(at)).get(at);
   const small = faces.reduce((a, f) => a + polyArea3D(f.pts), 0) * 0.03;
   // A bend in the fingers leaves no choice: what hangs on it right away has to come as well
   // (a crease that lies open again is no bend, nor is another body taken along)
-  const sheetOf = set.size > 1 ? flatSheets(faces) : null;
-  if (sheetOf && [...set].some(i => sheetOf[i] !== sheetOf[heldIdx] && !also.includes(i))) set = new Set([...set, ...movers(q / 8)]);
-  for (let k = 1; k <= (byEdge ? 1 : 8); k++) {
-    const at = (q * k) / 8;
-    const next = movers(at);
-    const leaps = [...next].some((i) => {
-      const part = set.has(i) ? null : movingSidePart(faces[i], originAt(at), n, 1);
-      return part && polyArea3D(part) > small;
-    });
-    if (leaps) break;
-    set = new Set([...set, ...next]);
-  }
+  const sheetOf = first.size > 1 ? flatSheets(faces) : null, isBent = !!sheetOf && [...first].some(i => sheetOf[i] !== sheetOf[heldIdx] && !also.includes(i));
+  /** What the first stretch of the pull brings up, `add` telling which of the sheets the crease gets to belong to those in the hand. */
+  const broughtUp = (add) => {
+    let set = isBent ? add(first, moversAt(q / 8), q / 8) : first;
+    for (let k = 1; k <= (byEdge ? 1 : 8); k++) {
+      const at = (q * k) / 8, next = moversAt(at);
+      const leaps = [...next].some((i) => {
+        const part = set.has(i) ? null : movingSidePart(faces[i], originAt(at), n, 1);
+        return part && polyArea3D(part) > small;
+      });
+      if (leaps) break;
+      set = add(set, next, at);
+    }
+    return set;
+  };
+  // Of the paper that would have to come along (`next`), that which is joined to `own` near the fingers
+  const joints = jointsOf(faces);
+  const hangsOn = (own, next, at) => {
+    const got = new Set(own), rest = new Set([...next].filter(i => !own.has(i))), over = (p) => dot(sub(p, originAt(at)), n);
+    const isNear = ({ a, b }) => {
+      const ha = over(a), hb = over(b), end = () => lerp3(a, b, ha / (ha - hb));
+      if (Math.max(ha, hb) < 1e-6) return false;
+      const from = ha < 0 ? end() : a, d = sub(hb < 0 ? end() : b, from);
+      return dist(tip, add(from, scale(d, Math.max(0, Math.min(1, dot(sub(tip, from), d) / (dot(d, d) || 1)))))) < q * 1.75;
+    };
+    for (let more = true; more;) {
+      more = false;
+      for (const i of rest) {
+        if (![...joints[i]].some(([j, runs]) => got.has(j) && runs.some(isNear))) continue;
+        got.add(i);
+        rest.delete(i);
+        more = true;
+      }
+    }
+    return got;
+  };
   const mates = (list) => [...list].filter(i => i !== heldIdx).map(middle);
-  const all = mates(set);
-  if (!all.length || !step.p1 || !step.p2) return all;
-  const goesOver = foldsOverTogether(baseState, step, tip, n, q);
-  if (goesOver(all)) return all;
-  // Both halves of a ridge stay between the fingers as long as they can go over in some direction
-  const ridge = mates([...around, ...inBend]);
-  return ridge.length && goOverSomeWay(baseState, step, tip, n, q, ridge, goesOver) ? ridge : [];
+  const goesOver = step.p1 && step.p2 ? foldsOverTogether(baseState, step, tip, n, q) : () => true;
+  const settled = (list) => {
+    if (!list.length || goesOver(list)) return list;
+    // Both halves of a ridge stay between the fingers as long as they can go over in some direction
+    const ridge = mates([...around, ...inBend]);
+    return ridge.length && goOverSomeWay(baseState, step, tip, n, q, ridge, goesOver) ? ridge : [];
+  };
+  const whole = broughtUp((own, next) => new Set([...own, ...next])), close = byEdge ? whole : broughtUp(hangsOn);
+  const all = settled(mates(whole));
+  return { all, near: close.size === whole.size ? all : settled(mates(close)) };
 }
 
 /**
@@ -3941,8 +3972,11 @@ export function foldWithPile(baseState, step) {
  */
 export const foldVariants = (baseState, step) => [...seekFoldVariants(baseState, step)].filter(Boolean);
 
-/** foldVariants, one attempt after the other: in a thick stack each may take a while. Yields null for a way that does not go. */
-export function* seekFoldVariants(baseState, step, only = '') {
+/**
+ * foldVariants, one attempt after the other: in a thick stack each may take a while. Yields null for a way that does
+ * not go. `only`: just this way, a squash just the way `how` it is opened ({}, { onHinge: true } or { spread: true }).
+ */
+export function* seekFoldVariants(baseState, step, only = '', how = null) {
   const { faces } = baseState;
   if ((step.type !== 'valley' && step.type !== 'mountain') || step.planeNormal || Math.abs(step.angleDeg ?? 180) < 179 || !isFlatPaper(faces)) return;
   const sheet = flatSheets(faces);
@@ -3951,12 +3985,12 @@ export function* seekFoldVariants(baseState, step, only = '') {
   if (plain.blocked) return;
   const own = taken(plain), same = (compiled) => { const s = taken(compiled); return s.size === own.size && [...s].every(i => own.has(i)); };
   const found = new Set();
-  const attempt = (way, type, isRight = () => true, how = {}) => {
+  const attempt = (way, type, isRight = () => true, opened = {}) => {
     if (only && way !== only) return null;
-    const made = { ...step, type, foldDir: step.type, ...how }, compiled = compilePlanarStep(baseState, made);
+    const made = { ...step, type, foldDir: step.type, ...opened }, compiled = compilePlanarStep(baseState, made);
     if (compiled.blocked || !same(compiled) || !isRight(compiled)) return null;
     found.add(way);
-    return { way, step: made, compiled };
+    return { way, step: made, compiled, how: opened };
   };
   if (own.size > 1) {
     // Where its sheets hang together all around the crease the tip is closed: pushing that in is a sink
@@ -3974,12 +4008,13 @@ export function* seekFoldVariants(baseState, step, only = '') {
     }));
     yield attempt('inside', isClosed ? 'sink' : 'insideReverse');
     yield attempt('outside', 'outsideReverse');
-    if (own.size === 2) {
+    if (how) yield (own.size === 2 || (how.spread && own.size < 4)) && attempt('squash', 'squash', undefined, how);
+    else if (own.size === 2) {
       // Where the tip cannot open alike to both sides of where it lands, it opens over its own hinge
       const there = attempt('squash', 'squash');
       yield ((!there || there.compiled.isAskew) && attempt('squash', 'squash', undefined, { onHinge: true })) || there;
     }
-    if (own.size < 4 && !found.has('squash')) yield attempt('squash', 'squash', undefined, { spread: true });
+    if (!how && own.size < 4 && !found.has('squash')) yield attempt('squash', 'squash', undefined, { spread: true });
   }
   // Slid into a pocket in one piece: every sheet turns the same way, and paper that lay still is under
   // the flap and hides some of it
@@ -4015,14 +4050,39 @@ export function* seekPairVariants(baseState, step) {
     return { ...fold, type, foldDir: type, heldUV: [at.u + (c.u - at.u) * 0.03, at.v + (c.v - at.v) * 0.03], heldWith: also.map(q => [q.u, q.v]) };
   });
   if (!halves.every(Boolean)) return;
+  const middle = (step.folds[0].p1[0] + step.folds[1].p1[0]) / 2, gap = (...both) => twinGap(...both.map(q => q.filter(f => f.moving)), middle);
+  const most = gap(...[0, 1].map(k => lies.filter(f => f.subFoldIdx === k))) + 0.006; // (a model folded by hand is never quite even)
+  const go = (base, half, way, how) => [...seekFoldVariants(base, half, way, way === 'squash' ? how : null)].find(Boolean);
   for (const one of seekFoldVariants(baseState, halves[0])) {
     yield null;
-    let other = null;
-    if (one) for (const made of seekFoldVariants(one.compiled.endState, halves[1], one.way)) other ||= made;
-    if (!other) continue;
-    const both = { type: 'inTurn', foldDir: one.step.foldDir, folds: [one.step, other.step] };
-    yield { way: one.way, step: both, compiled: compilePlanarStep(baseState, both) };
+    if (!one) continue;
+    // Both halves go the very same way. Where the other one cannot open like this one any more, both open another way
+    const others = one.way === 'squash' ? [{ onHinge: true }, {}, { spread: true }].filter(q => Object.keys(q)[0] !== Object.keys(one.how)[0]) : [];
+    for (const how of [one.how, ...others]) {
+      const first = how === one.how ? one : go(baseState, halves[0], one.way, how), other = first && go(first.compiled.endState, halves[1], one.way, how);
+      yield null;
+      if (!other || gap(...[first, other].map(q => poseOf(q.compiled.evaluate, 1))) > most) continue;
+      const both = { type: 'inTurn', foldDir: first.step.foldDir, folds: [first.step, other.step] };
+      yield { way: one.way, step: both, compiled: compilePlanarStep(baseState, both) };
+      break;
+    }
   }
+}
+
+/** How far is the flat paper `mine` from being the mirror image of `its` on the other side of the line x = `middle`? 0: it is. */
+export function twinGap(mine, its, middle) {
+  const [p, q] = [mine, its].map((faces) => {
+    let a = 0, x = 0, y = 0; // area and centre of all of it
+    for (const { pts } of faces) {
+      const way = Math.sign(polyNormal(pts).z) || 1;
+      pts.forEach((b, i) => {
+        const c = pts[(i + 1) % pts.length], k = (b.x * c.y - c.x * b.y) * way * 0.5;
+        a += k; x += ((b.x + c.x) / 3) * k; y += ((b.y + c.y) / 3) * k;
+      });
+    }
+    return { a, x: x / (a || 1), y: y / (a || 1) };
+  });
+  return Math.max(Math.abs(p.a - q.a) / (Math.max(p.a, q.a) || 1), Math.hypot(p.x + q.x - 2 * middle, p.y - q.y));
 }
 
 /**
@@ -7795,7 +7855,8 @@ function foldTurnedAlong(step, turns) {
  */
 export function foldedLast(paper, steps, idx, now) {
   const folds = now.activeFolds, k = folds.findIndex(f => f.foldId === idx);
-  if (k < 0 || steps[idx].type === 'inTurn' || steps.some(s => s.targetFoldId === idx)) return null;
+  // (a flap of a pair folded in turn is no step of its own)
+  if (k < 0 || !steps[idx] || steps[idx].type === 'inTurn' || steps.some(s => s.targetFoldId === idx)) return null;
   if (folds.slice(k + 1).some(f => uvPolySetsOverlap(f.movingUVs, folds[k].movingUVs))) return null;
   const step = foldTurnedAlong(steps[idx], steps.slice(idx + 1).filter(s => s.type === 'flip' || s.type === 'rotate'));
   if (!step) return null;
