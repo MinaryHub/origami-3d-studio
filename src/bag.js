@@ -126,7 +126,9 @@ function waysThrough({ hull }) {
     for (const w of [v3(x / L, y / L, 0), v3(-y / L, x / L, 0)]) if (!ways.some(d => Math.abs(d.x * w.x + d.y * w.y) > 0.9995)) ways.push(w);
   };
   hull.forEach((p, i) => { const q = next(i); add(p.x - c.x, p.y - c.y); add((p.x + q.x) / 2 - c.x, (p.y + q.y) / 2 - c.y); add(q.x - p.x, q.y - p.y); });
-  return { ways, c };
+  // Of two that are as good, the upright one comes first, then the one that rises to the right
+  const rank = ({ x, y }) => Math.round(Math.abs(y) * 1e4) + (x * y > 0 ? 0.5 : 0);
+  return { ways: ways.sort((a, b) => rank(b) - rank(a)), c };
 }
 
 const STRIPS = 6, UP = v3(0, 0, 1);
@@ -332,7 +334,7 @@ function* blowUpRoom(faces, joints, room) {
   for (const way of ways) {
     yield;
     const tried = tryWay(way);
-    if (tried.bad < best.bad) best = tried;
+    if (tried.bad < best.bad - 1e-6) best = tried;
   }
   if (best.bad === Infinity) return null;
   const { way, wall } = best, { across, rows } = wall;

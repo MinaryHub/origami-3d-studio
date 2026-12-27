@@ -3706,6 +3706,8 @@ function drawPracticeOverlay(ctx, width, height, cam, practice, isDark) {
 
   for (let i = 0; i < guides.length; i++) {
     const g = guides[i];
+    // (turned over or pulled open there is no line to fold: the hand shows the way, a line across would look like one)
+    if (g.type === 'action' && cornerHint?.path && !matched) continue;
     const c1 = worldToCamera(g.p1, cam);
     const c2 = worldToCamera(g.p2, cam);
     if (c1.z <= 0.1 || c2.z <= 0.1) continue;

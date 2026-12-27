@@ -271,11 +271,13 @@ export function renderInstructionSheetCanvas(model, evaluateAtPos, options = {})
     customFrontTex = null,
     customBackTex = null,
     paperAspect = 1,
-    ratioLabel = '1:1',
+    countLabel = (n) => `${n} steps · 1:1`,
     valleyLabel = 'Valley',
     mountainLabel = 'Mountain',
     cpCellLabel = 'Crease Pattern',
     finalCellLabel = 'Finished Model',
+    doneLabel = 'DONE',
+    footerLabel = 'Printable Guide Sheet',
     stepLabelPrefix = 'STEP',
   } = options;
 
@@ -311,7 +313,7 @@ export function renderInstructionSheetCanvas(model, evaluateAtPos, options = {})
   ctx.fillText(String(model?.displayName || 'Origami 3D Model'), padX, 34);
   ctx.fillStyle = '#78716c';
   ctx.font = '500 14px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
-  ctx.fillText(`${model?.displaySub || ''} · ${steps.length} steps · ${ratioLabel}`.replace(/^\s*·\s*/, ''), padX, 72);
+  ctx.fillText(`${model?.displaySub || ''} · ${countLabel(steps.length)}`.replace(/^\s*·\s*/, ''), padX, 72);
 
   ctx.strokeStyle = '#e7e5e4';
   ctx.lineWidth = 1.5;
@@ -390,7 +392,7 @@ export function renderInstructionSheetCanvas(model, evaluateAtPos, options = {})
       ctx.drawImage(thumbCanvas, ix, iy);
       ctx.fillStyle = '#cf4436';
       ctx.font = '700 11px ui-monospace, SFMono-Regular, Menlo, monospace';
-      ctx.fillText('★ DONE', x + 12, y + imgH + 8);
+      ctx.fillText(`★ ${doneLabel}`, x + 12, y + imgH + 8);
       ctx.fillStyle = '#1c1917';
       ctx.font = '700 13.5px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
       ctx.fillText(finalCellLabel, x + 12, y + imgH + 26);
@@ -457,7 +459,7 @@ export function renderInstructionSheetCanvas(model, evaluateAtPos, options = {})
   ctx.fillStyle = '#a8a29e';
   ctx.textAlign = 'right';
   ctx.font = '500 12px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
-  ctx.fillText('Origami 3D Studio · Printable Guide Sheet', sheetW - padX, fy);
+  ctx.fillText(`Origami 3D Studio · ${footerLabel}`, sheetW - padX, fy);
   ctx.textAlign = 'left';
 
   return sheet;

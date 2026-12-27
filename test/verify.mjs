@@ -6,12 +6,13 @@ import { compilePlanarTimeline, blowsUp, comesOutOver, sheetsGoneAlong, turnsPag
 import { localizeModel } from '../src/i18n.js';
 import { GifEncoder, buildGifWorkerSource } from '../src/gifEncoder.js';
 import { analyzeCreasePatternKawasaki, buildFoldFileObject, parseFoldFileText, hitTestCrease2D } from '../src/origamiAnalysis.js';
-import { v3, add, scale, norm, dist, polyNormal, polyCentroid, dot, sub, cross, rotationAbout, rotateAroundAxis, buildCamera, worldToCamera, projectPoint, screenToPlane, turnFlat } from '../src/math3d.js';
+import { v3, add, scale, norm, dist, polyNormal, polyCentroid, polyArea3D, convexOutline, dot, sub, cross, rotationAbout, rotateAroundAxis, buildCamera, worldToCamera, projectPoint, screenToPlane, turnFlat } from '../src/math3d.js';
 import { encodeWorkShareHash, decodeWorkShareHash, parseWorkJsonText, undoDepth } from '../src/studioStorage.js';
 import { squeezeJs, squeezeCss } from '../tools/squeeze.js';
 import { createPaperAudio } from '../src/paperAudio.js';
 import { buildCreasePatternSvg, renderInstructionSheetCanvas } from '../src/studioExporters.js';
 import { evenness } from '../src/bag.js';
+import { mouthOpen, mouthOf, mouthPulled, mouthBetween, pocketsAtRest } from '../src/pockets.js';
 import { extractStepPracticeGuides, matchStrokeToPracticeGuides, extractPracticeCornerHint, matchCornerDragToPracticeGuides } from '../src/practiceMode.js';
 import { PAPER_PATTERNS, computeLayerThick, renderOrigami3D, firstRing, pick3DCreaseAtPoint, sheetsOverlap2D, lineOverSheets, placeBesidePaper, isScreenPointOccluded, markHiddenSheets } from '../src/renderer3d.js';
 import {
@@ -3848,9 +3849,15 @@ console.log('\n=== 40. Folding by Eye, and Letting Go Without a Jolt ===');
   }
   assert(UI_STRINGS.en.camFront !== UI_STRINGS.en.mobValley.split(' ')[0] && UI_STRINGS.en.camFront !== UI_STRINGS.en.quickValley, '40g: looking from the front and folding over are not called the same');
   const shelf = (m) => (m.category === 'model' ? 'filterModel' : { basic: 'filterBasic', '3d': 'filter3d' }[m.group] || 'filterAdv');
+  const libraryPage = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
   for (const key of ['filterAll', 'filterModel', 'filterBasic', 'filter3d', 'filterAdv']) {
     const n = ORIGAMI_CATALOG.filter(m => key === 'filterAll' || shelf(m) === key).length;
     for (const lang of ['en', 'ko']) assert(UI_STRINGS[lang][key].endsWith(` ${n}`), `40g: "${UI_STRINGS[lang][key]}" in the library are ${n}`);
+    const title = { filterModel: 'secModelsTitle', filterBasic: 'secBasicTitle', filter3d: 'sec3dTitle', filterAdv: 'secAdvTitle' }[key];
+    if (title) assert(libraryPage.includes(`data-i18n="${title}">${UI_STRINGS.en[title].replace(/&/g, '&amp;')}</span><span data-i18n-count="${n}">${n}<`), `40g: and the heading "${UI_STRINGS.en[title]}" says ${n}`);
+  }
+  for (const text of [...['en', 'ko'].flatMap(lang => ['sheetTitleLibrary', 'libSearchPlaceholder', 'mobOpenLib'].map(key => UI_STRINGS[lang][key])), libraryPage.match(/simulator with \d+ models/)?.[0] || '']) {
+    assert(new RegExp(`\\b${ORIGAMI_CATALOG.length}(?!\\d)`).test(text), `40g: "${text}" counts all ${ORIGAMI_CATALOG.length}`);
   }
 
   // 40h. Slow phones: fewer strips in a bend, the same paper otherwise
@@ -5849,6 +5856,13 @@ console.log('\nTest Group 72: A Hollow Model Is Blown Up Round');
   const { finalState: ear } = compilePlanarTimeline({ width: 2, height: 2 }, [fold, { type: 'valley', foldDir: 'valley', p1: [2, -2], p2: [-1, 1], side: -1, angleDeg: 180, layerScope: 'all' }]);
   assert(evenness(flat.faces).upright > 0.93 && evenness(ear.faces).best < 0.93, `72e: a cup is even, a turned-in corner is not (${evenness(flat.faces).upright.toFixed(2)}, ${evenness(ear.faces).best.toFixed(2)})`);
 
+  // A diamond could arch over from side to side or from tip to tip: however it was turned before, it does the first
+  const bomb = ORIGAMI_CATALOG.find(q => q.id === 'tech-inflate'), diamond = compilePlanarTimeline(bomb.paper, bomb.steps.slice(0, 7)).finalState;
+  for (const angleDeg of [0, 90, 180, 270]) {
+    const all = compilePlanarStep(compilePlanarStep(diamond, { type: 'rotate', angleDeg }).endState, blow).endState.faces.flatMap(f => f.pts), top = Math.max(...all.map(p => p.z)), crest = all.filter(p => p.z > top * 0.6);
+    assert(top > 0.15 && crest.every(p => Math.abs(p.y) < 1e-6) && crest.some(p => Math.abs(p.x) > 0.1), `72h: turned by ${angleDeg}° it arches the same way`);
+  }
+
   // Painted half by half: first what is seen from inside, then sheet upon sheet
   for (const faces of [round.faces, over.faces]) {
     for (const [yaw, pitch] of [[0, -0.4], [0.7, -0.9], [-1.2, -0.6]]) {
@@ -6087,6 +6101,90 @@ console.log('\nTest Group 72: A Hollow Model Is Blown Up Round');
   }
   assert(pairs > 60, `74g: tried on ${pairs} folds`);
   console.log('  [OK] What was done in front can be done behind too');
+}
+
+{
+  // 75. The paper fortune teller: a square with a pocket in each corner is opened, and its mouth played with
+  const paper = { width: 2, height: 2 }, play = (...steps) => compilePlanarTimeline(paper, steps);
+  const over = { type: 'flip', axis: 'y' }, turn = (angleDeg) => ({ type: 'rotate', angleDeg });
+  const corners = (reach, ways) => ({ type: 'multiFold', folds: ways.map(([p1, p2, side]) => ({ p1: p1.map(q => q * reach), p2: p2.map(q => q * reach), side, foldType: 'valley', angleDeg: 180 })) });
+  const blintz = corners(1, [[[0, 1], [1, 0], 1], [[-1, 0], [0, 1], 1], [[-1, 0], [0, -1], -1], [[0, -1], [1, 0], -1]]);
+  const again = corners(0.5, [[[1, -2], [1, 2], -1], [[-2, 1], [2, 1], 1], [[-1, -2], [-1, 2], 1], [[-2, -1], [2, -1], -1]]);
+  const square = [blintz, over, again], pockets = (open) => ({ type: 'shape3d', mode: 'pockets', ...(open ? { open } : {}) });
+  const isBlocked = (made) => made.compiledSteps.some(q => q.blocked), whyNot = (made) => made.compiledSteps.at(-1).blocked;
+  /** Where two sheets hang together they still do, and none is stretched: the most that is wrong */
+  const spots = (faces) => { const at = new Map(); for (const f of faces) f.uvs.forEach((q, i) => { const key = `${q.u.toFixed(5)},${q.v.toFixed(5)}`; if (!at.has(key)) at.set(key, []); at.get(key).push(f.pts[i]); }); return at; };
+  const flaw = (faces) => {
+    let most = 0;
+    for (const list of spots(faces).values()) for (const q of list) most = Math.max(most, dist(q, list[0]));
+    for (const f of faces) f.uvs.forEach((q, i) => { const r = f.uvs[(i + 1) % f.uvs.length]; most = Math.max(most, Math.abs(Math.hypot(q.u - r.u, q.v - r.v) * 2 - dist(f.pts[i], f.pts[(i + 1) % f.pts.length]))); });
+    return most;
+  };
+  const high = (faces) => Math.max(...faces.flatMap(f => f.pts.map(q => q.z))), low = (faces) => Math.min(...faces.flatMap(f => f.pts.map(q => q.z)));
+  const tips = (faces) => [...spots(faces).values()].map(list => list[0]).filter(q => q.z > high(faces) - 1e-6);
+
+  // The outline of what is flat keeps a corner that is only a hair beside another one
+  const hair = 1.2e-16, rim = convexOutline([v3(-1, -1, 0), v3(-1 + hair, 1, 0), v3(-1 - hair, 0, 0), v3(1, 1, 0), v3(1 - hair, -1, 0), v3(1 + hair, 0.2, 0)], 1e-9);
+  assert(rim.length === 4 && Math.abs(polyArea3D(rim) - 4) < 1e-9, `75a: none of its four corners is lost (${rim.length})`);
+
+  // Every way it can lie on the table: turned, turned over, folded in half before
+  const halves = [['valley', [0, -2], [0, 2], 1], ['valley', [0, -2], [0, 2], -1], ['valley', [-2, 0], [2, 0], 1], ['mountain', [-2, 0], [2, 0], -1]]
+    .map(([type, p1, p2, side]) => ({ type, foldDir: type, p1, p2, side, angleDeg: 180, layerScope: 'all' }));
+  let opened = 0;
+  for (const before of [[], [over], ...halves.map(h => [h]), ...halves.map(h => [over, h])]) for (const after of [[], [turn(45)], [over], [turn(30), over]]) {
+    const flat = [...square, ...before, ...after], lies = play(...flat), made = play(...flat, pockets()), say = `75b: ${[...before, ...after].map(q => q.type + (q.angleDeg || '')).join('+') || 'as it lies'}`;
+    if (!before.some(q => q.side)) assert(!isBlocked(made), `${say} it can be opened`);
+    if (isBlocked(made)) { assert(whyNot(made) === 'notPockets', `${say} or says why not`); continue; } // (folded in half with its pockets inside)
+    opened++;
+    const { evaluate } = made.compiledSteps.at(-1), at = (progress) => evaluate(progress, { progress }).faces, start = lies.finalState.faces;
+    let last = at(0.0005), jump = 0, wrong = flaw(last), sinks = 0;
+    for (let k = 1; k <= 25; k++) {
+      const now = at(k / 25);
+      jump = Math.max(jump, ...now.flatMap((f, i) => f.pts.map((q, n) => dist(q, last[i].pts[n]))));
+      wrong = Math.max(wrong, flaw(now));
+      sinks = Math.min(sinks, low(now));
+      last = now;
+    }
+    assert(wrong < 1e-6 && sinks > -1e-6, `${say} opens without a gap or a stretch, on the table (${wrong.toExponential(1)}, ${sinks})`);
+    assert(jump < 0.14, `${say} in one motion (${jump.toFixed(3)})`);
+    const lay = (faces) => { const all = faces.flatMap(f => f.pts); return ['x', 'y'].flatMap(k => [Math.min(...all.map(q => q[k])), Math.max(...all.map(q => q[k]))]); };
+    assert(lay(at(0.0005)).every((q, i) => Math.abs(q - lay(start)[i]) < 0.02) && high(at(0.0005)) < 0.03, `${say} from where it lies`);
+    assert(Math.abs(high(last) - high(made.finalState.faces)) < 1e-6 && high(last) > 0.4, `${say} until it stands`);
+    const flatAgain = play(...flat, pockets(), { type: 'unfoldLast' });
+    assert(!isBlocked(flatAgain) && !flatAgain.pockets && flatAgain.finalState.faces.length === start.length && flatAgain.finalState.faces.every((f, i) => f.pts.every((q, k) => dist(q, start[i].pts[k]) < 1e-6)), `${say} and lies flat again as before`);
+  }
+  assert(opened === 8 + 16, `75b: opened ${opened} times: always from the square, half of the times folded in half`);
+
+  // With its mouth up it closes to a point, the other way up it stands on its four corners
+  const cup = play(...square, pockets()), salt = play(...square, over, pockets());
+  assert(cup.pockets.isMouthUp !== salt.pockets.isMouthUp && play(...square, pockets(), over).pockets.isMouthUp === salt.pockets.isMouthUp, '75c: turned over its mouth looks down');
+  assert(tips(cup.pockets.isMouthUp ? cup.finalState.faces : salt.finalState.faces).length === 4, '75c: the four corners are what is highest');
+  const { stepIdx, reach, at } = cup.pockets;
+  assert(stepIdx === 3 && ['x', 'y'].every(k => [[1, 0], [0, 1], [0.1, 0.1]].every(([a, b]) => at(a, b).faces.every(f => f.pts.every(q => reach.faces.some(g => g.pts.some(r => Math.abs(r[k]) >= Math.abs(q[k]) - 1e-6)))))), '75c: the view knows how far it can reach');
+  for (const [a, b] of [[1, 1], [0.74, 0.06], [0.06, 0.74], [0.5, 0.3], [0, 0]]) assert(flaw(at(a, b).faces) < 1e-6 && Math.abs(low(at(a, b).faces)) < 1e-6, `75c: it is paper at ${a}, ${b}`);
+
+  // Played with in steps of its own, as the library does it, and laid flat from there
+  const wide = play(...square, pockets(), pockets([0.74, 0.06])), other = play(...square, pockets(), pockets([0.74, 0.06]), pockets([0.06, 0.74]));
+  const same = (a, b) => a.length === b.length && a.every((f, i) => f.pts.every((q, k) => dist(q, b[i].pts[k]) < 1e-6));
+  assert(!isBlocked(other) && wide.pockets.stepIdx === 4 && other.pockets.stepIdx === 5 && other.activeFolds.length === cup.activeFolds.length, '75d: opening its mouth is no other fold');
+  assert(same(wide.finalState.faces, at(0.74, 0.06).faces) && same(other.finalState.faces, at(0.06, 0.74).faces), '75d: it is as wide open as the step says');
+  const way = other.compiledSteps.at(-1), shut = [0.4, 0.45, 0.5, 0.55, 0.6].map(progress => way.evaluate(progress, { progress }).faces);
+  assert(same(way.evaluate(0, { progress: 0 }).faces, wide.finalState.faces) && same(way.evaluate(1, { progress: 1 }).faces, other.finalState.faces) && shut.some(faces => high(faces) > high(wide.finalState.faces) + 0.02), '75d: over to the other side it shuts in between');
+  const laid = play(...square, pockets(), pockets([0.74, 0.06]), over, turn(30), { type: 'unfoldLast' });
+  assert(!isBlocked(laid) && high(laid.finalState.faces) < 1e-6 && laid.finalState.faces.length === play(...square).finalState.faces.length, '75d: it lies flat again, turned and turned over as it was');
+  assert(whyNot(play(...square, pockets(), halves[0])) === 'round' && whyNot(play(blintz, pockets())) === 'notPockets' && whyNot(play(pockets())) === 'needsMulti' && whyNot(play(...square, halves[0], halves[2], pockets())) === 'notPockets', '75d: it cannot be folded like that, and other paper has no four pockets');
+
+  // What the hand does with it
+  for (const rest of [true, false].map(pocketsAtRest)) {
+    for (const s of [-1, -0.6, -0.2, 0.3, 0.8, 1]) assert(Math.abs(mouthOf(mouthOpen(s, rest), rest) - s) < 1e-9, `75e: how far it is open can be read from it (${s} at ${rest})`);
+    assert(mouthOf([rest, rest], rest) === 0 && mouthOpen(0, rest).every(q => q === rest), '75e: shut it is as it rests');
+    const [from, to] = [[0.7, 0.2], [0.1, 0.5]], near = (a, b) => a.every((q, i) => Math.abs(q - b[i]) < 1e-9);
+    assert(near(mouthBetween(from, to, rest, 0), from) && near(mouthBetween(from, to, rest, 1), to), '75e: it goes from the one to the other');
+  }
+  assert(mouthPulled(0, [0.6, 0.1], [0.3, 0]) === 0.5 && mouthPulled(0, [-0.6, 0.1], [0.3, 0]) === 0.5 && mouthPulled(0, [0.1, -0.7], [0, 0]) < -0.5, '75e: shut it opens the way it is pulled');
+  assert(mouthPulled(0.5, [0.3, 0], [0.4, 0]) === 0.8 && mouthPulled(0.5, [0.3, 0], [-0.4, 0]) === 0.2 && mouthPulled(-0.5, [0, -0.3], [0, -0.4]) === -0.8, '75e: open the side in the hand goes along');
+  assert(mouthPulled(1, [0, 0.6], [0.5, 0]) === 0.4 && mouthPulled(1, [0, 1.5], [0.5, 0]) === -0.5 && mouthPulled(-1, [1.5, 0], [0, 0.5]) === 0.5 && mouthPulled(1, [9, 0], [0.5, 0]) === 1, '75e: a pull across shuts it and opens it the other way');
+  console.log('  [OK] The paper fortune teller opens and plays');
 }
 
 console.log(`\nSUMMARY: ${passed} passed, ${failed} failed`);

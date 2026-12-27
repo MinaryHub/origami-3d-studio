@@ -8,6 +8,7 @@
 import { buildCamera, focalPixels, turnFlat, v3, add, sub, scale, dot, cross, norm, dist, polyNormal, polyCentroid, polyArea3D, screenToPlane, worldToCamera, projectPoint, splitPolygonByPlane, convexOutline } from './math3d.js';
 import { BEND_FACE_BUDGET, compilePlanarTimeline, compilePlanarStep, computeSnapPoints, computeAngleBisectorTargets, getScaleTicks, analyzeLineFoldSides, createInitialPaper, paperAreaBySide, findHeldFace, reachPinchedPaper, foldsAsFarAs, sheetsLiftedWith, bodyBehind, sheetsEndingAt, twinGap, bodiesAtTip, bodiesBeside, tipAxis, wanderingCreases, sheetsBoundTo, sheetsGoneAlong, turnsPage, seekFoldVariants, seekPairVariants, foldWithPile, repeatBehind, flapBehind, isFlatPaper, analyzeGrabPoint, suggestGrabLayer, listSheetsAt, sheetAndCovers, sheetsOverlap, findUnfoldTargetForUV, uvPolyCentroid, blowsUp, withoutStep, foldedLast, stepsWithout, stepsWith, ridgesOfSheet, otherPlies, endOfBox } from './planarEngine.js';
 import { evenness } from './bag.js';
+import { pocketsAtRest, mouthOpen, mouthOf, mouthPulled } from './pockets.js';
 import { ORIGAMI_CATALOG, PAPER_PRESETS } from './kinematicModels.js';
 import { renderOrigami3D, sheetsOverlap2D, drawDragBadge, renderCreasePattern2D, computeLayerThick, isScreenPointOccluded, distToSegmentSq2D, pick3DCreaseAtPoint, PAPER_PATTERNS } from './renderer3d.js';
 import { GifEncoder, createGifWorker } from './gifEncoder.js';
@@ -139,6 +140,7 @@ export function initOrigamiStudio() {
     pull3DAt: null, // where on screen its handle was when it was grabbed
     pull3DGrab: null, // the paper within reach there, until it is clear which of the two is meant
     pull3DProgress: 0,
+    mouth: null, // the paper fortune teller while it opens or shuts, see takeMouth()
     hoverSide: 0,
     lineDrawing: false, // finger/mouse is down drawing the crease line
     lineAngleDeg: null, // live crease angle (to the paper edge) while drawing
@@ -778,9 +780,7 @@ export function initOrigamiStudio() {
     const next = (mode === 'third' || mode === 'eighth') ? mode : 'tenth';
     if (state.lineScaleMode === next) return;
     state.lineScaleMode = next;
-    if (state.mode === 'free' && state.compiledPlanar) {
-      state.lineSnapPoints = computeSnapPoints(state.compiledPlanar.finalState, { dense: true, scaleMode: next });
-    }
+    if (state.mode === 'free' && state.compiledPlanar) state.lineSnapPoints = aimsOn(state.compiledPlanar, true);
     syncUI();
   }
 
@@ -1098,8 +1098,13 @@ export function initOrigamiStudio() {
   /** The paper after these steps, and the points on it that a hand or a line can aim at. */
   function compileSheet(paper, steps) {
     const compiledPlanar = compilePlanarTimeline(paper || { width: 2, height: 2 }, steps);
-    const aims = (opts) => (state.mode === 'free' && !isBlownUp(compiledPlanar) ? computeSnapPoints(compiledPlanar.finalState, opts) : []);
-    return { compiledPlanar, snapPoints: aims(), lineSnapPoints: aims({ dense: true, scaleMode: state.lineScaleMode }) };
+    const aims = (dense) => (state.mode === 'free' ? aimsOn(compiledPlanar, dense) : []);
+    return { compiledPlanar, snapPoints: aims(), lineSnapPoints: aims(true) };
+  }
+
+  /** (none where nothing can be folded any more: a model that is blown up or stands open is only played with) */
+  function aimsOn(sheet, dense = false) {
+    return isBlownUp(sheet) || sheet.pockets ? [] : computeSnapPoints(sheet.finalState, dense ? { dense, scaleMode: state.lineScaleMode } : {});
   }
 
   function rebuildCompiledTimeline() {
@@ -1244,7 +1249,7 @@ export function initOrigamiStudio() {
     }
     const frame = typeof model.evaluate === 'function'
       ? model.evaluate(stepIdx, t)
-      : state.compiledPlanar.evaluate(stepIdx, t, getPhysicsEvalOpts());
+      : (t === 1 && mouthFrame()) || state.compiledPlanar.evaluate(stepIdx, t, getPhysicsEvalOpts());
     return { ...frame, stepIdx, t };
   }
 
@@ -1423,8 +1428,9 @@ export function initOrigamiStudio() {
   }
 
   function getCurrentPaperBounds() {
-    const frame = evaluateAtPos(state.playPos);
-    return computePaperBounds(frame.faces, state.spinRest);
+    // (what is played with is looked at from one place, however wide it is open)
+    const { faces } = mouthHere()?.reach || evaluateAtPos(state.playPos);
+    return computePaperBounds(faces, state.spinRest);
   }
 
   // ---- Interactive Library Follow-Along Practice Mode ----
@@ -1697,6 +1703,7 @@ export function initOrigamiStudio() {
     clearAngleHoldTimer();
     smartCornerPending = null;
     handPending = null;
+    if (state.mouth?.held) state.mouth = null;
     if (state.dragReopened) takeBackReopened();
     state.dragSoft = null;
     state.dragSlid = null;
@@ -1933,11 +1940,13 @@ export function initOrigamiStudio() {
       notFlap: 'toastBlockedNotFlap',
       notBoat: 'toastBlockedNotBoat',
       round: 'toastBlockedRound',
+      notPockets: 'toastBlockedNotPockets',
     }[reason] || 'toastBlockedCollide';
   }
 
   function addFreeStep(step, startOffsetT = 0, alreadyFolded = false, keepRedo = false) {
     dismissCoachMark();
+    if (state.mouth && !state.mouth.held) keepMouth();
     clearUnpressedSpringback();
     if (!alreadyFolded) finishSettleNow();
     const prevRedo = state.freeRedo;
@@ -7271,10 +7280,19 @@ export function initOrigamiStudio() {
     return corners.every(p => corners.some(q => Math.hypot(a + b - p.x - q.x, p.y - q.y, (p.z || 0) - (q.z || 0)) < (b - a) * 0.03));
   }
 
+  const FOUR_POCKETS = {
+    type: 'shape3d', mode: 'pockets',
+    label: 'Open the Four Pockets', labelEn: 'Open the Four Pockets', labelKo: '네 주머니 벌리기',
+    techniqueEn: 'Open Pockets', techniqueKo: '주머니 벌리기',
+    descEn: 'Put thumbs and forefingers into the four pockets and bring the four corners together.',
+    descKo: '네 주머니에 엄지와 집게손가락을 하나씩 넣고 네 귀퉁이를 모읍니다.',
+  };
   const BLOW_UP = {
     type: 'shape3d', mode: 'inflate', bag: true,
     label: '3D Inflate', labelEn: '3D Inflate', labelKo: '입체 부풀리기',
     techniqueEn: '3D Inflate', techniqueKo: '입체 부풀리기',
+    descEn: 'Blow into the opening, or spread it with your fingers, until the model is round.',
+    descKo: '열린 곳으로 바람을 불어 넣거나 손가락으로 벌려 둥글게 부풀립니다.',
   };
 
   /** What the finished model could be pulled or blown up into: { worldPt, step, labelKey } or null. Every `yield` is a place to stop at. */
@@ -7314,6 +7332,7 @@ export function initOrigamiStudio() {
     const { upright, best } = spanL > 5.5 ? evenness(faces) : {};
 
     const pulls = [
+      ['pull3dPockets', { ...FOUR_POCKETS }],
       lastStep.type === 'pocketOpen' && spanL >= 5.5 && ['pull3dBoat', {
         type: 'shape3d', mode: 'boatHull',
         label: 'Pull Boat Hull', labelEn: 'Pull Boat Hull', labelKo: '3D 배 펼치기',
@@ -7333,7 +7352,7 @@ export function initOrigamiStudio() {
     ];
     // Offer only what real paper could end up in, and what comes out as even as it was
     const opensWell = ({ blocked, endState }, key) => {
-      if (blocked || key === 'pull3dBoat') return !blocked;
+      if (blocked || key === 'pull3dBoat' || key === 'pull3dPockets') return !blocked;
       const pts = endState.faces.flatMap(f => f.pts), outline = convexOutline(pts, 1e-3);
       return key === 'pull3dPocket' ? outline.length === 4 && isMirrored(outline) : isMirrored(pts);
     };
@@ -7888,6 +7907,134 @@ export function initOrigamiStudio() {
     updateFreeBanner();
   }
 
+  // ---- The paper fortune teller: with its four pockets open its mouth is played with ----
+
+  /** The model if it lies there like that: { stepIdx, open, isMouthUp, corners, reach, at(a, b) }, see compilePlanarTimeline(). Or null. */
+  function mouthHere() {
+    return state.mode === 'free' && !state.playing && state.playPos >= state.freeSteps.length - 0.01 ? state.compiledPlanar?.pockets || null : null;
+  }
+
+  /** … and whoever takes it while it is still being turned over need not wait. */
+  function mouthAtHand() {
+    if (state.playing && state.playPos >= state.freeSteps.length - 1 && state.compiledPlanar?.pockets) {
+      state.playing = false;
+      state.playPos = state.freeSteps.length;
+    }
+    return mouthHere();
+  }
+
+  /** What is seen of it while it moves. */
+  function mouthFrame() {
+    const pockets = state.mouth?.of === state.compiledPlanar ? mouthHere() : null;
+    return pockets && pockets.at(...state.mouth.open);
+  }
+
+  /**
+   * It is taken in hand, or opens by itself: `s` tells how far its mouth is open, 0 shut, 1 along its X, -1 along its Y.
+   * (It may have come to lie there otherwise, before it was turned over: that is what is `off`.)
+   */
+  function takeMouth(more) {
+    const { open: laid, isMouthUp } = mouthHere(), going = state.mouth?.of === state.compiledPlanar ? state.mouth : null;
+    const open = going?.open || laid, rest = pocketsAtRest(isMouthUp), s = going ? going.s : mouthOf(open, rest), shape = mouthOpen(s, rest);
+    state.mouth = { of: state.compiledPlanar, open, rest, s, from: s, to: going?.to, off: open.map((q, i) => q - shape[i]), ...more };
+  }
+
+  /** The two ways it opens as they are seen on the screen: px for half a side of the paper, from its middle. */
+  function mouthWays({ corners }, w, h) {
+    const at = (...list) => projectPoint(worldToCamera(polyCentroid(list.map(i => corners[i])), lastCam), w, h), mid = at(0, 1, 2, 3);
+    return [mid, ...[at(0, 3), at(0, 1)].map(p => ({ x: p.x - mid.x, y: p.y - mid.y }))];
+  }
+
+  /** The hand takes hold of the open model: it pulls its mouth open now. */
+  function holdMouth(x, y, w, h) {
+    const pad = withFinger() ? 12 : 4, isOn = [[0, 0], [pad, 0], [-pad, 0], [0, pad], [0, -pad]].some(([dx, dy]) => pickFrontMostFaceAt(x + dx, y + dy));
+    const pockets = isOn && state.freeInteractMode !== 'orbit' && mouthAtHand();
+    if (!pockets) return false;
+    const [mid, X, Y] = mouthWays(pockets, w, h), [lx, ly] = [X, Y].map(q => Math.hypot(q.x, q.y) || 1);
+    const cos = (X.x * Y.x + X.y * Y.y) / (lx * ly), skew = Math.max(0.4, 1 - cos * cos);
+    // (seen at a slant the two ways are not at right angles)
+    const along = (dx, dy) => {
+      const [u, v] = [(dx * X.x + dy * X.y) / lx, (dx * Y.x + dy * Y.y) / ly];
+      return [(u - v * cos) / skew, (v - u * cos) / skew];
+    };
+    takeMouth({ held: { along, reach: Math.max(56, Math.min(130, Math.max(lx, ly) * 0.66)), spot: along(x - mid.x, y - mid.y) } });
+    canvas.style.cursor = 'grabbing';
+    paperAudio.pickup();
+    return true;
+  }
+
+  function pullMouth(x, y) {
+    const { held, from } = state.mouth, dx = x - dragStartX, dy = y - dragStartY, far = Math.hypot(dx, dy);
+    if (far <= 6 && !dragMoved) return;
+    if (!dragMoved) paperAudio.startRustle();
+    dragMoved = true;
+    const k = Math.max(0, far - 6) / (far || 1) / held.reach; // (it starts from where it was)
+    showMouth(mouthPulled(from, held.along(dx, dy).map(q => q * k), held.spot), 1 - 2 * k * far);
+    paperAudio.rustle(Math.min(1, far / 120));
+  }
+
+  /** Let go it stays as it is; flung it goes on, and a tap opens it the one way and then the other. */
+  function letMouthGo(x, y) {
+    const { s, held, to } = state.mouth, first = handTrail.find(q => handAt - q.t < 90);
+    paperAudio.stopRustle();
+    if (!dragMoved) {
+      const last = to ?? s;
+      playMouth(Math.abs(last) > 0.2 ? -Math.sign(last) : lastMouthWay ? -lastMouthWay : mouthWayAcross());
+      return;
+    }
+    const [dx, dy] = first ? [x - first.x, y - first.y] : [0, 0], isFlung = first && Math.hypot(dx, dy) / Math.max(16, handAt - first.t) > 0.45;
+    const next = isFlung ? mouthPulled(s, held.along(dx, dy).map(q => q / held.reach), held.spot) : s;
+    playMouth(isFlung && Math.abs(next) > 0.15 && Math.abs(next) >= Math.abs(s) ? Math.sign(next) : Math.abs(next) > 0.85 ? Math.sign(next) : Math.abs(next) < 0.12 ? 0 : s);
+  }
+
+  /** Which of the two ways goes across the screen: 1 or -1. */
+  function mouthWayAcross(pockets = mouthHere()) {
+    const { width, height } = canvas.getBoundingClientRect(), [, X, Y] = mouthWays(pockets, width, height);
+    return Math.abs(X.x) * Math.hypot(Y.x, Y.y) >= Math.abs(Y.x) * Math.hypot(X.x, X.y) ? 1 : -1;
+  }
+
+  let lastMouthWay = 0, mouthAcross = 1; // … the way it opened last, and the one its buttons call "across"
+  function showMouth(s, left) {
+    const { mouth } = state, shape = mouthOpen(s, mouth.rest);
+    if (Math.sign(s) !== Math.sign(mouth.s) && Math.abs(mouth.s) > 0.01 || Math.abs(s) === 1 && Math.abs(mouth.s) < 1) { // it claps
+      paperAudio.snapTick();
+      triggerHaptic(5);
+    }
+    if (Math.abs(s) > 0.2) lastMouthWay = Math.sign(s);
+    Object.assign(mouth, { s, open: shape.map((q, i) => q + mouth.off[i] * Math.max(0, left)) });
+  }
+
+  /** It opens or shuts by itself. */
+  function playMouth(to) {
+    takeMouth({ to, since: performance.now() });
+    const { from, off } = state.mouth, far = Math.abs(to - from) + Math.abs(off[0]) + Math.abs(off[1]);
+    state.mouth.dur = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 1 : 90 + 190 * far;
+    updateFreeBanner();
+  }
+
+  function stepMouth(now) {
+    const { mouth } = state;
+    if (!mouth || mouth.held) return;
+    if (mouth.of !== state.compiledPlanar || !mouthHere()) state.mouth = null;
+    else {
+      const t01 = Math.min(1, Math.max(0, now - mouth.since) / mouth.dur), k = t01 * t01 * (3 - 2 * t01);
+      showMouth(mouth.from + (mouth.to - mouth.from) * k, 1 - k);
+      if (t01 === 1) keepMouth();
+    }
+  }
+
+  /** As it is now it stays. That is no fold of its own: undoing lays the paper flat again. */
+  function keepMouth() {
+    const { of: sheet, to, rest } = state.mouth, { stepIdx } = sheet.pockets;
+    state.mouth = null;
+    if (sheet !== state.compiledPlanar) return;
+    const step = state.freeSteps[stepIdx], isNamed = step.open && step.label !== FOUR_POCKETS.label; // ("Open Across" of the library is that no longer)
+    state.freeSteps[stepIdx] = { ...step, ...(isNamed ? FOUR_POCKETS : {}), open: mouthOpen(to, rest).map(q => Math.round(q * 1000) / 1000) };
+    rebuildCompiledTimeline();
+    saveFreeDraft();
+    syncUI();
+  }
+
   /**
    * Grab the on-paper 3D Pull / Open Pocket / Boat Hull handle if it is under the finger. `grab`: the
    * paper within reach there; who only brushes the handle and pulls over the paper has hold of that.
@@ -8328,7 +8475,7 @@ export function initOrigamiStudio() {
     }
 
     // Scissors: a straight snip can start anywhere (even off the paper, like real scissors)
-    const isRound = state.mode === 'free' && onShownSheet(() => isBlownUp());
+    const isRound = state.mode === 'free' && onShownSheet(() => isBlownUp() || !!state.compiledPlanar?.pockets);
     if (state.mode === 'free' && state.freeInteractMode === 'cut' && !isRound && lastCam && state.compiledPlanar) {
       foldWhatIsShown();
       const start = cutPointAt(x, y, w, h);
@@ -8349,6 +8496,10 @@ export function initOrigamiStudio() {
     // Fold by hand: pinch an edge/corner to fold, rub a ridge to crease it, push the middle to turn the paper
     if (state.mode === 'free' && (isHandMode() || isRound) && lastCam && state.compiledPlanar) {
       fanWait = null;
+      if (holdMouth(x, y, w, h)) {
+        gestureMode = 'mouth';
+        return;
+      }
       const item = fanItemAt(x, y, w, h);
       if (item?.n === 'more') {
         const { grab, units, next } = state.sheetFan;
@@ -8778,6 +8929,11 @@ export function initOrigamiStudio() {
     }
 
     // 2a-pull. Live interactive 3D Pull / Open Pocket / Boat Hull dragging on paper!
+    if (gestureMode === 'mouth') {
+      if (state.mouth?.held) pullMouth(x, y);
+      return;
+    }
+
     if (gestureMode === 'pull-3d' && state.pull3DActive) {
       const d = Math.hypot(x - dragStartX, y - dragStartY);
       const { pull3DGrab: grab } = state;
@@ -9220,6 +9376,13 @@ export function initOrigamiStudio() {
 
     if (gestureMode === 'unfold-hold-done') {
       if (activePointers.size === 0) gestureMode = 'none';
+      return;
+    }
+
+    if (gestureMode === 'mouth') {
+      if (activePointers.size === 0) gestureMode = 'none';
+      canvas.style.cursor = '';
+      if (state.mouth?.held) letMouthGo(x, y);
       return;
     }
 
@@ -10394,6 +10557,11 @@ export function initOrigamiStudio() {
     pile: '<path d="M2 18h13a6.5 6.5 0 0 0 0-13H8"/><path d="M2 14h13a2.5 2.5 0 0 0 0-5H8"/>',
     behind: '<path d="M2 11h13a3 3 0 0 0 0-6H8"/><path d="M2 13h13a3 3 0 0 1 0 6H8"/>',
   }).map(([k, d]) => [k, `<svg class="way-svg" viewBox="0 0 24 24" aria-hidden="true">${d}</svg>`]));
+  const MOUTH_ICONS = Object.fromEntries(Object.entries({
+    across: '<path d="M9 5 3 12l6 7M15 5l6 7-6 7"/>',
+    along: '<path d="m5 9 7-6 7 6M5 15l7 6 7-6"/>',
+    shut: '<path d="M12 3v18M3 12h18"/>',
+  }).map(([k, d]) => [k, `<svg class="way-svg" viewBox="0 0 24 24" aria-hidden="true">${d}</svg>`]));
 
   let lastCtxBarSig = '';
   function updateFreeContextBar() {
@@ -10425,6 +10593,28 @@ export function initOrigamiStudio() {
         lastCtxBarSig = sig;
         bar.innerHTML = `<button class="ctx-chip active-skill" data-ctx-fork="${scrubbedStep}">${t('forkStepBtn', scrubbedStep)}</button>`;
       }
+      syncPressCreaseButton();
+      return;
+    }
+
+    // The paper fortune teller has a mouth to open and shut
+    const pockets = shownSteps() >= state.freeSteps.length && state.compiledPlanar?.pockets;
+    if (pockets) {
+      bar.style.display = 'flex';
+      const sig = `mouth:${state.lang}`;
+      if (sig !== lastCtxBarSig) {
+        lastCtxBarSig = sig;
+        bar.classList.remove('is-low');
+        bar.innerHTML = `<span class="ctx-ways" role="group" aria-label="${t('mouthTitle')}">${['across', 'along', 'shut']
+          .map(way => `<button class="ctx-chip" data-ctx-mouth="${way}">${MOUTH_ICONS[way]}${t('mouthWays')[way]}</button>`).join('')}</span>`;
+      }
+      const rest = pocketsAtRest(pockets.isMouthUp), s = state.mouth?.to ?? mouthOf(pockets.open, rest), isOpen = Math.max(...pockets.open) > rest + 0.05;
+      if (lastCam) mouthAcross = mouthWayAcross(pockets);
+      const way = Math.abs(s) >= 0.1 ? (Math.sign(s) === mouthAcross ? 'across' : 'along') : state.mouth || !isOpen ? 'shut' : '';
+      bar.querySelectorAll('[data-ctx-mouth]').forEach(b => {
+        b.classList.toggle('active', b.dataset.ctxMouth === way);
+        b.setAttribute('aria-pressed', String(b.dataset.ctxMouth === way));
+      });
       syncPressCreaseButton();
       return;
     }
@@ -10693,8 +10883,9 @@ export function initOrigamiStudio() {
         const total = getActiveModel().steps.length;
         const cur = Math.min(total, state.practice.stepIdx + 1);
         const isActionStep = state.practice.guides.length > 0 && state.practice.guides[0].type === 'action';
+        const turnsOver = getActiveModel().steps[cur - 1].type === 'flip';
         banner.style.display = 'flex';
-        sayHint(t(isActionStep ? 'practiceActionBanner' : 'practiceBanner', cur, total));
+        sayHint(t(turnsOver ? 'practiceFlipBanner' : isActionStep ? 'practiceActionBanner' : 'practiceBanner', cur, total));
       } else {
         banner.style.display = 'none';
       }
@@ -10705,6 +10896,8 @@ export function initOrigamiStudio() {
     const canUnfold = (state.compiledPlanar?.activeFoldCount || 0) > 0;
     if (state.pull3DActive) {
       sayHint(t(state.pull3DStep?.bag ? 'pull3dBlowBadge' : 'pull3dLiveBadge', Math.round(state.pull3DProgress * 100)));
+    } else if (state.compiledPlanar?.pockets && state.freeInteractMode !== 'orbit' && shownSteps() >= state.freeSteps.length) {
+      sayHint(t(!state.compiledPlanar.pockets.isMouthUp ? 'bannerMouthDown' : withFinger() ? 'bannerMouthMobile' : 'bannerMouth'));
     } else if (!isHandMode() && isBlownUp() && shownSteps() >= state.freeSteps.length) {
       sayHint(t('bannerHandShaped'));
     } else if (isHandMode() && !(state.dragFoldActive && !state.dragHingeActive)) {
@@ -11708,7 +11901,7 @@ export function initOrigamiStudio() {
       && (state.dragFoldActive || state.creaseRub || state.pull3DActive || state.cutActive || state.angleScrubActive || state.unfoldHold || state.stackHold || (!state.playing && Math.abs(state.playPos - Math.round(state.playPos)) < 0.01));
 
     const effDir = state.dragFoldActive ? getEffectiveFoldDir() : state.freeFoldDir;
-    const mirrorAxisX = (showFreeOverlay && state.freeMirror && state.compiledPlanar)
+    const mirrorAxisX = (showFreeOverlay && state.freeMirror && state.compiledPlanar && !state.pull3DActive && !shapingStep())
       ? computePaperBounds(shownSheet().compiledPlanar.finalState.faces).center.x
       : null;
 
@@ -11821,7 +12014,7 @@ export function initOrigamiStudio() {
           matched: nowMs < state.practice.matchedFlashUntil,
           pulsePhase: nowMs / 1000,
           // Said once; from then on the hand shows the way and no words lie over the paper
-          label: state.practice.stepIdx > 0 && state.practice.cornerHint ? '' : t(state.practice.guides[0].type === 'action' ? 'practiceActionHint' : 'practiceTraceHint'),
+          label: state.practice.stepIdx > 0 && state.practice.cornerHint ? '' : t(state.practice.guides[0].type !== 'action' ? 'practiceTraceHint' : getActiveModel().steps[state.practice.stepIdx]?.type === 'flip' ? 'practiceFlipHint' : 'practiceActionHint'),
         }
       : null;
 
@@ -11877,6 +12070,10 @@ export function initOrigamiStudio() {
       sheer: state.mode === 'free' ? state.sheer : null,
       keep: paperAtRest,
     });
+    if (mouthHere() && mouthWayAcross() !== mouthAcross) {
+      mouthAcross = -mouthAcross; // seen from another side "across" is the other way
+      updateFreeContextBar();
+    }
 
     if (state.dragFoldActive && state.dragTouch && state.dragPointer && !state.settle) drawTouchLoupe(w, h);
 
@@ -11922,6 +12119,7 @@ export function initOrigamiStudio() {
     }
 
     stepPracticePull(dt);
+    stepMouth(now);
 
     // Practice Mode: a half-finished pull falls back open
     if (state.mode === 'library' && state.practice.active && state.practice.returning) {
@@ -12053,7 +12251,7 @@ export function initOrigamiStudio() {
     deskBlend += ((onDesk ? 1 : 0) - deskBlend) * (1 - Math.exp(-dt * 9));
 
     // Smooth camera transitions & continuous auto-framing around the paper's true 3D center
-    const handsOnPaper = state.practice.pull || state.creaseRub || handPending || sheetMove;
+    const handsOnPaper = state.practice.pull || state.creaseRub || handPending || sheetMove || state.mouth?.held;
     if (!state.dragFoldActive && !state.angleScrubActive && !state.pull3DActive && !handsOnPaper) {
       const bounds = getCurrentPaperBounds(), step = practiceEyeRest() || studioEyeRest(bounds);
       const rest = step?.at || eyeRest(bounds);
@@ -12213,11 +12411,13 @@ export function initOrigamiStudio() {
       customFrontTex: state.customFrontTexCanvas,
       customBackTex: state.customBackTexCanvas,
       paperAspect: getActivePaperAspect(),
-      ratioLabel: formatRatioLabel(pSpec),
+      countLabel: (n) => t('worksStepsMeta', n, formatRatioLabel(pSpec)),
       valleyLabel: t('cpValley'),
       mountainLabel: t('cpMountain'),
       cpCellLabel: t('sheetCpCell'),
       finalCellLabel: t('sheetFinalCell'),
+      doneLabel: t('sheetDone'),
+      footerLabel: t('sheetFooter'),
     });
     img.src = state.sheetCanvas.toDataURL('image/png');
   }
@@ -13093,6 +13293,9 @@ export function initOrigamiStudio() {
         pressUnpressedCrease();
       } else if (chip.dataset.ctxPile) {
         foldLastWithPile();
+      } else if (chip.dataset.ctxMouth) {
+        const way = chip.dataset.ctxMouth;
+        if (mouthAtHand()) playMouth(way === 'shut' ? 0 : mouthWayAcross() * (way === 'across' ? 1 : -1));
       } else if (chip.dataset.ctxBehind) {
         foldLastBehind();
       } else if (chip.dataset.ctxWay !== undefined) {

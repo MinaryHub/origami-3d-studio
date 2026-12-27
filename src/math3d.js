@@ -122,7 +122,8 @@ export function polyArea3D(pts) {
 
 /** The corners of the convex outline around points in the plane, counterclockwise; bends below `eps` do not count. */
 export function convexOutline(points, eps = 1e-9) {
-  const P = [...points].sort((a, b) => a.x - b.x || a.y - b.y);
+  const col = (p) => Math.round(p.x * 1e7); // (what lies right over each other but for a hair stays in order)
+  const P = [...points].sort((a, b) => col(a) - col(b) || a.y - b.y);
   const half = (list) => {
     const out = [];
     for (const p of list) {

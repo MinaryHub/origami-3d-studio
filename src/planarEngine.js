@@ -11,6 +11,7 @@ import {
 } from './math3d.js';
 import { getPaperMaterial, applyCreaseMemoryRelief, solveInextensibleDeform } from './paperPhysics.js';
 import { blowUp, blowUpInPieces } from './bag.js';
+import { fourPockets, pocketsAtRest, mouthBetween } from './pockets.js';
 
 // Each face may carry `up`: the unit direction in which higher layer indices stack for
 // that face. It is +z for paper lying in the table plane and is rotated together with
@@ -6304,6 +6305,19 @@ function compilePlanarStepRaw(baseState, step) {
       };
     }
 
+    if (step.mode === 'pockets') {
+      // (flat again it is the sheet it was, not one cut into the panels it opens in)
+      const opened = fourPockets(baseState.faces, jointsOf), whole = { faces: baseState.faces, creases: baseState.creases, guides: [] };
+      if (!opened) return { evaluate: () => whole, endState: clonePaperState(baseState), physicsNote: '', blocked: 'notPockets' };
+      const { poseAt, halfway, isMouthUp } = opened, open = step.open || Array(2).fill(pocketsAtRest(isMouthUp)), endState = clonePaperState(baseState);
+      endState.faces = poseAt(...open).map(({ moving, ...f }) => f);
+      endState.creases = [...baseState.creases, ...opened.creases];
+      const evaluate = (t, opts) => {
+        const e = progressOf(t, opts);
+        return e > 1e-4 ? { ...whole, faces: halfway(open, e) } : whole;
+      };
+      return { evaluate, endState, physicsNote: '', blocked: '', pockets: { ...opened, open } };
+    }
     const mode = step.mode === 'inflate' ? 'inflate' : 'boatHull';
     // The water bomb becomes a cube; what else has room inside gets round (`bag`: older folds did not know that yet)
     const balloon = mode === 'inflate' ? balloonCube(baseState) || (step.bag && blowUp(baseState.faces, jointsOf)) : null;
@@ -8133,6 +8147,31 @@ function standsStill(state) {
   };
 }
 
+/**
+ * The paper fortune teller as it lies there after all turns: `stepIdx` the step that opened it last, how far `open`,
+ * whether its mouth looks up, where its `corners` were flat on the table, and its sheets if they were opened otherwise.
+ */
+function mouthLying({ foldId, playedAt = foldId, compiled: { pockets }, postRigids }, { creases }) {
+  const { open, corners, poseAt } = pockets, turns = [...postRigids];
+  const asItLies = (faces) => applyRigidOpsToFrame({ faces, creases, guides: [] }, turns);
+  return {
+    stepIdx: playedAt, open,
+    isMouthUp: pockets.isMouthUp === (turns.filter(op => op.type === 'flip').length % 2 === 0),
+    corners: asItLies([{ pts: corners, uvs: [], layer: 0 }]).faces[0].pts,
+    at: (a, b) => asItLies(poseAt(a, b).map(({ moving, ...f }) => f)),
+  };
+}
+
+/** Its mouth is opened or shut in a step of its own; laid flat again it shuts from there. */
+function playMouthOf(cur, entry, to, stepIdx) {
+  const { open: from, isMouthUp, at } = mouthLying(entry, cur), rest = pocketsAtRest(isMouthUp), open = to || [rest, rest];
+  Object.assign(entry, { compiled: compilePlanarStep(entry.base, { ...entry.step, open }), playedAt: stepIdx });
+  return {
+    evaluate: (t, opts) => at(...mouthBetween(from, open, rest, Number.isFinite(opts?.progress) ? Math.max(0, Math.min(1, opts.progress)) : easeInOutCubic(t))),
+    endState: { ...clonePaperState(cur), faces: at(...open).faces }, physicsNote: '', blocked: '',
+  };
+}
+
 export function compilePlanarTimeline(initialConfig, steps) {
   const initState = startingSheet(
     initialConfig?.width ?? 2.0,
@@ -8213,6 +8252,10 @@ export function compilePlanarTimeline(initialConfig, steps) {
     } else if (step.type === 'unfoldAll') {
       compiled = foldOnce(cur, step, () => compileUnfoldAllEntries(cur, activeFoldStack));
       activeFoldStack.length = 0;
+    } else if (activeFoldStack[activeFoldStack.length - 1]?.compiled.pockets && step.type !== 'flip' && step.type !== 'rotate') {
+      // A model that is open like that is only played with
+      const isPlay = step.type === 'shape3d' && step.mode === 'pockets';
+      compiled = isPlay ? playMouthOf(cur, activeFoldStack[activeFoldStack.length - 1], step.open, sIdx) : { ...standsStill(cur), physicsNote: '', blocked: 'round' };
     } else {
       compiled = foldOnce(cur, step, (own) => {
         let compiled = compilePlanarStep(cur, own);
@@ -8324,11 +8367,15 @@ export function compilePlanarTimeline(initialConfig, steps) {
     get canUnfoldAlone() { return opensAlone(k); },
   }));
 
+  const mouth = activeFoldStack[activeFoldStack.length - 1], pocketsAt = mouth?.compiled.pockets && mouthLying(mouth, cur);
+
   return {
     initState,
     compiledSteps,
     finalState: cur,
     stepCount: compiledSteps.length,
+    /** A model that lies there with its four pockets open can be played with: what it is like and where it would lie, see mouthLying(). */
+    pockets: pocketsAt ? { ...pocketsAt, reach: { faces: [[1, 0], [0, 1], [0, 0]].flatMap(([a, b]) => pocketsAt.at(a, b).faces) } } : null,
     activeFoldCount: activeFoldStack.length,
     activeFolds,
     topUnfoldHint,

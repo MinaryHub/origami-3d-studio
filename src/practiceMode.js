@@ -1,7 +1,7 @@
 // ============================================================================
 // practiceMode.js — Interactive Library Follow-Along ("따라 접기") Engine
 // Matches user-drawn fold lines against the current step's 3D guide lines
-// across all 25 planar and kinematic origami models.
+// across all planar and kinematic origami models.
 // ============================================================================
 
 import { v3, worldToCamera, projectPoint } from './math3d.js';
