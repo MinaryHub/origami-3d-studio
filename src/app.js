@@ -1238,6 +1238,26 @@ export function initOrigamiStudio() {
     return { ...frame, stepIdx, t };
   }
 
+  /**
+   * A step that is gone on to, gone back over or undone is seen to happen: `showAt(p)` is the paper on its way
+   * `from` p `to` p, `dur` seconds a step. Only a picture of it, the work itself is there already.
+   */
+  const passing = { showAt: null };
+  function letPass(showAt, from, to, dur) {
+    if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
+    const { mode, selectedId, compiledPlanar } = state;
+    Object.assign(passing, { showAt, from, to, since: performance.now(), dur: dur * Math.abs(to - from) * 1000, of: { mode, selectedId, compiledPlanar } });
+  }
+
+  function passingFrame() {
+    const { showAt, from, to, since, dur, of } = passing;
+    if (!showAt) return null;
+    const k = (performance.now() - since) / dur, isSame = Object.keys(of).every(key => of[key] === state[key]);
+    if (k < 1 && isSame && !state.playing && !state.settle && !activePointers.size) return showAt(from + (to - from) * k);
+    passing.showAt = null;
+    return null;
+  }
+
   // ---- Adaptive 3D Paper Bounds & Auto-Framing ----
   /** Middle and reach of the paper; `turned` is how far it lies turned before the viewer. */
   function computePaperBounds(faces, turned = 0) {
@@ -2013,7 +2033,8 @@ export function initOrigamiStudio() {
       showToast(t(back.at === undefined ? 'toastNewSheetRestored' : 'toastLaterBack'), 1800);
       return;
     }
-    if (state.freeSteps.length === 0) return;
+    const { freeSteps: { length: n }, playPos, compiledPlanar } = state;
+    if (n === 0) return;
     const gone = state.freeSteps.pop();
     state.freeRedo.push(gone);
     if (gone.was) { // it was only shifted: back to where it lay, and to when it was folded
@@ -2026,6 +2047,9 @@ export function initOrigamiStudio() {
     rebuildCompiledTimeline();
     state.playing = false;
     state.playPos = state.freeSteps.length;
+    const made = playPos > n - 0.01 && compiledPlanar?.compiledSteps?.[n - 1];
+    if (gone.was) glide.kind = 'back';
+    else if (made && !made.blocked && gone.type !== 'precrease' && !gone.isPrecrease) letPass((p) => made.evaluate(p, getPhysicsEvalOpts()), 1, 0, 0.35);
     saveFreeDraft();
     syncUI();
   }
@@ -9175,9 +9199,11 @@ export function initOrigamiStudio() {
 
   function jumpToStep(stepIdx) {
     putPaperDown();
-    const total = getActiveModel().steps.length;
+    const total = getActiveModel().steps.length, was = state.playPos;
     state.playing = false;
     state.playPos = Math.max(0, Math.min(total, stepIdx));
+    const way = state.playPos - was;
+    if (Math.abs(way) < 1.01) letPass(evaluateAtPos, was, state.playPos, way > 0 ? 0.7 : 0.4);
     syncPlaybackControls();
     syncPracticeToPlayPos();
   }
@@ -10768,6 +10794,7 @@ export function initOrigamiStudio() {
     const { w, h } = resizeCanvas();
 
     // If user is actively Drag-to-Folding, Hold-and-Slide Angle Scrubbing, or Unfolding, render the LIVE 3D mesh directly!
+    const onItsWay = passingFrame();
     let frame;
     if (state.settle && state.settle.compiled) {
       frame = state.settle.compiled.evaluate(0, getPhysicsEvalOpts({ progress: state.settle.p }));
@@ -10777,6 +10804,8 @@ export function initOrigamiStudio() {
       frame = state.pull3DCompiled.evaluate(0, getPhysicsEvalOpts({ progress: state.pull3DProgress }));
     } else if (state.dragFoldActive && state.dragLiveCompiled && !state.dragCancelZone) {
       frame = state.dragLiveCompiled.evaluate(0, getPhysicsEvalOpts({ progress: (state.dragHingeActive ? state.dragHinge.seen : null) ?? state.dragProgress, isUnfolding: !!state.dragIsUnfold }));
+    } else if (onItsWay) {
+      frame = onItsWay;
     } else if (state.mode === 'free' && state.paperPhysics && state.unpressedSpringback && !state.playing && state.playPos >= state.freeSteps.length - 0.01) {
       frame = state.unpressedSpringback.compiled.evaluate(0, getPhysicsEvalOpts({ progress: state.unpressedSpringback.spring.x }));
     } else {
@@ -10796,6 +10825,7 @@ export function initOrigamiStudio() {
     const showFreeOverlay = state.mode === 'free'
       && state.freeInteractMode !== 'orbit'
       && !state.settle
+      && !onItsWay
       && (state.dragFoldActive || state.creaseRub || state.pull3DActive || state.cutActive || state.angleScrubActive || state.unfoldHold || state.stackHold || (!state.playing && Math.abs(state.playPos - Math.round(state.playPos)) < 0.01));
 
     const effDir = state.dragFoldActive ? getEffectiveFoldDir() : state.freeFoldDir;
@@ -10903,7 +10933,7 @@ export function initOrigamiStudio() {
     const isFinishedFinal = totalSteps > 0 && state.playPos >= totalSteps - 0.005 && !state.dragFoldActive && !state.angleScrubActive && !state.pull3DActive;
     const nowMs = performance.now();
 
-    const practiceOverlay = (state.mode === 'library' && state.practice.active && state.practice.guides.length > 0 && state.practice.animatingTo === null && !state.practice.pull && !state.practice.returning)
+    const practiceOverlay = (state.mode === 'library' && state.practice.active && state.practice.guides.length > 0 && state.practice.animatingTo === null && !state.practice.pull && !state.practice.returning && !onItsWay)
       ? {
           guides: state.practice.guides,
           cornerHint: state.practice.cornerHint,
