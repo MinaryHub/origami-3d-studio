@@ -998,6 +998,31 @@ export function halvingSpots(S, pieces) {
 }
 
 /**
+ * Where does the spot S land when half of an outer edge is stood up along the middle line that crosses it, as
+ * the ears of a rabbit are? `pieces` as above. Returns { x, y, line }: that line, as far as the edge reaches up it.
+ */
+export function landingsOnMiddle(S, pieces) {
+  const out = [];
+  for (const faces of pieces) {
+    const hull = convexOutline(faces.flatMap(f => f.pts), 1e-3);
+    for (const { x, y, dx, dy } of mirrorLines(hull)) {
+      hull.forEach((p, i) => {
+        const q = hull[(i + 1) % hull.length], half = Math.hypot(q.x - p.x, q.y - p.y) / 2, foot = { x: (p.x + q.x) / 2, y: (p.y + q.y) / 2, z: 0 };
+        const along = { x: (q.x - p.x) / (2 * half), y: (q.y - p.y) / (2 * half) };
+        if (half < 0.1 || Math.abs(along.x * dx + along.y * dy) > 0.01 || Math.abs((foot.x - x) * dy - (foot.y - y) * dx) > 0.01) return;
+        const into = (x - foot.x) * dx + (y - foot.y) * dy > 0 ? { x: dx, y: dy } : { x: -dx, y: -dy };
+        const a = (S.x - foot.x) * along.x + (S.y - foot.y) * along.y, up = (S.x - foot.x) * into.x + (S.y - foot.y) * into.y, side = Math.sign(a);
+        // (the crease rises at 45° from the middle of the edge: S has to lie on the part that comes up)
+        if (up < -0.01 || Math.abs(a) - up < 0.1) return;
+        const at = (over, high) => ({ x: foot.x + along.x * over * side + into.x * high, y: foot.y + along.y * over * side + into.y * high, z: 0 });
+        out.push({ ...at(up, Math.abs(a)), line: { a: foot, b: at(0, half) } });
+      });
+    }
+  }
+  return out;
+}
+
+/**
  * A fold hardly askew beside one that halves the paper is meant to halve it: with paper in the hand
  * the edges would show that at once. The one of `places` marked `isHalf` that lies so close to `aim`.
  */

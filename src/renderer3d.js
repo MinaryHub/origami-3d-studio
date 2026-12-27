@@ -2915,7 +2915,7 @@ function drawPaper(ctx, width, height, cam, frameData, options) {
           ctx.beginPath();
           for (let r = idx; r < end; r++) {
             const it = drawSeq[r];
-          if (it.isHidden && it.isBendStrip) continue;
+            if (it.isHidden && it.isBendStrip) continue;
             const pts = it.scrPts;
             const kinds = it.edgeKinds;
             let cx = 0, cy = 0;
@@ -2998,7 +2998,7 @@ function drawPaper(ctx, width, height, cam, frameData, options) {
           ctx.beginPath();
           for (let r = idx; r < end; r++) {
             const it = drawSeq[r];
-          if (it.isHidden && it.isBendStrip) continue;
+            if (it.isHidden && it.isBendStrip) continue;
             const pts = it.scrPts;
             const kinds = it.edgeKinds;
             for (let e = 0; e < pts.length; e++) {

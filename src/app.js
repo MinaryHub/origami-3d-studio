@@ -33,7 +33,7 @@ import {
   HAND_HOME_PITCH, findPaperEdgeGrab, restingEdgeGrab, coverTest, collectFlatPaperLines, computeHandAlignTargets, edgesMeetingAt, marksAcross, materialPointAt,
   materialUVOnFace, shapeBetween, sampleMaterialPath, projectHandPath, closestOnHandPath, handPathSag, resolveHingeRelease, trackStillness, asksWhereStill, standsAbove, staysUp, HAND_STAND_MS, HAND_BACK_REST_MS, HAND_BACK_STOP_MS, HAND_BACK_STAND_MS, shareOfSwing, trackCarry, carriesOver,
   snapStandingAngle, snapDoubt, cleanPullTolerance, createCreaseRub, advanceCreaseRub, rubbedSpans, isRubMotion, resolveTurnRelease, flickOver,
-  deskVisibility, paperOutlineAngles, settleSpin, landingsAhead, layOnTable, trackHandRest, middlesAlong, halvingSpots, halfBeside,
+  deskVisibility, paperOutlineAngles, settleSpin, landingsAhead, layOnTable, trackHandRest, middlesAlong, halvingSpots, landingsOnMiddle, halfBeside,
   handAngleBetween, askewOfSwing, widthAt, ridgeOnPaper, middleLineAlong, thirdLineAlong, cornerHalves, slantLandings, twinCreases, twinsOnSheet, sampleHandFrames, trackSpotPath, pickCarryCorner, wayOfCorner,
   outwardPath, carriedFraction, trackHandSwing, withoutDrift, swingRouteGap, swingUnderHand, endUnderHand, readFlapPull, trackFlapOpening, HAND_OPEN_REST_MS, hingeOfArc, liesAlike, pullsOffPaper, pullsTipAside, slideReach,
 } from './handFold.js';
@@ -1669,7 +1669,7 @@ export function initOrigamiStudio() {
   let creaseRubPending = null;
   let handPending = null; // finger is down on an edge / ridge but has not committed to a motion yet
   let fanWait = null; // the pointer rests on stacked paper: its handles spread out in a moment
-  let fanHintShown = false, slideHintShown = false, wayHintShown = false, flickHintShown = false;
+  let fanHintDue = false, fanHintShown = false, slideHintShown = false, wayHintShown = false, flickHintShown = false;
   const stepVeils = new WeakMap();
   let handTurn = null; // the sheet is being turned in the hands
   let handTrail = []; // where the hand has been since it came down a moment ago
@@ -3735,10 +3735,13 @@ export function initOrigamiStudio() {
       }
     }
     if (!state.freeMirror) {
-      for (const at of halvingSpots(pt, [faces, face ? flapOf(faces, face) : []])) {
-        const known = places.find(q => Math.hypot(q.x - at.x, q.y - at.y) < 0.012);
+      const pieces = [faces, face ? flapOf(faces, face) : []], placeAt = (at, r = 0.012) => places.find(q => Math.hypot(q.x - at.x, q.y - at.y) < r);
+      for (const at of halvingSpots(pt, pieces)) {
+        const known = placeAt(at);
         if (known) known.isHalf = true;
       }
+      // (a line that is only imagined does not count close to a place that can be seen)
+      for (const at of edge ? [] : landingsOnMiddle(pt, pieces)) if (!placeAt(at, 0.1)) places.push({ kind: 'center', ...at });
     }
     return places;
   }
@@ -6489,7 +6492,10 @@ export function initOrigamiStudio() {
             standsAs.set(state.freeSteps[state.freeSteps.length - 1], stands);
             updateFreeContextBar();
           }
-          if (added !== false && byEye && !slideHintShown) {
+          if (added !== false && fanHintDue && !fanHintShown) {
+            fanHintShown = true;
+            showToast(t(withFinger() ? 'toastSheetPickTouch' : 'toastSheetPick'), 3600);
+          } else if (added !== false && byEye && !slideHintShown) {
             slideHintShown = true;
             showToast(t('toastSlideHint'), 4200);
           }
@@ -7661,10 +7667,8 @@ export function initOrigamiStudio() {
     state.dragFinger = { x, y };
     updateDirectDragFold(q.x, q.y, w, h);
     updateFreeBanner();
-    if (stack && !fanHintShown) {
-      fanHintShown = true;
-      showToast(t(state.dragTouch ? 'toastSheetPickTouch' : 'toastSheetPick'), 3600);
-    }
+    // (said once the paper lies again: now the word would cover what the hand is shown)
+    fanHintDue = !!stack;
   }
 
   /** Where the held corner is wanted while it catches up with a finger that began beside it. */

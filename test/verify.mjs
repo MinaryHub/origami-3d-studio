@@ -24,7 +24,7 @@ import {
   advanceCreaseRub, rubbedSpans, ridgeOnPaper, isRubMotion, HAND_HOME_PITCH, resolveTurnRelease, flickOver, deskVisibility,
   swingRouteGap, trackFlapOpening, HAND_OPEN_REST_MS, trackCarry, carriesOver, shareOfSwing, liesAlike, readFlapPull, coverTest, edgesMeetingAt, marksAcross,
   pullsOffPaper, pullsTipAside, landingsAhead, snapDoubt, cleanPullTolerance, paperOutlineAngles, settleSpin,
-  trackHandRest, thirdLineAlong, middlesAlong, cornerHalves, slantLandings, mirrorLines, halvingSpots, halfBeside, twinCreases, slideReach, swingUnderHand,
+  trackHandRest, thirdLineAlong, middlesAlong, cornerHalves, slantLandings, mirrorLines, halvingSpots, landingsOnMiddle, halfBeside, twinCreases, slideReach, swingUnderHand,
   layOnTable, twinsOnSheet, hingeOfArc, endUnderHand, withoutDrift, wayOfCorner, askewOfSwing, widthAt,
   trackStillness, asksWhereStill, standsAbove, HAND_BACK_REST_MS, HAND_BACK_STAY_MS, HAND_BACK_STOP_MS, HAND_BACK_SURE_MS, HAND_BACK_STAND_MS, HAND_STAND_MS,
 } from '../src/handFold.js';
@@ -5190,6 +5190,29 @@ console.log('\n=== 58. A Stack of Sheets Rolls Over as One ===');
     assert(strips.length === own.length || p > 0.51, '58c: … all of them, until the flap is halfway over');
   }
   console.log(`  [OK] ${pictures} pictures of paper on its way, none of them torn`);
+}
+
+console.log('\n=== 59. An Edge Finds the Middle of the Paper ===');
+{
+  const sheet = (steps, paper = { width: 2, height: 2 }) => compilePlanarTimeline(paper, steps).finalState.faces;
+  const near = (list, x, y) => list.some(q => Math.hypot(q.x - x, q.y - y) < 1e-3);
+  // A rabbit: a triangle with a hem; its right end goes up so that the edge of the ear stands on the middle
+  const triangle = { type: 'valley', p1: [1.5, 0], p2: [-1.5, 0], side: 1, angleDeg: 180, layerScope: 'all' };
+  const hem = { type: 'valley', p1: [1.5, 0.2], p2: [-1.5, 0.2], side: 1, angleDeg: 180, layerScope: 'all' };
+  const body = sheet([{ type: 'rotate', angleDeg: 45 }, triangle, hem]), end = body.flatMap(f => f.pts).reduce((a, p) => (p.x > a.x ? p : a));
+  const ear = landingsOnMiddle(end, [body]);
+  assert(ear.length === 1 && Math.abs(ear[0].x - 0.2) < 1e-3 && Math.abs(ear[0].y - 0.2 - end.x) < 1e-3, `59a: the end of the hem goes up beside the middle (${JSON.stringify(ear)})`);
+  assert(ear.length === 1 && Math.abs(ear[0].line.a.x) < 1e-3 && Math.abs(ear[0].line.b.x) < 1e-3 && ear[0].line.b.y > ear[0].line.a.y + 1, '59a: … and the line it stands on is shown');
+  // The corner of a strip lands on its middle line, that of a square on its centre, and a tip on the middle nowhere else
+  const strip = sheet([], { width: 2, height: 0.6 });
+  assert(near(landingsOnMiddle({ x: 1, y: 0.3 }, [strip]), 0.7, 0) && near(landingsOnMiddle({ x: 1, y: 0.3 }, [strip]), 0, -0.7), '59b: the corners of a strip');
+  const square = landingsOnMiddle({ x: 1, y: 1 }, [sheet([])]);
+  assert(square.length === 2 && square.every(q => Math.hypot(q.x, q.y) < 1e-6), '59b: those of a square meet in its centre');
+  assert(!landingsOnMiddle({ x: 0, y: 1 }, [sheet([])]).length && !landingsOnMiddle({ x: 1, y: 1 }, [[], []]).length, '59b: a spot on the middle stays, and no paper is no paper');
+  // Paper without a middle line has none to stand on
+  const uneven = sheet([{ type: 'valley', p1: [-1.5, -0.3], p2: [1.5, 0.9], side: 1, angleDeg: 180, layerScope: 'all' }]);
+  assert(!mirrorLines(uneven.flatMap(f => f.pts)).length && !landingsOnMiddle({ x: 1, y: -1 }, [uneven]).length, '59c: uneven paper');
+  console.log('  [OK] Ears stand on the middle line');
 }
 
 console.log(`\nSUMMARY: ${passed} passed, ${failed} failed`);
