@@ -108,6 +108,17 @@ export function stepDampedSpring(spring, target, dt, materialId = 'origami', opt
   return { x, v, settled };
 }
 
+/**
+ * Has a flap on a spring come to where it goes? Lying open (0) or shut (1) the table stops it, so there it has
+ * landed on arrival; anywhere between it swings to and fro until no eye can tell.
+ */
+export function hasLanded({ x, v, settled }, to) {
+  if (settled) return true;
+  if (to <= 0) return x < 0.004;
+  if (to >= 1) return x > 0.996;
+  return Math.abs(x - to) < 0.003 && Math.abs(v) < 0.06;
+}
+
 // ---------------------------------------------------------------------------
 // Phase 1B: Elastic Springback Angle
 // ---------------------------------------------------------------------------

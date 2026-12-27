@@ -13,7 +13,7 @@ import { GifEncoder, createGifWorker } from './gifEncoder.js';
 import { analyzeCreasePatternKawasaki, hitTestCrease2D, parseFoldFileText } from './origamiAnalysis.js';
 import { UI_STRINGS, getInitialLang, saveLang, localizeModel } from './i18n.js';
 import { createPaperAudio } from './paperAudio.js';
-import { getPaperMaterial, createSpringState, stepDampedSpring, computeSpringbackDeg } from './paperPhysics.js';
+import { getPaperMaterial, createSpringState, stepDampedSpring, hasLanded, computeSpringbackDeg } from './paperPhysics.js';
 import {
   saveDraftToStorage, loadDraftFromStorage, clearDraftFromStorage,
   loadGalleryWorks, saveWorkToGallery, deleteWorkFromGallery,
@@ -6234,7 +6234,7 @@ export function initOrigamiStudio() {
           omegaMul: st.to > from ? mat.unfoldSnap : 1.0,
         });
         st.p = Math.max(0, Math.min(1, st.spring.x));
-        if (st.spring.settled || (st.elapsed - (st.delay || 0)) > 1.2) {
+        if (hasLanded(st.spring, st.to) || (st.elapsed - (st.delay || 0)) > 1.2) {
           st.p = st.to;
           state.settle = null;
           if (st.onDone) st.onDone();

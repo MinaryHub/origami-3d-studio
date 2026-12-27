@@ -12,7 +12,7 @@ import { buildCreasePatternSvg, renderInstructionSheetCanvas } from '../src/stud
 import { extractStepPracticeGuides, matchStrokeToPracticeGuides, extractPracticeCornerHint, matchCornerDragToPracticeGuides } from '../src/practiceMode.js';
 import { PAPER_PATTERNS, computeLayerThick, renderOrigami3D, pick3DCreaseAtPoint, sheetsOverlap2D, lineOverSheets, placeBesidePaper, isScreenPointOccluded } from '../src/renderer3d.js';
 import {
-  PAPER_MATERIALS, getPaperMaterial, createSpringState, stepDampedSpring,
+  PAPER_MATERIALS, getPaperMaterial, createSpringState, stepDampedSpring, hasLanded,
   computeSpringbackDeg, applyCreaseMemoryRelief, OrigamiXPBDSolver, solveInextensibleDeform,
 } from '../src/paperPhysics.js';
 import {
@@ -2300,6 +2300,13 @@ console.log('\n=== 30. Real Paper Physics Engine (Phase 1 + Phase 2 XPBD, v2.7.0
   }
   assert(peaks.cardstock.maxV > peaks.washi.maxV && peaks.cardstock.maxX > peaks.washi.maxX,
     '30b: cardstock spring is snappier with more overshoot than washi');
+  const go = (dt, n, to, from = 0) => Array.from({ length: n }).reduce((sp) => stepDampedSpring(sp, to, dt, 'origami'), createSpringState(from));
+  assert(Math.abs(go(0.15, 1, 1).x - go(1 / 60, 9, 1).x) < 1e-9 && Math.abs(go(9, 1, 1).x - go(0.15, 1, 1).x) < 1e-9,
+    '30b: slow pictures do not make the paper slow, and a long pause does not throw it');
+  const shownUntil = (from, to) => { let n = 0; while (n < 200 && !hasLanded(go(1 / 60, n, to, from), to)) n++; return { n, x: go(1 / 60, n, to, from).x }; };
+  const opens = shownUntil(0.5, 0), shuts = shownUntil(0.5, 1), stands = shownUntil(0, 0.5);
+  assert(opens.n > 5 && opens.n < 20 && shuts.n < 20 && opens.x < 0.004 && shuts.x > 0.996, `30b: a flap that touches the table has landed (${opens.n}, ${shuts.n} pictures)`);
+  assert(stands.n > opens.n && Math.abs(stands.x - 0.5) < 0.003, '30b: one that is left standing swings to rest first');
 
   // 30c. Material- & stack-dependent asymmetric bending radius
   const rLegacy = estimateBendRadius(0.5, Math.PI, 1.4, 1);
