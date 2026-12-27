@@ -221,6 +221,7 @@ export const UI_STRINGS = {
     toastSheetPickTouch: 'Several sheets lie here: tap the corner to choose one',
     bannerHandOpened: 'The flap is open · Carry on to fold it somewhere else, or let go to leave it open',
     handStandLabel: (deg) => `Stand ${deg}°`,
+    standInsteadTitle: 'Leave the flap standing here instead of folding its end back',
     handStandToast: (deg) => `Flap left standing at ${deg}°`,
     handFlapSwing: 'Open Flap',
     handFlapSwingTitle: 'Pulling a folded flap swings it on its crease',
@@ -655,7 +656,7 @@ export const UI_STRINGS = {
     fgGestures: [
       { title: 'Pinch & Carry Over', desc: 'Take any edge or corner, a little inside is fine too, and carry it across. Faint marks show where it can line up, and it clicks into place there. On a touch screen another finger may hold the sheet meanwhile.' },
       { title: 'One Sheet out of a Stack', desc: 'Where corners or edges lie on one another, rest the mouse there or tap: each sheet gets a number. Drag a number to fold just that sheet, or All for every sheet.' },
-      { title: 'Open or Stand a Flap', desc: 'Pull a folded flap back by its tip or by its face to open it. Pause before letting go and it stays standing. Pause where its tip lines up with something and it folds back there; hold on to stand it instead. Keep pulling once it is open, or steer off its arc, and it folds on in the same drag.' },
+      { title: 'Open or Stand a Flap', desc: 'Pull a folded flap back by its tip or by its face to open it. Pause before letting go and it stays standing. Pause where its tip lines up with something and it folds back there; hold on, or tap Stand below the paper, to stand it instead. Keep pulling once it is open, or steer off its arc, and it folds on in the same drag.' },
       { title: 'Put a Fold Right', desc: 'A little off? Take the folded tip again and move it a bit: the crease goes along. Ears and necks folded earlier can be moved too, as long as no other paper covers them.' },
       { title: 'Tuck In, Wrap or Squash', desc: 'Fold a tip over, then tap Tuck inside, Wrap around or Open & squash below the paper: the crease stays, only the way it is folded changes. Necks, tails, beaks and the sleeves of a folded kimono are made like this. Pull the tip aside to set another angle, or all the way back to take it out.' },
       { title: 'Pull On When It Is Taut', desc: 'A sheet that is held at its sides goes taut. Pull on and the sides fold in with it, as in a petal fold. Of two legs side by side the one you pull towards comes along; pull straight between them to take both.' },
@@ -956,6 +957,7 @@ export const UI_STRINGS = {
     toastSheetPickTouch: '여러 장이 겹친 곳이에요. 모서리를 톡 누르면 한 장을 고를 수 있어요',
     bannerHandOpened: '펼쳤습니다 · 그대로 끌면 다른 모양으로 접히고, 놓으면 펼친 채로 둡니다',
     handStandLabel: (deg) => `${deg}° 세우기`,
+    standInsteadTitle: '끝을 접는 대신 날개를 이 자리에 세워 둡니다',
     handStandToast: (deg) => `날개를 ${deg}°로 세워 두었습니다`,
     handFlapSwing: '날개 펼치기',
     handFlapSwingTitle: '접힌 날개를 당기면 주름을 따라 젖혀집니다',
@@ -1390,7 +1392,7 @@ export const UI_STRINGS = {
     fgGestures: [
       { title: '집어서 넘기기', desc: '가장자리나 모서리를 집어 넘기면 접힙니다. 조금 안쪽을 눌러도 됩니다. 맞출 수 있는 자리가 흐리게 보이고, 가까이 가면 착 맞습니다. 터치 화면에서는 다른 손가락으로 종이를 누르고 있어도 됩니다.' },
       { title: '겹친 종이에서 한 장만', desc: '모서리나 변이 겹친 곳에 마우스를 잠깐 올리거나 톡 누르면 장마다 번호가 뜹니다. 번호를 끌면 그 장만, 전체를 끌면 모두 접힙니다.' },
-      { title: '날개 펼치기·세우기', desc: '접힌 날개의 끝이나 면을 잡아 되돌려 당기면 펼쳐집니다. 놓기 전에 잠깐 멈추면 그 각도로 서 있습니다. 끝이 가장자리나 선에 딱 맞는 자리에서 멈추면 거기서 되접히고, 계속 누르고 있으면 섭니다. 다 펼친 뒤 계속 끌거나 도중에 다른 쪽으로 끌면 놓지 않고 바로 새로 접힙니다.' },
+      { title: '날개 펼치기·세우기', desc: '접힌 날개의 끝이나 면을 잡아 되돌려 당기면 펼쳐집니다. 놓기 전에 잠깐 멈추면 그 각도로 서 있습니다. 끝이 가장자리나 선에 딱 맞는 자리에서 멈추면 거기서 되접힙니다. 계속 누르고 있거나 종이 아래의 ‘세우기’를 누르면 그 자리에 섭니다. 다 펼친 뒤 계속 끌거나 도중에 다른 쪽으로 끌면 놓지 않고 바로 새로 접힙니다.' },
       { title: '접은 자리 고치기', desc: '살짝 어긋났으면 접은 끝을 다시 잡아 조금 옮기세요. 접힌 선이 따라 움직입니다. 먼저 접은 귀나 목도 다른 종이에 덮이지 않았으면 똑같이 고칠 수 있습니다.' },
       { title: '안으로 넣기·벌려 누르기', desc: '끝을 접어 넘긴 뒤 종이 아래에 뜨는 [안으로 넣기], [겉으로 씌우기], [벌려 누르기]를 누르면 접힌 선은 그대로 두고 접는 방식만 바뀝니다. 목, 꼬리, 부리, 저고리 소매를 이렇게 만듭니다. 그 끝을 옆으로 당기면 각도가 바뀌고, 끝까지 되당기면 다시 나옵니다.' },
       { title: '팽팽해져도 계속 당기기', desc: '양옆이 붙어 있는 종이는 당기다 보면 팽팽해집니다. 계속 당기면 꽃잎 접기처럼 양옆이 따라 접혀 들어옵니다. 다리 두 개가 나란히 있으면 당기는 쪽 하나만 따라오고, 둘 사이로 곧게 당기면 함께 접힙니다.' },

@@ -2003,6 +2003,7 @@ export function initOrigamiStudio() {
     state.freeRedo.push(gone);
     if (gone.was) { // it was only shifted: back to where it lay, and to when it was folded
       const { at = state.freeSteps.length, ...step } = gone.was;
+      if (standsAs.has(gone.was)) standsAs.set(step, standsAs.get(gone.was));
       state.freeSteps = stepsWith(state.freeSteps, at, step);
     }
     clearInteractiveDraft();
@@ -4130,6 +4131,22 @@ export function initOrigamiStudio() {
     return !!state.dragBack?.was.dragHingeActive && staysUp(standingDeg(), false);
   }
 
+  /** The flap whose end is folded back here may stand over this place just as well: { flap, deg }, or null. */
+  function standsInstead(compiled) {
+    const { dragPlaced: made, dragPickedFaceUV: uv, compiledPlanar: { finalState, topUnfoldHint } } = state;
+    if (state.dragBack) return mayStandThere() ? { flap: state.dragHinge.hint || topUnfoldHint, deg: standingDeg() } : null;
+    // Folded without having been lifted: up to its old crease it is the wall of a box
+    const hg = uv && made?.landing && !made.pocket ? openingsAt(uv).hinge : null, flap = hg?.hint || topUnfoldHint;
+    if (!(hg?.startDeg >= 168)) return null;
+    const foot = hingeOfFlap(hg), way = sub(hg.path.samples[hg.path.samples.length - 1].p, foot), off = sub(made.landing, foot);
+    if (Math.hypot(off.x, off.y) > Math.hypot(way.x, way.y) * 0.15) return null;
+    const goesAlong = compiled.endState.faces.every(({ uvs, pts }) => {
+      const on = uvPolyCentroid(uvs), was = materialPointAt(finalState.faces, on);
+      return !was || dist(was, polyCentroid(pts)) < 0.02 || isInSheets(flap.movingUVs, on);
+    });
+    return goesAlong ? { flap, deg: 90 } : null;
+  }
+
   /** A flap folded back that is held on there will stand in a while: how soon? */
   function untilItStands() {
     const { dragStill: still } = state;
@@ -6188,19 +6205,23 @@ export function initOrigamiStudio() {
     });
   }
 
-  /** A flap folded earlier is left standing at this angle, or pressed flat again. */
-  function turnFlap(hint, deg) {
-    const flap = { targetFoldId: hint.foldId, ...(Number.isInteger(hint.subFoldIdx) ? { targetSubFoldIdx: hint.subFoldIdx } : {}) };
+  /** The step that leaves this flap standing at this angle, or presses it flat again. */
+  function makeStandStep({ foldId, subFoldIdx }, deg) {
     const say = (lang, key) => (deg < 180 ? UI_STRINGS[lang][`${key}Stand`](deg) : UI_STRINGS[lang][`${key}LayFlat`]);
-    const step = {
-      type: 'stand', ...flap, angleDeg: deg,
+    return {
+      type: 'stand', targetFoldId: foldId, ...(Number.isInteger(subFoldIdx) ? { targetSubFoldIdx: subFoldIdx } : {}), angleDeg: deg,
       label: say('en', 'freeStep'), labelEn: say('en', 'freeStep'), labelKo: say('ko', 'freeStep'),
       technique: 'Turn a flap', techniqueEn: UI_STRINGS.en.freeStepTurnTech, techniqueKo: UI_STRINGS.ko.freeStepTurnTech,
       descEn: say('en', 'freeStepDesc'), descKo: say('ko', 'freeStepDesc'),
     };
+  }
+
+  /** A flap folded earlier is left standing at this angle, or pressed flat again. */
+  function turnFlap(hint, deg) {
+    const step = makeStandStep(hint, deg);
     // The same flap once more: one step says where it stands now, and Undo knows where it stood before
     const last = state.freeSteps[state.freeSteps.length - 1];
-    const again = last?.type === 'stand' && last.targetFoldId === flap.targetFoldId && last.targetSubFoldIdx === flap.targetSubFoldIdx;
+    const again = last?.type === 'stand' && last.targetFoldId === step.targetFoldId && last.targetSubFoldIdx === step.targetSubFoldIdx;
     if (again) state.freeSteps.pop();
     if (addFreeStep(again ? { ...step, was: last } : step, 0, true) === false && again) {
       state.freeSteps.push(last);
@@ -6288,6 +6309,7 @@ export function initOrigamiStudio() {
       lastSnapId: state.lastSnapId,
       dragAngleSnap: state.dragAngleSnap,
     };
+    const stands = cancel || slid || !compiled || compiled.blocked ? null : standsInstead(compiled);
     // Laid by eye alone, where it lines up with nothing: that is the kind of fold one wants to touch up
     const byEye = isHandMode() && !slid && !state.dragByEdge && !state.dragSnapped && !state.dragAngleSnap && !state.dragLimited;
     paperAudio.stopRustle();
@@ -6361,6 +6383,10 @@ export function initOrigamiStudio() {
           });
         } else {
           const added = addDraggedFold(finalStep, finalCompiled.endState, before);
+          if (added !== false && stands) {
+            standsAs.set(state.freeSteps[state.freeSteps.length - 1], stands);
+            updateFreeContextBar();
+          }
           if (added !== false && byEye && !slideHintShown) {
             slideHintShown = true;
             showToast(t('toastSlideHint'), 4200);
@@ -9326,12 +9352,14 @@ export function initOrigamiStudio() {
   function foldLastAnotherWay(way) {
     const index = state.freeSteps.length - 1, list = waysOfLastFold(), to = list?.find(v => v.way === way)?.step;
     if (!to || wayOfFold(state.freeSteps[index]) === way) return;
+    const stands = standsAs.get(state.freeSteps[index]);
     clearUnpressedSpringback();
     if (!changeLastStep(index, (step) => {
       for (const key of Object.keys(step)) delete step[key];
       Object.assign(step, JSON.parse(JSON.stringify(to)));
     })) return;
     waysKnown.set(state.freeSteps[index], { base: sheetBefore(index), list });
+    if (stands) standsAs.set(state.freeSteps[index], stands);
     paperAudio.rustle(0.6);
     triggerHaptic(10);
     // Seen from where the tip still stands up a little: that is how the hand would do it
@@ -9342,6 +9370,29 @@ export function initOrigamiStudio() {
       wayHintShown = true;
       showToast(t('toastWayHint'), 3600);
     }
+  }
+
+  const standsAs = new WeakMap(); // step that folds a flap's end back upon it -> how the flap could stand there: { flap, deg }
+
+  function standInsteadOfLast() {
+    const { freeSteps: steps } = state, last = steps[steps.length - 1];
+    return (last && shownSteps() === steps.length && standsAs.get(last)) || null;
+  }
+
+  /** The flap whose end was just folded back stands over that place instead, like the wall of a box. */
+  function standLastInstead() {
+    const to = standInsteadOfLast(), index = state.freeSteps.length - 1;
+    if (!to) return;
+    clearUnpressedSpringback();
+    if (!changeLastStep(index, (step) => {
+      for (const key of Object.keys(step)) delete step[key];
+      Object.assign(step, makeStandStep(to.flap, to.deg));
+    }, t('handStandToast', to.deg))) return;
+    paperAudio.rustle(0.6);
+    triggerHaptic(10);
+    state.playPos = index + 0.05;
+    state.playing = true;
+    syncUI();
   }
 
   function setLastStepAngle(deg) {
@@ -9442,6 +9493,7 @@ export function initOrigamiStudio() {
     squash: '<path d="M12 4 3 12l9 8 9-8z"/><path d="M12 4v16"/>',
     petal: '<path d="M12 3 5 12l7 9 7-9z"/><path d="M5 12h14"/>',
     tuck: '<path d="M2 6h13M2 18h20"/><path d="M20 12H7m4-4-4 4 4 4"/>',
+    stand: '<path d="M2 20h20M12 20V4"/><path d="m8 8 4-4 4 4"/>',
   }).map(([k, d]) => [k, `<svg class="way-svg" viewBox="0 0 24 24" aria-hidden="true">${d}</svg>`]));
 
   let lastCtxBarSig = '';
@@ -9482,19 +9534,22 @@ export function initOrigamiStudio() {
     if (isHandMode()) {
       const canSwing = (state.compiledPlanar?.activeFoldCount || 0) > 0;
       const armedPre = state.freeTool === 'precrease';
-      const ways = waysOfLastFold();
+      const stands = standInsteadOfLast(), ways = waysOfLastFold() || (stands && [{ way: '' }]);
       if (!canSwing && !armedPre) {
         bar.style.display = 'none';
         syncPressCreaseButton();
         return;
       }
       bar.style.display = 'flex';
-      const sig = `hand:${state.lang}:${canSwing ? 1 : 0}:${hasSpringback ? 1 : 0}:${armedPre ? 1 : 0}:${ways ? ways.map(v => v.way).join('+') : ''}`;
+      const sig = `hand:${state.lang}:${canSwing ? 1 : 0}:${hasSpringback ? 1 : 0}:${armedPre ? 1 : 0}:${ways ? ways.map(v => v.way).join('+') : ''}:${stands ? stands.deg : ''}`;
       if (sig !== lastCtxBarSig) {
         lastCtxBarSig = sig;
+        const chips = (ways || []).map(({ way }) => `
+            <button class="ctx-chip" data-ctx-way="${way}" title="${t('foldWayTitles')[way || 'plain']}">${FOLD_WAY_ICONS[way || 'plain']}${t('foldWayNames')[way || 'plain']}</button>`);
+        if (stands) chips.splice(1, 0, `
+            <button class="ctx-chip" data-ctx-stand="${stands.deg}" title="${t('standInsteadTitle')}">${FOLD_WAY_ICONS.stand}${t('handStandLabel', stands.deg)}</button>`);
         bar.innerHTML = `
-          ${ways ? `<span class="ctx-ways" role="group" aria-label="${t('foldWaysTitle')}"><span class="ctx-lbl">${t('foldWaysTitle')}</span>${ways.map(({ way }) => `
-            <button class="ctx-chip" data-ctx-way="${way}" title="${t('foldWayTitles')[way || 'plain']}">${FOLD_WAY_ICONS[way || 'plain']}${t('foldWayNames')[way || 'plain']}</button>`).join('')}</span><span class="ctx-sep"></span>` : ''}
+          ${ways ? `<span class="ctx-ways" role="group" aria-label="${t('foldWaysTitle')}"><span class="ctx-lbl">${t('foldWaysTitle')}</span>${chips.join('')}</span><span class="ctx-sep"></span>` : ''}
           ${canSwing ? `
             <button class="ctx-chip" data-ctx-flap="swing" title="${t('handFlapSwingTitle')}">${t('handFlapSwing')}</button>
             <button class="ctx-chip" data-ctx-flap="crease" title="${t('handFlapCreaseTitle')}">${t('handFlapCrease')}</button>` : ''}
@@ -12006,6 +12061,8 @@ export function initOrigamiStudio() {
         pressUnpressedCrease();
       } else if (chip.dataset.ctxWay !== undefined) {
         foldLastAnotherWay(chip.dataset.ctxWay);
+      } else if (chip.dataset.ctxStand !== undefined) {
+        standLastInstead();
       } else if (chip.dataset.ctxFlap) {
         state.handFlapAction = chip.dataset.ctxFlap === 'crease' ? 'crease' : 'swing';
         updateFreeBanner();
