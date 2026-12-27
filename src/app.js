@@ -10304,7 +10304,17 @@ export function initOrigamiStudio() {
       canvas.height = Math.floor(h * dpr);
     }
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    holdStill(w, h, rect.top);
     return { w, h };
+  }
+
+  /** A bar that comes or goes makes the stage higher or lower: the paper stays where it is on the screen, and glides from there. */
+  function holdStill(w, h, top) {
+    const { was } = stageShift;
+    stageShift.was = { w, h, top };
+    if (!was || was.w !== w || (was.h === h && was.top === top)) return;
+    stageShift.px += was.top + was.h / 2 - top - h / 2;
+    stageShift.k *= focalPixels(w, was.h) / focalPixels(w, h);
   }
 
   function getEffectiveFoldDir() {
@@ -10362,7 +10372,7 @@ export function initOrigamiStudio() {
     top: [$('work-card'), document.querySelector('.cam-bar'), $('free-quick-rail')],
     bottom: [$('free-context-bar'), $('btn-press-crease'), $('practice-hud-bar'), $('free-guide-banner')],
   };
-  const stageShift = { px: 0, to: 0, checked: 0, w: 0, room: null, bars: [] };
+  const stageShift = { px: 0, to: 0, k: 1, was: null, checked: 0, w: 0, room: null, bars: [] }; // (px: moved up or down, k: enlarged)
 
   function findStageShift() {
     const stage = canvas.getBoundingClientRect();
@@ -10425,7 +10435,9 @@ export function initOrigamiStudio() {
     }
     const jump = stageShift.w !== canvas.width; // first picture, or the screen was turned
     stageShift.w = canvas.width;
-    stageShift.px += (stageShift.to - stageShift.px) * (jump ? 1 : 1 - Math.exp(-dt * 7));
+    const ease = jump ? 1 : 1 - Math.exp(-dt * 7);
+    stageShift.px += (stageShift.to - stageShift.px) * ease;
+    stageShift.k += (1 - stageShift.k) * ease;
   }
 
   /** How the stage is looked at right now, or would be from another distance and aim. */
@@ -10433,7 +10445,7 @@ export function initOrigamiStudio() {
     const { yaw, pitch, spin, zoom } = state.camera;
     // Sitting a little lower at the desk keeps the near edge clear of the bars at the bottom
     const lift = isMobileViewport() ? 0 : (deskBlend * distance * 0.03) / zoom;
-    return { yaw, pitch, distance, spin, zoom, shift: lensShift(w, h), target: sub(target, turnFlat(v3(0, lift, 0), -spin)) };
+    return { yaw, pitch, distance, spin, zoom: zoom * stageShift.k, shift: lensShift(w, h), target: sub(target, turnFlat(v3(0, lift, 0), -spin)) };
   }
 
   function eyeAt(w, h, distance, target) {
