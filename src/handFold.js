@@ -514,10 +514,12 @@ export function trackFlapOpening(track, { scr, x, y, deg, now, reach, drift = fa
 
 /**
  * Resting this long where the end of the flap lines up the hand means to fold it there. Straight on the way the
- * flap opens it may as well have pulled it half open, to let it go at once: there it has to stay for longer.
+ * flap opens it may as well have pulled it half open, to let it go at once: there it has to stay for longer. Off
+ * that way it is enough to come to a stop before letting go.
  */
 export const HAND_BACK_REST_MS = 100;
 export const HAND_BACK_STAY_MS = 220;
+export const HAND_BACK_STOP_MS = 40;
 /** So much later the end need not lie there quite as closely, */
 export const HAND_BACK_SURE_MS = 80;
 /** and after this long the flap shall stand. */
@@ -536,7 +538,8 @@ export function trackStillness(still, x, y, now, slack = 4) {
  */
 export function asksWhereStill(still, x, y, now, { aside = false, letGo = false } = {}) {
   if (!still) return 0;
-  const { asked } = still, rested = now - still.at - (aside ? HAND_BACK_REST_MS : HAND_BACK_STAY_MS), near = rested >= HAND_BACK_SURE_MS ? 1 : 0.5;
+  const least = !aside ? HAND_BACK_STAY_MS : letGo ? HAND_BACK_STOP_MS : HAND_BACK_REST_MS;
+  const { asked } = still, rested = now - still.at - least, near = rested >= HAND_BACK_SURE_MS ? 1 : 0.5;
   const isNew = !asked || (Math.hypot(x - asked.x, y - asked.y) > 1.5 && now - asked.now >= HAND_BACK_REST_MS);
   return rested >= 0 && (letGo || isNew || asked.near < near) ? near : 0;
 }

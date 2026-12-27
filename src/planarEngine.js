@@ -7490,17 +7490,29 @@ export function withoutStep(paper, steps, idx) {
   }
 }
 
+/** This fold as it is made on the paper as it lies after these `turns` (steps); null if the other side is up now. */
+function foldTurnedAlong(step, turns) {
+  if (turns.filter(t => t.type === 'flip').length % 2) return null;
+  const put = ([x, y]) => { const p = applyRigidOpsToPoint({ x, y }, turns); return [p.x, p.y]; };
+  const [x, y] = put([1, 0]);
+  if (Math.hypot(x - 1, y) < 1e-9) return step;
+  const turned = (s) => ({ ...s, ...Object.fromEntries(['p1', 'p2', 'seedPoint'].filter(k => s[k]).map(k => [k, put(s[k])])) });
+  return { ...turned(step), ...(step.folds ? { folds: step.folds.map(turned) } : {}) };
+}
+
 /**
  * The same steps with this one done last: where no flap lies on another, the paper does not show in which
- * order they were folded. `now` is the paper as it lies. Returns { others, sheet }, or null if the flap has
- * been opened, raised or folded again since.
+ * order they were folded. `now` is the paper as it lies, turned on the table meanwhile perhaps. Returns
+ * { step, others, sheet }, or null if the flap has been opened, raised or folded again since.
  */
 export function foldedLast(paper, steps, idx, now) {
   const folds = now.activeFolds, k = folds.findIndex(f => f.foldId === idx);
   if (k < 0 || steps.some(s => s.targetFoldId === idx)) return null;
   if (folds.slice(k + 1).some(f => uvPolySetsOverlap(f.movingUVs, folds[k].movingUVs))) return null;
-  const others = stepsWithout(steps, idx), sheet = compilePlanarTimeline(paper, [...others, steps[idx]]);
-  return sheet.compiledSteps.some(c => c.blocked) ? null : { others, sheet };
+  const step = foldTurnedAlong(steps[idx], steps.slice(idx + 1).filter(s => s.type === 'flip' || s.type === 'rotate'));
+  if (!step) return null;
+  const others = stepsWithout(steps, idx), sheet = compilePlanarTimeline(paper, [...others, step]);
+  return sheet.compiledSteps.some(c => c.blocked) ? null : { step, others, sheet };
 }
 
 /** The steps without this one. Those that refer to another one still mean the same. */

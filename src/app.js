@@ -31,7 +31,7 @@ import {
 } from './practiceMode.js';
 import {
   HAND_HOME_PITCH, findPaperEdgeGrab, restingEdgeGrab, coverTest, collectFlatPaperLines, computeHandAlignTargets, edgesMeetingAt, marksAcross, materialPointAt,
-  materialUVOnFace, sampleMaterialPath, projectHandPath, closestOnHandPath, handPathSag, resolveHingeRelease, trackStillness, asksWhereStill, standsAbove, staysUp, HAND_BACK_REST_MS, HAND_BACK_STAND_MS, shareOfSwing, trackCarry, carriesOver,
+  materialUVOnFace, sampleMaterialPath, projectHandPath, closestOnHandPath, handPathSag, resolveHingeRelease, trackStillness, asksWhereStill, standsAbove, staysUp, HAND_BACK_REST_MS, HAND_BACK_STOP_MS, HAND_BACK_STAND_MS, shareOfSwing, trackCarry, carriesOver,
   snapStandingAngle, snapDoubt, cleanPullTolerance, createCreaseRub, advanceCreaseRub, rubbedSpans, isRubMotion, resolveTurnRelease, flickOver,
   deskVisibility, paperOutlineAngles, settleSpin, landingsAhead, layOnTable, trackHandRest, middlesAlong, halvingSpots, halfBeside,
   handAngleBetween, askewOfSwing, widthAt, ridgeOnPaper, middleLineAlong, thirdLineAlong, cornerHalves, slantLandings, twinCreases, twinsOnSheet, sampleHandFrames, trackSpotPath, pickCarryCorner, wayOfCorner,
@@ -4069,7 +4069,7 @@ export function initOrigamiStudio() {
   /** Is it time to see whether the end of the pulled flap lines up with something there? See asksWhereStill(). */
   function asksFoldBack(sx, sy, w, h, letGo = false) {
     const { dragStill: still, dragClock: now, dragHinge: hg } = state;
-    if (!(now - still?.at >= HAND_BACK_REST_MS) || !mayFoldBack()) return 0;
+    if (!(now - still?.at >= (letGo ? HAND_BACK_STOP_MS : HAND_BACK_REST_MS)) || !mayFoldBack()) return 0;
     const [home, open] = [state.dragStart, state.dragHingeActive ? hg.path.samples[0].p : state.dragUnfoldArc.pair.unfolded].map(p => projectPoint(worldToCamera(p, lastCam), w, h));
     const way = Math.hypot(open.x - home.x, open.y - home.y);
     if (Math.hypot(sx - home.x, sy - home.y) < 24 || Math.hypot(sx - open.x, sy - open.y) < Math.max(withFinger() ? 34 : 26, way * 0.2)) return 0;
@@ -4478,7 +4478,7 @@ export function initOrigamiStudio() {
     const known = lastAgain.get(now), id = made.foldId;
     if (!known.has(id)) {
       const last = foldedLast(state.freePaper, steps, id, now);
-      known.set(id, last && liesAlike(last.sheet.finalState.faces, now.finalState.faces, 2e-3) ? { step, ...last } : null);
+      known.set(id, last && liesAlike(last.sheet.finalState.faces, now.finalState.faces, 2e-3) ? last : null);
     }
     return known.get(id);
   }

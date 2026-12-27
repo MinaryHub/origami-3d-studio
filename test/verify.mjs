@@ -24,7 +24,7 @@ import {
   pullsOffPaper, pullsTipAside, landingsAhead, snapDoubt, cleanPullTolerance, paperOutlineAngles, settleSpin,
   trackHandRest, thirdLineAlong, middlesAlong, cornerHalves, slantLandings, mirrorLines, halvingSpots, halfBeside, twinCreases, slideReach, swingUnderHand,
   layOnTable, twinsOnSheet, hingeOfArc, endUnderHand, withoutDrift, wayOfCorner, askewOfSwing, widthAt,
-  trackStillness, asksWhereStill, standsAbove, HAND_BACK_REST_MS, HAND_BACK_STAY_MS, HAND_BACK_SURE_MS, HAND_BACK_STAND_MS,
+  trackStillness, asksWhereStill, standsAbove, HAND_BACK_REST_MS, HAND_BACK_STAY_MS, HAND_BACK_STOP_MS, HAND_BACK_SURE_MS, HAND_BACK_STAND_MS,
 } from '../src/handFold.js';
 import { UI_STRINGS } from '../src/i18n.js';
 
@@ -4425,7 +4425,7 @@ console.log('\n=== 47. An Earlier Fold Laid Another Way ===');
   const lastOf = (steps, idx) => {
     const now = compilePlanarTimeline(square, steps), last = foldedLast(square, steps, idx, now);
     if (!last) return '';
-    assert(last.others.length === steps.length - 1 && last.sheet.topUnfoldHint?.step === steps[idx], `47: step ${idx} comes last`);
+    assert(last.others.length === steps.length - 1 && last.sheet.topUnfoldHint?.step === last.step && last.step.label === steps[idx].label, `47: step ${idx} comes last`);
     return liesAlike(last.sheet.finalState.faces, now.finalState.faces, 2e-3) ? 'alike' : 'different';
   };
 
@@ -4456,6 +4456,16 @@ console.log('\n=== 47. An Earlier Fold Laid Another Way ===');
   const at = (steps) => compilePlanarTimeline(square, steps).finalState.faces;
   assert(liesAlike(at([ear, other]), at([other, ear])), '47e: in either order');
   assert(!liesAlike(at(wide), at([wide[1], wide[0]])), '47e: but not where they overlap');
+
+  // 47f. Turned on the table since then, the crease lies turned as well
+  const turn = (angleDeg) => ({ type: 'rotate', angleDeg });
+  for (const turns of [[turn(45)], [turn(-45), turn(90)], [flip, turn(45), flip], [flip, { type: 'flip', axis: 'x' }], [turn(30), flip, turn(75), flip, turn(10)]]) {
+    const say = turns.map(t => t.type + (t.angleDeg || t.axis)).join(' ');
+    assert(lastOf([ear, ...turns], 0) === 'alike' && lastOf([ear, other, ...turns], 0) === 'alike', `47f: an ear folded before ${say}`);
+  }
+  const both = { type: 'multiFold', folds: [{ ...ear, foldType: 'valley' }, { ...other, foldType: 'valley' }] };
+  assert(lastOf([both, turn(45)], 0) === 'alike', '47f: two at once');
+  assert(lastOf([ear, turn(45), flip], 0) === '' && foldedLast(square, [ear, flip, flip], 0, compilePlanarTimeline(square, [ear, flip, flip])).step === ear, '47f: seen from behind it cannot be folded anew; turned right back it is the very same fold');
   console.log('  [OK] The paper does not show in which order its flaps were folded, unless one lies on another');
 }
 
@@ -4850,6 +4860,8 @@ console.log('\n=== 53. A Flap Folded Back Upon Itself ===');
   };
   const every = (ms, n, x = 0) => Array.from({ length: n }, (_, i) => [i * ms, x, 0]);
   assert(asksWhereStill(null, 0, 0, 500) === 0 && asksWhereStill(null, 0, 0, 500, { letGo: true }) === 0, '53a: a hand that never moved asks nothing');
+  const stopped = { x: 0, y: 0, at: 0, asked: null }, brief = HAND_BACK_STOP_MS + 5;
+  assert(asksWhereStill(stopped, 0, 0, brief, { aside: true, letGo: true }) === 0.5 && !asksWhereStill(stopped, 0, 0, brief, { aside: true }) && !asksWhereStill(stopped, 0, 0, brief, { letGo: true }) && !asksWhereStill(stopped, 0, 0, HAND_BACK_STOP_MS - 5, { aside: true, letGo: true }), '53a: off the way the flap opens it is enough to stop before letting go');
   assert(asks(every(16, 60).map(([t], i) => [t, i * 5, 0])).every(q => !q), '53a: nor does a hand on its way');
   for (const [aside, wait] of [[true, REST], [false, STAY]]) {
     const rests = asks(every(10, 80), aside), first = rests.findIndex(q => q);
@@ -4862,7 +4874,7 @@ console.log('\n=== 53. A Flap Folded Back Upon Itself ===');
   const creeps = asks([[0, 0, 0], [REST, 0, 0], [REST + 10, 2, 0], [REST + 60, 3, 0], [REST * 2, 3, 0], [REST * 2 + 5, 3, 0], [REST * 2 + 90, 3, 0]]);
   assert(creeps.map(q => (q ? 1 : 0)).join() === '0,1,0,0,1,0,0', `53b: moved on a little it is asked again, but not all the time (${creeps})`);
   // A flap that was only pulled half open and let go at once goes on opening
-  for (const [aside, ms, near] of [[true, 0, 0], [true, REST - 1, 0], [true, REST, 0.5], [true, REST + SURE, 1], [false, STAY - 1, 0], [false, STAY, 0.5], [false, 900, 1]]) {
+  for (const [aside, ms, near] of [[true, 0, 0], [true, HAND_BACK_STOP_MS - 1, 0], [true, HAND_BACK_STOP_MS, 0.5], [true, HAND_BACK_STOP_MS + SURE, 1], [false, STAY - 1, 0], [false, STAY, 0.5], [false, 900, 1]]) {
     assert(asks([[0, 0, 0], [500, 90, 0], [500 + ms, 90, 0, true]], aside).join() === `0,0,${near}`, `53b: let go after ${ms} ms, ${aside ? 'aside' : 'on its way'}`);
   }
   // (a flap on its old crease is left standing after 320 ms)
