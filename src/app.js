@@ -10384,6 +10384,18 @@ export function initOrigamiStudio() {
     syncPressCreaseButton();
   }
 
+  /** Say what the hands can do now. A hint that takes two lines breaks between its parts, not within them. */
+  function sayHint(text) {
+    const el = $('free-guide-text');
+    if (el.textContent === text) return;
+    const parts = text.split(' · ');
+    el.replaceChildren(...parts.flatMap((part, i) => {
+      const span = document.createElement('span');
+      span.textContent = i < parts.length - 1 ? `${part} ·` : part;
+      return i ? [' ', span] : [span];
+    }));
+  }
+
   function updateFreeBanner() {
     if (glance) { glance.told = true; return; }
     const banner = $('free-guide-banner');
@@ -10393,9 +10405,7 @@ export function initOrigamiStudio() {
         const cur = Math.min(total, state.practice.stepIdx + 1);
         const isActionStep = state.practice.guides.length > 0 && state.practice.guides[0].type === 'action';
         banner.style.display = 'flex';
-        $('free-guide-text').textContent = isActionStep
-          ? t('practiceActionBanner', cur, total)
-          : t('practiceBanner', cur, total);
+        sayHint(t(isActionStep ? 'practiceActionBanner' : 'practiceBanner', cur, total));
       } else {
         banner.style.display = 'none';
       }
@@ -10403,49 +10413,48 @@ export function initOrigamiStudio() {
       return;
     }
     banner.style.display = 'flex';
-    const textEl = $('free-guide-text');
     const canUnfold = (state.compiledPlanar?.activeFoldCount || 0) > 0;
     if (state.pull3DActive) {
-      textEl.textContent = t('pull3dLiveBadge', Math.round(state.pull3DProgress * 100));
+      sayHint(t('pull3dLiveBadge', Math.round(state.pull3DProgress * 100)));
     } else if (isHandMode() && !(state.dragFoldActive && !state.dragHingeActive)) {
       const tight = isMobileViewport();
       if (state.dragHingeActive) {
-        textEl.textContent = state.dragHingeHeld ? t('bannerHandStand') : t('bannerHandSwing');
+        sayHint(state.dragHingeHeld ? t('bannerHandStand') : t('bannerHandSwing'));
       } else if (state.sheetFan) {
         const fan = state.sheetFan;
         const n = fan.hover ?? (fan.selected === 'all' ? 'all' : fan.selected?.picked.n) ?? null;
-        textEl.textContent = n === null || n === 'more' ? t('bannerSheetFan', fan.units[fan.units.length - 1].n + 1)
+        sayHint(n === null || n === 'more' ? t('bannerSheetFan', fan.units[fan.units.length - 1].n + 1)
           : n === 'all' ? t('bannerSheetAll')
-            : t('bannerSheetPicked', n + 1);
+            : t('bannerSheetPicked', n + 1));
       } else if (state.creaseRub) {
-        textEl.textContent = t('bannerHandRubbing');
+        sayHint(t('bannerHandRubbing'));
       } else if (!state.playing && shownSteps() < state.freeSteps.length) {
-        textEl.textContent = t('bannerLookingBack', shownSteps());
+        sayHint(t('bannerLookingBack', shownSteps()));
       } else if (state.paperPhysics && state.unpressedSpringback && !state.playing) {
-        textEl.textContent = t('bannerHandRubHint');
+        sayHint(t('bannerHandRubHint'));
       } else if (state.freeMirror) {
-        textEl.textContent = t('bannerDragMirrorHint');
+        sayHint(t('bannerDragMirrorHint'));
       } else if (state.freeTool === 'precrease') {
-        textEl.textContent = t('bannerHandPrecrease');
+        sayHint(t('bannerHandPrecrease'));
       } else if (state.handTakesPile && getCurrentMaxStackLayers() >= 2) {
-        textEl.textContent = t('bannerHandPile');
+        sayHint(t('bannerHandPile'));
       } else if (canUnfold) {
-        textEl.textContent = state.handFlapAction === 'crease'
+        sayHint(state.handFlapAction === 'crease'
           ? t('bannerHandNewCrease')
-          : t(tight ? 'bannerHandFoldedMobile' : 'bannerHandFolded');
+          : t(tight ? 'bannerHandFoldedMobile' : 'bannerHandFolded'));
       } else {
-        textEl.textContent = t(tight ? 'bannerHandIdleMobile' : 'bannerHandIdle');
+        sayHint(t(tight ? 'bannerHandIdleMobile' : 'bannerHandIdle'));
       }
     } else if (state.freeInteractMode === 'drag' || ((isSmartMode() || isHandMode()) && state.dragFoldActive)) {
       if (state.dragFoldActive) {
         if (state.dragCancelZone) {
-          textEl.textContent = t(state.dragReopened ? 'bannerHandOpened' : state.dragOutwards ? 'bannerDragInward' : 'bannerDragCancel');
+          sayHint(t(state.dragReopened ? 'bannerHandOpened' : state.dragOutwards ? 'bannerDragInward' : 'bannerDragCancel'));
         } else if (state.dragIsUnfold) {
-          textEl.textContent = t('bannerDragUnfoldActive');
+          sayHint(t('bannerDragUnfoldActive'));
         } else if (state.dragSlid && !state.dragLiveCompiled?.blocked) {
-          textEl.textContent = t(withFinger() ? 'bannerSlideMobile' : 'bannerSlide');
+          sayHint(t(withFinger() ? 'bannerSlideMobile' : 'bannerSlide'));
         } else if (state.dragPlaced?.turned) {
-          textEl.textContent = t('bannerTurn');
+          sayHint(t('bannerTurn'));
         } else {
           const note = state.dragLiveCompiled?.physicsNote;
           const blockedNote = state.dragLiveCompiled?.blocked;
@@ -10458,30 +10467,30 @@ export function initOrigamiStudio() {
             : state.dragSnapLabel
               ? t('bannerDragActiveSnap', state.dragSnapLabel)
               : t('bannerDragActiveNoSnap');
-          textEl.textContent = withFinger()
+          sayHint(withFinger()
             ? base
-            : `${base} · ${t(state.dragStackedCorner && !holdsAllThere() ? 'bannerDragLayerHint' : 'bannerDragShiftHint')}`;
+            : `${base} · ${t(state.dragStackedCorner && !holdsAllThere() ? 'bannerDragLayerHint' : 'bannerDragShiftHint')}`);
         }
       } else if (state.freeMirror) {
-        textEl.textContent = t('bannerDragMirrorHint');
+        sayHint(t('bannerDragMirrorHint'));
       } else if (toolLayerScope() !== 'all') {
-        textEl.textContent = t('bannerSingleLayerHint');
+        sayHint(t('bannerSingleLayerHint'));
       } else if (canUnfold) {
-        textEl.textContent = withFinger()
+        sayHint(withFinger()
           ? t('bannerDragUnfoldMobile')
-          : t('bannerDragUnfoldDesktop');
+          : t('bannerDragUnfoldDesktop'));
       } else {
-        textEl.textContent = t('bannerDragIdle');
+        sayHint(t('bannerDragIdle'));
       }
     } else if (state.freeInteractMode === 'orbit') {
-      textEl.textContent = t('bannerOrbit');
+      sayHint(t('bannerOrbit'));
     } else if (state.freeInteractMode === 'cut') {
       if (state.cutActive && state.cutDiscardSide) {
-        textEl.textContent = withFinger() ? t('bannerCutActiveMobile') : t('bannerCutActive');
+        sayHint(withFinger() ? t('bannerCutActiveMobile') : t('bannerCutActive'));
       } else if (state.cutActive) {
-        textEl.textContent = t('bannerCutCross');
+        sayHint(t('bannerCutCross'));
       } else {
-        textEl.textContent = t('bannerCutIdle');
+        sayHint(t('bannerCutIdle'));
       }
     } else {
       const toolBannerMap = {
@@ -10508,33 +10517,33 @@ export function initOrigamiStudio() {
         swivel: 'toolSwivelName',
       };
       if (state.angleScrubActive) {
-        textEl.textContent = t('bannerHoldAngle', state.angleScrubDeg);
+        sayHint(t('bannerHoldAngle', state.angleScrubDeg));
       } else if (state.freeTool === 'pleat' && (state.pleatFirstLine || (state.pickP1 && state.pickP2))) {
-        textEl.textContent = t('bannerPleatLine2');
+        sayHint(t('bannerPleatLine2'));
       } else if (!state.pickP1) {
         if (toolBannerMap[state.freeTool]) {
-          textEl.textContent = t(toolBannerMap[state.freeTool]);
+          sayHint(t(toolBannerMap[state.freeTool]));
         } else if (isSmartMode() && state.hoverCorner) {
-          textEl.textContent = t('bannerSmartCornerHover');
+          sayHint(t('bannerSmartCornerHover'));
         } else if (state.paperPhysics && state.unpressedSpringback && !state.playing) {
-          textEl.textContent = t('bannerRubCreaseHint');
+          sayHint(t('bannerRubCreaseHint'));
         } else if (isSmartMode()) {
-          textEl.textContent = canUnfold
+          sayHint(canUnfold
             ? t(withFinger() ? 'bannerSmartUnfoldMobile' : 'bannerSmartUnfoldDesktop')
-            : t('bannerSmartIdle');
+            : t('bannerSmartIdle'));
         } else {
-          textEl.textContent = canUnfold
+          sayHint(canUnfold
             ? t(withFinger() ? 'bannerLine1UnfoldMobile' : 'bannerLine1UnfoldDesktop')
-            : t('bannerLine1');
+            : t('bannerLine1'));
         }
       } else if (!state.pickP2) {
-        textEl.textContent = t('bannerLine2');
+        sayHint(t('bannerLine2'));
       } else if (toolNameMap[state.freeTool]) {
-        textEl.textContent = t('bannerLine3Skill', t(toolNameMap[state.freeTool]));
+        sayHint(t('bannerLine3Skill', t(toolNameMap[state.freeTool])));
       } else {
         const sides = getCurrentLineSides();
         const hasMulti = (sides?.pos?.layerCount || 0) >= 2 || (sides?.neg?.layerCount || 0) >= 2;
-        textEl.textContent = t(hasMulti ? 'bannerLine3' : 'bannerLine3Single');
+        sayHint(t(hasMulti ? 'bannerLine3' : 'bannerLine3Single'));
       }
     }
     updateFreeContextBar();
@@ -10571,11 +10580,10 @@ export function initOrigamiStudio() {
     slider.value = String(Math.min(total, state.playPos));
     slider.disabled = total === 0;
 
-    // Hide timeline dock completely in Free Fold until at least 1 step exists
-    const dock = $('timeline-dock');
+    // An empty sheet has its steps' place already: nothing moves when the first fold is made
+    const dock = $('timeline-dock'), isEmpty = state.mode === 'free' && total === 0;
     if (dock) {
-      const hideDock = state.mode === 'free' && total === 0 && !laterFolds;
-      dock.style.display = hideDock ? 'none' : 'flex';
+      dock.classList.toggle('empty', isEmpty && !laterFolds);
       dock.classList.toggle('free-mode', state.mode === 'free');
       dock.classList.toggle('is-playing', state.playing);
     }
@@ -10596,9 +10604,7 @@ export function initOrigamiStudio() {
     $('hud-step-desc').textContent = stepObj?.displayDesc || (state.mode === 'free'
       ? t('emptyStepDesc')
       : model.displaySummary);
-    if ($('hud-step-row')) {
-      $('hud-step-row').style.display = (state.mode === 'free' && total === 0) ? 'none' : 'flex';
-    }
+    $('hud-step-counter').style.display = isEmpty ? 'none' : '';
     const noteRow = $('hud-step-note-row');
     if (noteRow) {
       const showNoteRow = state.mode === 'free' && total > 0 && curIdx >= 0;
@@ -10694,8 +10700,7 @@ export function initOrigamiStudio() {
     if (qLayer) {
       // The hand takes the sheet in front unless told otherwise, a tool folds all of them
       const inHand = isHandMode(), sc = shownLayerScope(), usual = inHand ? 'top' : 'all';
-      const showLayerBtn = state.mode === 'free' && (getCurrentMaxStackLayers() >= 2 || sc !== usual);
-      qLayer.style.display = showLayerBtn ? '' : 'none';
+      qLayer.disabled = sc === usual && getCurrentMaxStackLayers() < 2; // (one single sheet: nothing to choose)
       qLayer.classList.toggle('active-layer', sc !== usual);
       qLayer.title = t(inHand ? 'quickPileTitle' : 'quickLayerTitle');
       const svg = qLayer.querySelector('.q-layer-svg');
@@ -10775,7 +10780,6 @@ export function initOrigamiStudio() {
       $('free-title-input').value = state.freeTitle;
       $('btn-unfold-last').disabled = !canUnfold;
       $('btn-unfold-all').disabled = !canUnfold;
-      if ($('unfold-row')) $('unfold-row').style.display = canUnfold ? 'grid' : 'none';
       $('pleat-offset-row').style.display = state.freeTool === 'pleat' ? 'flex' : 'none';
       if ($('scale-mode-row')) {
         $('scale-mode-row').style.display = isLineCapableMode() ? 'flex' : 'none';

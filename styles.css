@@ -810,6 +810,7 @@ button, summary, label, .topbar, .viewport-wrap {
 
 .hud-step-row {
   margin-top: 5px;
+  min-height: 19px;
   display: flex;
   align-items: center;
   gap: 7px;
@@ -1055,11 +1056,17 @@ button, summary, label, .topbar, .viewport-wrap {
   opacity: 1;
 }
 
+/* (as high as a step, so that the first one moves nothing) */
 .empty-steps {
-  font-size: 12px;
+  flex: 1;
+  text-align: center;
+  font-size: 11.5px;
+  line-height: 1.3;
   color: var(--muted-foreground, #78716c);
-  padding: 3px 0;
+  padding: 6px 0;
 }
+.timeline-dock.empty .timeline-controls { visibility: hidden; }
+.timeline-dock.empty .step-pills { position: relative; top: -20px; }
 
 /* ---- GIF Export Modal ---- */
 .modal-backdrop {
@@ -1369,6 +1376,7 @@ button, summary, label, .topbar, .viewport-wrap {
     text-align: center;
     text-wrap: balance;
   }
+  #free-guide-text > span { display: inline-block; }
   .practice-hud-bar { bottom: var(--over-banner, 48px); }
 
   /* Mobile Thumb Action Bar */
@@ -2904,6 +2912,7 @@ details.panel-fold > summary .fold-summary { margin-left: 0; }
   .timeline-dock.free-mode {
     padding-top: 3px;
   }
+  .timeline-dock.empty .step-pills { top: 0; }
 }
 
 /* ============================================================================
@@ -4266,6 +4275,7 @@ details.panel-fold > summary .fold-summary { margin-left: 0; }
     text-align: left;
     text-wrap: wrap;
   }
+  #free-guide-text > span { display: inline; }
   .press-crease-pill,
   .practice-hud-bar { bottom: var(--over-banner, 74px); }
   .practice-hud-bar,
