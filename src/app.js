@@ -4044,7 +4044,9 @@ export function initOrigamiStudio() {
     state.dragPullSure &&= pull.sure;
     // Once the flap is clearly swinging it stays on its crease, until the hand has opened it or
     // goes where that crease cannot take the paper: then the same pull goes on as a new fold
-    const ok = state.dragMotion === 'swing' || (pull.opens && hit.distPx < reach * (state.dragHingeActive ? 2.1 : 1) + sag);
+    // (seen for the first time halfway across the table, it is far from where its tip would be in the air)
+    const isNearIt = () => hit.distPx < reach * (state.dragHingeActive ? 2.1 : 1) + sag || swingRouteGap(scr, ex, ey) < reach * 0.5;
+    const ok = state.dragMotion === 'swing' || (pull.opens && isNearIt());
     if (!ok) return staysHome();
     const now = performance.now();
     const { stoodUp: up } = hg;
