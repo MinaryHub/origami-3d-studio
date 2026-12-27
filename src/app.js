@@ -12416,9 +12416,15 @@ export function initOrigamiStudio() {
   }
   $('free-pleat-offset').addEventListener('input', (e) => { state.freePleatOffset = Number(e.target.value); $('free-pleat-val').textContent = `${Math.round(state.freePleatOffset * 100)}%`; });
   function syncLayerButtons() {
-    const shown = shownLayerScope();
-    for (const scope of ['all', 'top', 'bottom']) $(`layer-${scope}`)?.classList.toggle('active', scope === shown);
-    if ($('layer-bottom')) $('layer-bottom').style.display = isHandMode() ? 'none' : ''; // (the hand turns the paper over for that)
+    const shown = shownLayerScope(), inHand = isHandMode();
+    for (const [scope, name] of [['all', inHand ? 'pileAll' : 'layerAll'], ['top', inHand ? 'pileOne' : 'layerTop'], ['bottom', 'layerBottom']]) {
+      const b = $(`layer-${scope}`);
+      if (!b) continue;
+      b.classList.toggle('active', scope === shown);
+      b.dataset.i18n = name;
+      b.textContent = t(name);
+      if (scope === 'bottom') b.style.display = inHand ? 'none' : ''; // (the hand turns the paper over for that)
+    }
   }
   function setLayerScope(scope, withToast = false) {
     const inHand = isHandMode();

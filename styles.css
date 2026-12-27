@@ -2288,6 +2288,7 @@ button, summary, label, .topbar, .viewport-wrap {
   font-weight: 700;
 }
 .inline-row .layer-seg { flex: 1; }
+.layer-seg.seg-tri { grid-template-columns: none; grid-auto-flow: column; grid-auto-columns: 1fr; }
 .inline-row input[type="range"] { flex: 1; }
 #free-angle-slider { width: 100%; }
 #free-angle-slider, #free-pleat-offset { accent-color: #cf4436; }
@@ -2947,6 +2948,7 @@ details.panel-fold > summary .fold-summary { margin-left: 0; }
   color: #ffffff;
 }
 
+:root.dark .ctx-ways .ctx-chip.active,
 :root.dark .ctx-chip.active-skill,
 :root.dark .ctx-chip.skill-active {
   background: #0d9488;
