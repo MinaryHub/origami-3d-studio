@@ -12,6 +12,7 @@ export function createPaperAudio(isEnabled = () => true) {
   let rustleSrc = null;
   let rustleGain = null;
   let rustleFilter = null;
+  let wokenAt = -Infinity;
 
   function ensure() {
     if (!isEnabled()) return null;
@@ -39,15 +40,21 @@ export function createPaperAudio(isEnabled = () => true) {
           data[i] = v * 0.6;
         }
       }
-      if (ac.state === 'suspended') ac.resume();
+      if (ac.state !== 'running') ac.resume()?.catch?.(() => {});
       return ac;
     } catch {
       return null;
     }
   }
 
-  function burst({ dur = 0.06, freq = 2400, q = 0.8, gain = 0.05, type = 'bandpass', attack = 0.003, offset = 0 }) {
+  /** Null as long as nothing can be heard: sounds that had to wait would all come at once later. */
+  function audible() {
     const ctx = ensure();
+    return ctx && (ctx.state === 'running' || performance.now() - wokenAt < 400) ? ctx : null;
+  }
+
+  function burst({ dur = 0.06, freq = 2400, q = 0.8, gain = 0.05, type = 'bandpass', attack = 0.003, offset = 0 }) {
+    const ctx = audible();
     if (!ctx) return;
     const t0 = ctx.currentTime + offset;
     const src = ctx.createBufferSource();
@@ -66,7 +73,7 @@ export function createPaperAudio(isEnabled = () => true) {
   }
 
   function thump({ dur = 0.08, from = 150, to = 70, gain = 0.08, offset = 0 }) {
-    const ctx = ensure();
+    const ctx = audible();
     if (!ctx) return;
     const t0 = ctx.currentTime + offset;
     const osc = ctx.createOscillator();
@@ -83,6 +90,12 @@ export function createPaperAudio(isEnabled = () => true) {
   }
 
   return {
+    /** To be called while a click, a key or a finger that is lifted is dealt with: only then may a page begin to sound. */
+    wake() {
+      if (ac?.state === 'running' || navigator.userActivation?.isActive === false) return;
+      wokenAt = performance.now();
+      ensure();
+    },
     /** Corner pinched & lifted off the table. */
     pickup() {
       burst({ dur: 0.09, freq: 2600, q: 0.7, gain: 0.045 });
@@ -90,7 +103,7 @@ export function createPaperAudio(isEnabled = () => true) {
     },
     /** Start the continuous sliding rustle (volume follows hand speed). */
     startRustle() {
-      const ctx = ensure();
+      const ctx = audible();
       if (!ctx || rustleSrc) return;
       try {
         rustleSrc = ctx.createBufferSource();

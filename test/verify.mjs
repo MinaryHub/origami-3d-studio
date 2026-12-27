@@ -9,6 +9,7 @@ import { analyzeCreasePatternKawasaki, buildFoldFileObject, parseFoldFileText, h
 import { dist, polyNormal, dot, sub, cross, rotationAbout, rotateAroundAxis, buildCamera, worldToCamera, projectPoint, screenToPlane, turnFlat } from '../src/math3d.js';
 import { encodeWorkShareHash, decodeWorkShareHash, parseWorkJsonText, undoDepth } from '../src/studioStorage.js';
 import { squeezeJs, squeezeCss } from '../tools/squeeze.js';
+import { createPaperAudio } from '../src/paperAudio.js';
 import { buildCreasePatternSvg, renderInstructionSheetCanvas } from '../src/studioExporters.js';
 import { extractStepPracticeGuides, matchStrokeToPracticeGuides, extractPracticeCornerHint, matchCornerDragToPracticeGuides } from '../src/practiceMode.js';
 import { PAPER_PATTERNS, computeLayerThick, renderOrigami3D, pick3DCreaseAtPoint, sheetsOverlap2D, lineOverSheets, placeBesidePaper, isScreenPointOccluded } from '../src/renderer3d.js';
@@ -5065,6 +5066,47 @@ console.log('\n=== 55. What Does Not Move Is Not Painted Again ===');
     if (before === undefined) delete globalThis.document; else globalThis.document = before;
   }
   console.log('  [OK] The desk is painted once, its shadows small');
+}
+
+console.log('\n=== 56. Paper Is Heard From the First Fold On ===');
+{
+  // A browser that lets a page sound only while a lifted finger is dealt with, as on phones
+  const before = globalThis.window, clock = performance.now;
+  let now = 1000, allowed = false, played = 0, made = 0;
+  const node = () => ({ connect: (q) => q, start: () => { played++; }, stop() {}, frequency: { setValueAtTime() {}, exponentialRampToValueAtTime() {}, setTargetAtTime() {} }, gain: { setValueAtTime() {}, exponentialRampToValueAtTime() {}, setTargetAtTime() {} }, Q: {} });
+  let ac = null;
+  class Ctx {
+    constructor() { ac = this; made++; this.state = 'suspended'; this.currentTime = 0; this.sampleRate = 100; }
+    resume() { this.wants = allowed; return Promise.reject(new Error('not now')); }
+    createBuffer() { return { getChannelData: () => new Float32Array(150) }; }
+  }
+  for (const k of ['createGain', 'createBufferSource', 'createBiquadFilter', 'createOscillator']) Ctx.prototype[k] = node;
+  globalThis.window = { AudioContext: Ctx };
+  performance.now = () => now;
+  try {
+    let isOn = true;
+    const audio = createPaperAudio(() => isOn);
+    audio.pickup(); audio.startRustle(); audio.rustle(0.5); audio.snapTick(); audio.stopRustle();
+    assert(played === 0, `56a: what cannot be heard yet is not kept to sound all at once later (${played})`);
+    allowed = true; audio.wake();
+    assert(ac.wants && made === 1, '56a: the lifted finger wakes the sound');
+    audio.crease(1);
+    assert(played === 3, `56a: and the fold that lands then is heard (${played})`);
+    now += 1000; played = 0; audio.crease(1);
+    assert(played === 0, '56b: silent again if the browser did not let it sound after all');
+    ac.state = 'running'; audio.crease(1); audio.startRustle(); audio.startRustle(); audio.stopRustle();
+    assert(played === 4, `56b: heard from now on, and one rustle at a time (${played})`);
+    ac.state = 'interrupted'; ac.wants = false; played = 0; now += 1000; audio.crease(1);
+    assert(played === 0, '56c: a phone call takes the sound away');
+    audio.wake(); audio.crease(1);
+    assert(ac.wants && played === 3, '56c: the next touch brings it back');
+    isOn = false; played = 0; audio.wake(); audio.crease(1);
+    assert(played === 0, '56d: switched off is switched off');
+  } finally {
+    performance.now = clock;
+    if (before === undefined) delete globalThis.window; else globalThis.window = before;
+  }
+  console.log('  [OK] Sound wakes with the first lifted finger');
 }
 
 console.log(`\nSUMMARY: ${passed} passed, ${failed} failed`);

@@ -459,6 +459,7 @@ export function initOrigamiStudio() {
   }
 
   const paperAudio = createPaperAudio(() => state.soundOn);
+  for (const type of ['pointerdown', 'pointerup', 'touchend', 'click', 'keydown']) window.addEventListener(type, paperAudio.wake, { capture: true, passive: true });
 
   function triggerHaptic(ms = 8) {
     try {
