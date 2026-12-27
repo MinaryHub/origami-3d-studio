@@ -2641,14 +2641,15 @@ details.panel-fold > summary .fold-summary { margin-left: 0; }
   align-items: center;
   gap: inherit;
 }
+.ctx-sheets { display: contents; }
 .ctx-ways .ctx-chip,
-.ctx-chip[data-ctx-pile] {
+.ctx-sheets .ctx-chip {
   display: inline-flex;
   align-items: center;
   gap: 4px;
 }
 .ctx-ways .ctx-chip.active,
-.ctx-chip.active[data-ctx-pile] {
+.ctx-sheets .ctx-chip.active {
   background: #0d9488;
 }
 .way-svg {
@@ -2702,7 +2703,7 @@ details.panel-fold > summary .fold-summary { margin-left: 0; }
     font-size: 10.5px;
   }
   .ctx-ways .ctx-chip,
-  .ctx-chip[data-ctx-pile] { padding: 4px 5px; gap: 3px; }
+  .ctx-sheets .ctx-chip { padding: 4px 5px; gap: 3px; }
   .ctx-chip .way-svg { width: 13px; }
   .ctx-ways.is-tight .ctx-chip { padding: 4px; }
   .ctx-ways.is-tight .way-svg { display: none; }
@@ -2966,7 +2967,7 @@ details.panel-fold > summary .fold-summary { margin-left: 0; }
 }
 
 :root.dark .ctx-ways .ctx-chip.active,
-:root.dark .ctx-chip.active[data-ctx-pile],
+:root.dark .ctx-sheets .ctx-chip.active,
 :root.dark .ctx-chip.active-skill,
 :root.dark .ctx-chip.skill-active {
   background: #0d9488;

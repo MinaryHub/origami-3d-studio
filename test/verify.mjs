@@ -2,7 +2,7 @@ import fs from 'fs';
 import { ORIGAMI_CATALOG } from '../src/kinematicModels.js';
 import { compilePlanarTimeline, blowsUp, comesOutOver, sheetsGoneAlong, turnsPage, bodyBehind, sheetsEndingAt, tipOfGrip, compactLayers, computeSnapPoints, computeAngleBisectorTargets, getScaleTicks, analyzeLineFoldSides, compilePlanarStep, foldWithPile, seekPairVariants, createInitialPaper, estimateBendRadius, bendTipOffset, paperAreaBySide, suggestGrabLayer, analyzeGrabPoint, findUnfoldTargetForUV,
   findHeldFace, reachPinchedPaper, limitFoldReach, sheetsLiftedWith, twinGap, sheetsBoundTo, paperPassesThroughItself, coversStandingFlap, stackOrderBroken, listSheetsAt, sheetAndCovers, withoutStep, foldedLast, stepsWithout, stepsWith, sheetsOverlap, isFlatPaper,
-  bodiesAtTip, bodiesBeside, closeStackRules, foldVariants, ridgesOfSheet, wanderingCreases, tipAxis, otherPlies, endOfBox } from '../src/planarEngine.js';
+  bodiesAtTip, bodiesBeside, closeStackRules, foldVariants, ridgesOfSheet, wanderingCreases, tipAxis, otherPlies, endOfBox, repeatBehind, flapBehind } from '../src/planarEngine.js';
 import { localizeModel } from '../src/i18n.js';
 import { GifEncoder, buildGifWorkerSource } from '../src/gifEncoder.js';
 import { analyzeCreasePatternKawasaki, buildFoldFileObject, parseFoldFileText, hitTestCrease2D } from '../src/origamiAnalysis.js';
@@ -3472,6 +3472,11 @@ console.log('\n=== 39. An Unsteady Hand Is Understood, and the Sheet Lies the Wa
   assert(!off(at(1, 1), at(-1, -1)) && !off(at(1, 1), at(0.2, 0.4)) && !off(at(1, 0), at(-1, 0)), '39c: corner to corner, a small tip and edge to edge are folds');
   assert(off(at(1, 1), at(1.6, 1.6)) && off(at(1, 1), at(1.8, 0.9)) && off(at(1, 0), at(1.9, 0)), '39c: pulled outwards nothing is folded');
   assert(!off(at(1, 1), at(-1.15, -1.1)), '39c: a little past the far corner is still that fold');
+  const narrow = [{ pts: [at(0.4, -1), at(0, -1), at(0, 1), at(0.4, 1)], uvs: [{ u: 1, v: 0 }, { u: 0, v: 0 }, { u: 0, v: 1 }, { u: 1, v: 1 }] }];
+  for (const y of [0, 0.12, 0.5, -0.4]) for (const far of [0.05, 0.3]) for (const lean of [0, 0.3, -0.3]) {
+    const S = at(0, y), away = pullsOffPaper(narrow, S, creaseAt(S, at(-far, y + far * lean))), over = pullsOffPaper(narrow, S, creaseAt(S, at(far, y + far * lean)));
+    assert(away && !over, `39c: the long side of a strip pulled away from it folds nothing, pulled across it does (${y}, ${far}, ${lean})`);
+  }
   // It is the way the hand sets out that counts, not how far it goes: any two pulls that end alike are alike
   for (const far of [0.1, 0.5, 1, 1.3]) {
     assert(!off(at(0.06, 0), at(0.06 - far, 0), true) && off(at(0.06, 0), at(0.06 + far, 0), true), `39c: held near the middle the smaller part folds over the larger one, never the other way round (${far})`);
@@ -5966,6 +5971,122 @@ console.log('\nTest Group 72: A Hollow Model Is Blown Up Round');
   }
   assert(whole > 10, `73f: tried on ${whole} flaps`);
   console.log('  [OK] A flap whose end was folded over turns as one body');
+}
+
+{
+  // What was done in front, done at the back as well: folded, raised, opened, without turning the paper over
+  const paper = { width: 2, height: 2 }, play = (...steps) => compilePlanarTimeline(paper, steps), flip = { type: 'flip', axis: 'y' };
+  const fold = (x, side, more = {}) => ({ type: 'valley', foldDir: 'valley', p1: [x, -2], p2: [x, 2], side, angleDeg: 180, layerScope: 'all', ...more });
+  const held = (layer, x, u) => ({ layerScope: 'top', targetLayer: layer, seedPoint: [x, 0], heldUV: [u, 0.5] });
+  const open = (targetFoldId, more = {}) => ({ type: 'unfoldTarget', targetFoldId, ...more }), stand = (targetFoldId, angleDeg, more = {}) => ({ type: 'stand', targetFoldId, angleDeg, ...more });
+  const isPaper = (faces, most = 1e-6) => {
+    const spots = new Map();
+    let gap = 0;
+    for (const f of faces) f.uvs.forEach((q, i) => {
+      const key = `${q.u.toFixed(5)},${q.v.toFixed(5)}`;
+      if (spots.has(key)) gap = Math.max(gap, dist(spots.get(key), f.pts[i])); else spots.set(key, f.pts[i]);
+    });
+    return gap < most && !paperPassesThroughItself(faces) && !stackOrderBroken(faces);
+  };
+  const isBlocked = (made) => made.compiledSteps.some(q => q.blocked);
+  const across = (faces, key = 'x') => { const all = faces.flatMap(f => f.pts.map(q => q[key] || 0)); return [Math.min(...all), Math.max(...all)].map(q => +q.toFixed(4)); };
+  const inUV = (faces) => faces.map(f => ({ ...f, id: f.uvs.map(q => `${q.u.toFixed(4)},${q.v.toFixed(4)}`).sort().join(' '), mid: polyCentroid(f.pts) })).sort((a, b) => (a.id < b.id ? -1 : 1));
+  /** The same sheets in the same places (`shift` apart), the same one on top wherever two of them lie flat on each other */
+  const alike = (one, other, shift = 0) => {
+    const [a, b] = [inUV(one), inUV(other)], high = (f) => ((f.up?.z ?? 1) < 0 ? -f.layer : f.layer);
+    return a.length === b.length && a.every((f, i) => f.id === b[i].id && dist(f.mid, add(b[i].mid, v3(shift, 0, 0))) < 1e-6)
+      && a.every((f, i) => a.every((g, k) => k <= i || Math.abs(polyNormal(f.pts).z) < 0.9 || !sheetsOverlap(f.pts, g.pts) || Math.sign(high(f) - high(g)) === Math.sign(high(b[i]) - high(b[k]))));
+  };
+  const whereIs = (faces, u) => faces.flatMap(f => f.uvs.flatMap((q, i) => { const r = f.uvs[(i + 1) % f.uvs.length], t = (u - q.u) / (r.u - q.u); return Math.abs(r.u - q.u) > 1e-9 && t > -1e-9 && t < 1 + 1e-9 ? [f.pts[i].x + t * (f.pts[(i + 1) % f.pts.length].x - f.pts[i].x)] : []; }))[0];
+
+  // Folded in half, the front half folded back: the half behind it does the same, as if one turned the paper over
+  const half = fold(0, -1), folded = play(half), front = Math.max(...folded.finalState.faces.map(f => f.layer));
+  const wing = fold(-0.6, 1, { ...held(front, -0.975, 0.9875), labelEn: 'Valley Fold' }), got = repeatBehind(folded.finalState, wing);
+  assert(got?.step.type === 'multiFold' && got.step.behind && got.step.folds.length === 2 && !got.compiled.blocked, '74a: a wing can be folded behind too');
+  assert(got.step.folds[1].foldType === 'mountain' && Math.abs(got.step.folds[1].heldUV[0] - 0.0125) < 1e-6 && got.step.folds[1].layerScope === 'bottom', '74a: the sheet that lies behind the one in the hand goes, backwards');
+  assert(!('labelEn' in got.step.folds[1]), '74a: only the step has a name');
+  const over = play(half, wing, flip).finalState.faces, crease = whereIs(over, 0.2), edge = whereIs(over, 0), top = Math.max(...over.map(f => f.layer));
+  const byHand = play(half, wing, flip, fold(crease, edge < crease ? 1 : -1, held(top, edge + (crease - edge) * 0.06, 0.0125)), flip), both = play(half, got.step);
+  assert(!isBlocked(byHand) && !isBlocked(both) && isPaper(both.finalState.faces), '74a: both ways can be folded');
+  assert(alike(both.finalState.faces, byHand.finalState.faces, across(both.finalState.faces)[0] - across(byHand.finalState.faces)[0]), '74a: it comes out like turning the paper over and folding it there');
+  assert(across(both.finalState.faces).join() === '-0.6,0', `74a: a narrower paper in the end (${across(both.finalState.faces)})`);
+
+  // First the front, then the back, nothing torn on the way
+  const at = (t) => both.compiledSteps[1].evaluate(t, { bend: false }).faces;
+  assert([0.1, 0.25, 0.4, 0.5, 0.6, 0.75, 0.9].every(t => isPaper(at(t))), '74b: whole paper all the way');
+  assert(across(at(0.25), 'z')[1] > 0.2 && across(at(0.25), 'z')[0] > -0.05, `74b: the front wing goes first (${across(at(0.25), 'z')})`);
+  assert(across(at(0.75), 'z')[0] < -0.2 && across(at(0.75), 'z')[1] < 0.05, `74b: then the one behind (${across(at(0.75), 'z')})`);
+
+  // Not where there is no such flap, not twice, not for a mark only, not while a flap stands
+  const strip = play(fold(0.5, -1)), hem = fold(0.25, 1, held(Math.max(...strip.finalState.faces.map(f => f.layer)), 0.05, 0.975));
+  assert(!strip.compiledSteps[0].blocked && !isBlocked(play(fold(0.5, -1), hem)) && repeatBehind(strip.finalState, hem) === null, '74c: nothing like the strip lies behind it');
+  assert(repeatBehind(folded.finalState, got.step) === null && repeatBehind(folded.finalState, { ...wing, isPrecrease: true }) === null, '74c: once is enough, a mark is only a mark');
+  assert(repeatBehind(play(half, wing, stand(1, 90)).finalState, wing) === null, '74c: only on paper that lies flat');
+
+  // The wing behind a wing, however they were folded; the paper folded in half has no such flap of its own
+  const hints = both.unfoldHints, [one, two] = [0, 1].map(k => hints.find(h => h.foldId === 1 && h.subFoldIdx === k)), alone = play(half, wing).unfoldHints;
+  assert(one && two && flapBehind(hints, one) === two && flapBehind(hints, two) === one, '74d: each wing knows the one behind it');
+  assert(hints.filter(h => h.foldId === 0).every(h => flapBehind(hints, h) === null) && alone.every(h => flapBehind(alone, h) === null), '74d: other flaps have none');
+  const oneByOne = byHand.unfoldHints, mine = oneByOne.find(h => h.foldId === 1), its = oneByOne.find(h => h.foldId === 3);
+  assert(mine && its && flapBehind(oneByOne, mine) === its && flapBehind(oneByOne, its) === mine, '74d: also folded one after the other');
+  const sides = play({ type: 'multiFold', foldDir: 'valley', folds: [{ ...fold(0.5, -1), foldType: 'valley' }, { ...fold(-0.5, 1), foldType: 'valley' }] });
+  assert(sides.unfoldHints.length === 2 && sides.unfoldHints.every(h => flapBehind(sides.unfoldHints, h) === null), '74d: left and right are not in front and behind');
+
+  // Both raised at once: the same as one after the other; laid down they lie as before, opened from there they are gone
+  const whole = both.wholeUnfoldHints.find(h => h.foldId === 1);
+  assert(whole?.isAlike && whole.swing?.deg === 180, '74e: both wings can be taken together');
+  const each = (deg) => [0, 1].map(targetSubFoldIdx => stand(1, deg, { targetSubFoldIdx }));
+  for (const deg of [90, 45]) {
+    const up = play(half, got.step, stand(1, deg));
+    assert(!isBlocked(up) && isPaper(up.finalState.faces) && across(up.finalState.faces, 'z').every(z => Math.abs(z) > 0.25), `74e: both stand at ${deg}° (${across(up.finalState.faces, 'z')})`);
+    assert(alike(up.finalState.faces, play(half, got.step, ...each(deg)).finalState.faces), `74e: like one after the other at ${deg}°`);
+    assert(alike(play(half, got.step, stand(1, deg), stand(1, 180)).finalState.faces, both.finalState.faces), `74e: laid down again from ${deg}°`);
+    const gone = play(half, got.step, stand(1, deg), open(1));
+    assert(!isBlocked(gone) && isPaper(gone.finalState.faces) && across(gone.finalState.faces).join() === '-1,0' && across(gone.finalState.faces, 'z').join() === '0,0', `74e: opened from ${deg}°`);
+  }
+  const raisedOne = play(half, got.step, stand(1, 90, { targetSubFoldIdx: 0 })).wholeUnfoldHints.find(h => h.foldId === 1);
+  assert(!raisedOne?.isAlike, '74e: with one of them up they are no longer alike');
+
+  // Two ears that reach over each other: the one below comes first when both lie down again
+  const ears = { type: 'multiFold', foldDir: 'valley', folds: [{ ...fold(0.4, -1), foldType: 'valley' }, { ...fold(-0.4, 1), foldType: 'valley' }] }, crossed = play(ears);
+  assert(!isBlocked(crossed) && isPaper(crossed.finalState.faces), '74f: one ear lies on the other');
+  for (const deg of [90, 60, 120]) {
+    const up = play(ears, stand(0, deg)), down = play(ears, stand(0, deg), stand(0, 180));
+    assert(!isBlocked(up) && isPaper(up.finalState.faces) && !isBlocked(down) && alike(down.finalState.faces, crossed.finalState.faces), `74f: both up to ${deg}° and down again in the same order`);
+  }
+
+  // Any paper folded at random, its last fold repeated behind wherever that works
+  const isInUV = (q, poly) => poly.reduce((isIn, a, i) => {
+    const b = poly[(i + 1) % poly.length];
+    return (a.v > q.v) !== (b.v > q.v) && q.u < (b.u - a.u) * (q.v - a.v) / (b.v - a.v) + a.u ? !isIn : isIn;
+  }, false);
+  let r = 74001, pairs = 0;
+  const rnd = () => { r ^= r << 13; r >>>= 0; r ^= r >>> 17; r ^= r << 5; r >>>= 0; return r / 4294967296; };
+  for (let n = 0; n < 90; n++) {
+    const steps = [half];
+    let now = play(...steps);
+    for (let tries = 0; steps.length < 3 && tries < 30; tries++) {
+      const { faces } = now.finalState, f = faces[Math.floor(rnd() * faces.length)], tip = Math.floor(rnd() * f.pts.length), q = { x: 0, y: 0, u: 0, v: 0 }, mid = polyCentroid(f.pts);
+      f.pts.forEach((p, i) => { const w = 0.1 / f.pts.length + (i === tip ? 0.9 : 0); q.x += p.x * w; q.y += p.y * w; q.u += f.uvs[i].u * w; q.v += f.uvs[i].v * w; });
+      if (faces.some(g => g.layer > f.layer && isInUV({ u: q.x, v: q.y }, g.pts.map(c => ({ u: c.x, v: c.y }))))) continue; // (covered)
+      const a = Math.atan2(mid.y - q.y, mid.x - q.x) + rnd() - 0.5, d = 0.2 + rnd() * 0.5, m = { x: q.x + Math.cos(a) * d, y: q.y + Math.sin(a) * d };
+      const step = { type: 'valley', foldDir: 'valley', p1: [m.x + Math.sin(a) * 3, m.y - Math.cos(a) * 3], p2: [m.x - Math.sin(a) * 3, m.y + Math.cos(a) * 3], side: 1, angleDeg: 180, layerScope: 'top', targetLayer: f.layer, seedPoint: [q.x, q.y], heldUV: [q.u, q.v] };
+      const twin = repeatBehind(now.finalState, step);
+      if (!twin) continue;
+      steps.push(twin.step);
+      now = play(...steps);
+      pairs++;
+      const say = `74g: paper ${n}, step ${steps.length}`, id = steps.length - 1, isWhole = (faces) => isPaper(faces, 0.004); // (a cut leaves out what is thinner than a hair)
+      assert(!isBlocked(now) && isWhole(now.finalState.faces) && [0.2, 0.5, 0.8].every(t => isWhole(now.compiledSteps.at(-1).evaluate(t, { bend: false }).faces)), `${say}: folded behind too`);
+      const both = now.wholeUnfoldHints.find(h => h.foldId === id);
+      if (!both?.swing || !both.isAlike) continue;
+      const up = play(...steps, stand(id, 90)), down = play(...steps, stand(id, 90), stand(id, 180));
+      assert(!isBlocked(up) && isWhole(up.finalState.faces), `${say}: both raised`);
+      assert(!isBlocked(down) && alike(down.finalState.faces, now.finalState.faces), `${say}: and laid down again`);
+    }
+  }
+  assert(pairs > 60, `74g: tried on ${pairs} folds`);
+  console.log('  [OK] What was done in front can be done behind too');
 }
 
 console.log(`\nSUMMARY: ${passed} passed, ${failed} failed`);

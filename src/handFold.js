@@ -1201,10 +1201,15 @@ export function pullsOffPaper(sheet, S, { foot, u }, inside = false, most = null
   let out = 0, all = 0;
   for (const { pts } of sheet) {
     all += polyArea3D(pts);
-    for (const p of pts) {
-      const d = sub(p, S), L = Math.hypot(d.x, d.y, d.z);
-      if (L > 0.02) out = Math.max(out, dot(d, u) / L);
-    }
+    pts.forEach((p, i) => {
+      // (straight across a strip there is no corner of it, only its other side)
+      const d = sub(p, S), side = sub(pts[(i + 1) % pts.length], p), off = cross(side, u);
+      const k = Math.max(0, Math.min(1, -dot(cross(d, u), off) / (dot(off, off) || 1)));
+      for (const q of [d, add(d, scale(side, k))]) {
+        const L = Math.hypot(q.x, q.y, q.z);
+        if (L > 0.02) out = Math.max(out, dot(q, u) / L);
+      }
+    });
   }
   if (!inside && out <= 0.5) return false;
   const behind = (at) => sheet.reduce((sum, { pts, uvs }) => {
