@@ -224,6 +224,7 @@ export function initOrigamiStudio() {
     turnHint: null, // { x, y, mid, text } beside the sheet, where a pull turns it on the desk
     dragByEdge: false, // the hand holds a straight edge, not a corner
     dragInside: false, // the hand pulls a flap by its face
+    dragFromRim: false, // … having come down at the rim of the paper
     dragPressPt: null, // where the hand took the paper, a little beside the corner it carries
     dragTaken: null, // the same on the screen: { at: the corner, x, y, dx, dy: off that corner, scale: px per unit then }
     dragFinger: null, // where the finger itself is on the screen
@@ -3789,6 +3790,7 @@ export function initOrigamiStudio() {
     state.dragByEdge = !!grab.edge;
     state.dragHeldEdge = grab.edge || null;
     state.dragInside = !!grab.inside;
+    state.dragFromRim = !!grab.isFromRim;
     if (!grab.snap) state.dragPickedLayer = grab.layer;
     if (grab.edge) {
       state.dragRefAngle = Math.atan2(grab.edge.b.y - grab.edge.a.y, grab.edge.b.x - grab.edge.a.x);
@@ -4618,7 +4620,8 @@ export function initOrigamiStudio() {
       [dragStartX, dragStartY] = [home.x, home.y];
       state.dragPressPt = null;
     }
-    const held = Object.fromEntries(Object.entries(state).filter(([k]) => /^drag(?!Pointer|Pace|Speed|LastMove|Lift|Ahead)/.test(k)));
+    // (to come back to: all but what the hand itself does, which goes on meanwhile)
+    const held = Object.fromEntries(Object.entries(state).filter(([k]) => /^drag(?!Pointer|Finger|Pace|Speed|LastMove|MovedAt|Clock|Still|Lift|Ahead)/.test(k)));
     const slid = { ...soft, at, held, sheet, reach, sure: null };
     if (soft.scope === 'all') state.dragScopeMode = 'all';
     if (!holdAnew(soft.others, soft.hint, w, h)) {
@@ -7634,7 +7637,10 @@ export function initOrigamiStudio() {
     }
     if (nook?.askew < 90 && nook.askew + 10 < besideGrab(hp.sx, hp.sy, x, y, w, h)?.askew) Object.assign(hp, { grab: nook.grab, beside: nook });
     if (flap?.grab) hp.grab = flap.grab;
-    else if (!hp.grab.picked && !hp.chosen && !hp.beside && !useAll) hp.grab = flapInstead(hp, x, y, w, h) || hp.grab;
+    else if (!hp.grab.picked && !hp.chosen && !hp.beside && !useAll) {
+      const other = flapInstead(hp, x, y, w, h);
+      if (other) hp.grab = { ...other, isFromRim: true };
+    }
     liftPaper(hp, useAll, e, x, y, w, h);
   }
 
@@ -8064,6 +8070,9 @@ export function initOrigamiStudio() {
   });
 
   canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+
+  // A phone hands a touch just beside a button over to that button, unless what the finger is on can be pressed as well
+  canvas.addEventListener('click', () => {});
 
   // A double click brings that spot close or shows the whole sheet again (not where clicks draw lines)
   canvas.addEventListener('dblclick', (e) => {
@@ -8627,10 +8636,11 @@ export function initOrigamiStudio() {
   /** A hand in a hurry folds as well: it took the paper by its rim, or a flap by its end, and brought it just to its place. */
   function landsInFlight(w, h) {
     const { dragStart: S, dragPointer: at, dragTaken: took } = state, reach = handGrabReach();
-    if (!at || !took || state.dragInside || Math.hypot(took.dx, took.dy) > (state.dragByEdge ? reach.edge : reach.corner)) return false;
+    if (!at || !took || (state.dragInside && !state.dragFromRim) || Math.hypot(took.dx, took.dy) > (state.dragByEdge ? reach.edge : reach.corner)) return false;
     if (state.dragReopened && !state.dragSlid && state.dragCancelZone) return true; // (it lies open, the hand flew on past that place)
-    // (a tip on its way over goes over; an edge is where a hand that turns the sheet may come down as well)
-    if (state.dragIsUnfold) return (state.dragHingeActive ? 1 - state.dragProgress : state.dragProgress) > (state.dragByEdge ? 0.74 : 0.5);
+    // (a tip on its way over goes over; an edge or a face is where a hand that turns the sheet may come down as well)
+    if (state.dragIsUnfold) return (state.dragHingeActive ? 1 - state.dragProgress : state.dragProgress) > (state.dragInside ? 0.9 : state.dragByEdge ? 0.74 : 0.5);
+    if (state.dragInside) return false;
     if (Array.from({ length: 12 }, (_, i) => (i * Math.PI) / 6).every(a => isPointOnPaper(v3(S.x + 0.04 * Math.cos(a), S.y + 0.04 * Math.sin(a), 0)))) return false;
     state.dragPace = 0; // (let go, the paper finds its place)
     updateDirectDragFold(at.x, at.y, w, h);
@@ -12208,9 +12218,14 @@ export function initOrigamiStudio() {
   document.querySelectorAll('[data-angle]').forEach(btn => {
     btn.addEventListener('click', () => setFreeAngle(Number(btn.dataset.angle)));
   });
+  /** A finger comes down beside a small button as easily as on it: the one closest to a tap on the bar, if there is any. */
+  const buttonNearest = (bar, { clientX: x, clientY: y }) => [...bar.querySelectorAll('button')].reduce((best, el) => {
+    const r = el.getBoundingClientRect(), d = Math.hypot(Math.max(r.left - x, 0, x - r.right), Math.max(r.top - y, 0, y - r.bottom));
+    return r.width && d < best.d ? { el, d } : best;
+  }, { el: null, d: 14 }).el;
   if ($('free-context-bar')) {
     $('free-context-bar').addEventListener('click', (e) => {
-      const chip = e.target.closest('button');
+      const chip = e.target.closest('button') || buttonNearest(e.currentTarget, e);
       if (!chip) return;
       if (chip.dataset.ctxPressCrease) {
         pressUnpressedCrease();
