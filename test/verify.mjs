@@ -8,6 +8,7 @@ import { GifEncoder, buildGifWorkerSource } from '../src/gifEncoder.js';
 import { analyzeCreasePatternKawasaki, buildFoldFileObject, parseFoldFileText, hitTestCrease2D } from '../src/origamiAnalysis.js';
 import { dist, polyNormal, dot, sub, cross, rotationAbout, rotateAroundAxis, buildCamera, worldToCamera, projectPoint, screenToPlane, turnFlat } from '../src/math3d.js';
 import { encodeWorkShareHash, decodeWorkShareHash, parseWorkJsonText, undoDepth } from '../src/studioStorage.js';
+import { squeezeJs, squeezeCss } from '../tools/squeeze.js';
 import { buildCreasePatternSvg, renderInstructionSheetCanvas } from '../src/studioExporters.js';
 import { extractStepPracticeGuides, matchStrokeToPracticeGuides, extractPracticeCornerHint, matchCornerDragToPracticeGuides } from '../src/practiceMode.js';
 import { PAPER_PATTERNS, computeLayerThick, renderOrigami3D, pick3DCreaseAtPoint, sheetsOverlap2D, lineOverSheets, placeBesidePaper, isScreenPointOccluded } from '../src/renderer3d.js';
@@ -2843,6 +2844,26 @@ console.log('\n=== 33. Fold by Hand: Pinch, Align, Swing, Rub, Turn & Carry-Alon
     }
   }
   assert(lent > 100, `33j: ${lent} functions taken from other modules`);
+
+  // 33k. What is shipped loses its comments and its indentation, and nothing else
+  const written = [
+    '/** Says', ' *  what follows. */', "  const a = 'no // comment', b = \"/* nor this */\"; // but this", '  const c = `  keeps',
+    '     its // lines ${a /* gone */ + `${{ b }.b}}` }  `;', '', '  const d = a.length / 2 / 1, e = /[/"\'`]\\/ /g.test(a), f = [4][0] /2/ 1; let i = 7;', '  /* one',
+    '     more */ return [a, b, c, d, e, f, i++ / 2, /\\//.source]',
+  ].join('\n');
+  const shipped = squeezeJs(written), [was, is] = [written, shipped].map(q => JSON.stringify(new Function(q)()));
+  assert(was === is && !/Says|gone|but this|one\n/.test(shipped) && shipped.split('\n').length === 5, `33k: the script still does the same (${is})`);
+  assert(shipped.includes('`  keeps\n     its // lines ${a') && squeezeJs(shipped) === shipped, '33k: templates keep their own spaces');
+  for (const broken of ["const a = 'x", 'const a = `x ${1', 'if (a) {} /x/.test(b)']) {
+    let isTold = false;
+    try { squeezeJs(broken); } catch { isTold = true; }
+    assert(isTold, `33k: "${broken}" is better left as it is`);
+  }
+  for (const rel of new Set(owner.values())) {
+    const src = fs.readFileSync(new URL(`../${rel}`, import.meta.url), 'utf8'), small = squeezeJs(src);
+    assert(small.length < src.length && !/^\s*(\/\/|\/\*\*)/m.test(small.replace(/`(?:[^`\\]|\\.)*`/g, '')), `33k: ${rel} can be shipped without its comments`);
+  }
+  assert(squeezeCss('/* a */\n  .x::after { /* b */\n    content: "/* c */";\n\n  }\n') === '.x::after {\ncontent: "/* c */";\n}', '33k: styles likewise');
   console.log(`  [OK] Pinch, align, swing, rub and turn verified; ${carried} catalogue steps can be carried through by hand`);
 }
 

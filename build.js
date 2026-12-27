@@ -7,6 +7,7 @@
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { squeezeJs, squeezeCss } from './tools/squeeze.js';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 const moduleOrder = [
@@ -35,7 +36,7 @@ function stripImportsExports(code) {
   return out.trim();
 }
 
-const bundledJs = [
+const wholeJs = [
   '(function () {',
   '  "use strict";',
   ...moduleOrder.map(rel => {
@@ -50,10 +51,19 @@ const bundledJs = [
   '})();',
 ].join('\n');
 
+let bundledJs = wholeJs;
+try {
+  bundledJs = squeezeJs(wholeJs);
+  new Function(bundledJs);
+} catch (err) {
+  console.warn(`[WARN] Script shipped with its comments: ${err.message}`);
+  bundledJs = wholeJs;
+}
+
 const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
 const appVersion = `v${pkg.version}`;
 
-const css = fs.readFileSync(path.join(root, 'styles.css'), 'utf8');
+const css = squeezeCss(fs.readFileSync(path.join(root, 'styles.css'), 'utf8'));
 const htmlTemplate = fs.readFileSync(path.join(root, 'index.html'), 'utf8')
   .replace(/(<[^>]*data-app-version\b[^>]*>)[^<]*(<\/)/g, `$1${appVersion}$2`)
   .replace(/(<[^>]*data-app-version-full\b[^>]*>)[^<]*(<\/)/g, `$1Origami 3D · ${appVersion}$2`);
@@ -73,22 +83,22 @@ const selfContainedHtml = htmlTemplate
   .replace(/^\s*<link rel="icon" type="image\/png"[^>]*>\n?/gm, '')
   .replace(
     '<link rel="stylesheet" href="./styles.css" />',
-    `<script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>\n  <style>\n${css}\n  </style>`
+    () => `<script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>\n  <style>\n${css}\n  </style>`
   )
   .replace(
     /<script type="module">[\s\S]*?<\/script>/,
-    `<script>\n${bundledJs}\n  </script>`
+    () => `<script>\n${bundledJs}\n  </script>`
   );
 
 // Clean standalone production build for Vercel (zero external script requests!)
 const vercelHtml = htmlTemplate
   .replace(
     '<link rel="stylesheet" href="./styles.css" />',
-    `<style>\n${css}\n  </style>`
+    () => `<style>\n${css}\n  </style>`
   )
   .replace(
     /<script type="module">[\s\S]*?<\/script>/,
-    `<script>\n${bundledJs}\n  </script>`
+    () => `<script>\n${bundledJs}\n  </script>`
   );
 
 fs.mkdirSync(path.join(root, 'dist'), { recursive: true });
