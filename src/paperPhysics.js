@@ -85,14 +85,14 @@ export function createSpringState(value, velocity = 0) {
 
 export function stepDampedSpring(spring, target, dt, materialId = 'origami', opts = {}) {
   const mat = getPaperMaterial(materialId);
-  const clampedDt = physClamp(Number.isFinite(dt) ? dt : 1 / 60, 0, 0.05);
+  const clampedDt = physClamp(Number.isFinite(dt) ? dt : 1 / 60, 0, 0.15);
   const omega = (opts.omegaMul || 1) * mat.springOmega;
   const zeta = physClamp((opts.dampingMul || 1) * mat.damping, 0.35, 1.35);
   let x = spring ? spring.x : target;
   let v = spring ? spring.v : 0;
 
   if (clampedDt > 0) {
-    const subSteps = Math.max(1, Math.min(6, Math.ceil(clampedDt / (1 / 120))));
+    const subSteps = Math.max(1, Math.ceil(clampedDt * 120 - 1e-9));
     const h = clampedDt / subSteps;
     for (let s = 0; s < subSteps; s++) {
       const a = -omega * omega * (x - target) - 2 * zeta * omega * v;

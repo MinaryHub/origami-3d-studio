@@ -224,7 +224,6 @@ export function initOrigamiStudio() {
     turnHint: null, // { x, y, mid, text } beside the sheet, where a pull turns it on the desk
     dragByEdge: false, // the hand holds a straight edge, not a corner
     dragInside: false, // the hand pulls a flap by its face
-    dragFromRim: false, // … having come down at the rim of the paper
     dragPressPt: null, // where the hand took the paper, a little beside the corner it carries
     dragTaken: null, // the same on the screen: { at: the corner, x, y, dx, dy: off that corner, scale: px per unit then }
     dragFinger: null, // where the finger itself is on the screen
@@ -3790,7 +3789,6 @@ export function initOrigamiStudio() {
     state.dragByEdge = !!grab.edge;
     state.dragHeldEdge = grab.edge || null;
     state.dragInside = !!grab.inside;
-    state.dragFromRim = !!grab.isFromRim;
     if (!grab.snap) state.dragPickedLayer = grab.layer;
     if (grab.edge) {
       state.dragRefAngle = Math.atan2(grab.edge.b.y - grab.edge.a.y, grab.edge.b.x - grab.edge.a.x);
@@ -6160,9 +6158,10 @@ export function initOrigamiStudio() {
     if (st.onDone) st.onDone();
   }
 
-  function stepSettle(dt) {
+  function stepSettle(passed) {
     const st = state.settle;
     if (!st) return;
+    const dt = st.elapsed ? passed : Math.min(1 / 60, passed); // (letting go took a while in itself)
     st.elapsed += dt;
     const { from, kind } = st;
     if (kind === 'lower') {
@@ -7639,10 +7638,7 @@ export function initOrigamiStudio() {
     }
     if (nook?.askew < 90 && nook.askew + 10 < besideGrab(hp.sx, hp.sy, x, y, w, h)?.askew) Object.assign(hp, { grab: nook.grab, beside: nook });
     if (flap?.grab) hp.grab = flap.grab;
-    else if (!hp.grab.picked && !hp.chosen && !hp.beside && !useAll) {
-      const other = flapInstead(hp, x, y, w, h);
-      if (other) hp.grab = { ...other, isFromRim: true };
-    }
+    else if (!hp.grab.picked && !hp.chosen && !hp.beside && !useAll) hp.grab = flapInstead(hp, x, y, w, h) || hp.grab;
     liftPaper(hp, useAll, e, x, y, w, h);
   }
 
@@ -8638,12 +8634,13 @@ export function initOrigamiStudio() {
   /** A hand in a hurry folds as well: it took the paper by its rim, or a flap by its end, and brought it just to its place. */
   function landsInFlight(w, h) {
     const { dragStart: S, dragPointer: at, dragTaken: took } = state, reach = handGrabReach();
-    if (!at || !took || (state.dragInside && !state.dragFromRim) || Math.hypot(took.dx, took.dy) > (state.dragByEdge ? reach.edge : reach.corner)) return false;
+    if (!at || !took || Math.hypot(took.dx, took.dy) > (state.dragByEdge ? reach.edge : reach.corner)) return false;
+    const isAmidPaper = (r) => Array.from({ length: 12 }, (_, i) => (i * Math.PI) / 6).every(a => isPointOnPaper(v3(S.x + r * Math.cos(a), S.y + r * Math.sin(a), 0)));
+    if (state.dragInside && isAmidPaper(reach.corner / took.scale)) return false; // (a flap by its face, which lies at the rim)
     if (state.dragReopened && !state.dragSlid && state.dragCancelZone) return true; // (it lies open, the hand flew on past that place)
     // (a tip on its way over goes over; an edge or a face is where a hand that turns the sheet may come down as well)
     if (state.dragIsUnfold) return (state.dragHingeActive ? 1 - state.dragProgress : state.dragProgress) > (state.dragInside ? 0.9 : state.dragByEdge ? 0.74 : 0.5);
-    if (state.dragInside) return false;
-    if (Array.from({ length: 12 }, (_, i) => (i * Math.PI) / 6).every(a => isPointOnPaper(v3(S.x + 0.04 * Math.cos(a), S.y + 0.04 * Math.sin(a), 0)))) return false;
+    if (state.dragInside || isAmidPaper(0.04)) return false;
     state.dragPace = 0; // (let go, the paper finds its place)
     updateDirectDragFold(at.x, at.y, w, h);
     return state.dragSnapped && !!state.dragPlaced && !state.dragIsUnfold && !state.dragSlid; // (nobody puts a fold right in a hurry)
@@ -11058,9 +11055,9 @@ export function initOrigamiStudio() {
   let lastTime = performance.now();
   function tick(now) {
     requestAnimationFrame(tick); // asked for first: a frame that fails must not stop the ones after it
-    const dt = Math.min(0.05, (now - lastTime) / 1000);
+    const passed = (now - lastTime) / 1000, dt = Math.min(0.05, passed);
     lastTime = now;
-    stepSettle(dt);
+    stepSettle(Math.min(0.15, passed)); // (paper falls no slower because the pictures come slowly)
     stepDragPhysics(dt, now);
     stepSheetFan(dt, now);
     if (state.mode === 'free' && state.paperPhysics && state.unpressedSpringback && !state.playing && !state.settle) {
