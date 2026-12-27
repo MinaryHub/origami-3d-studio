@@ -784,7 +784,8 @@ export function initOrigamiStudio() {
     const parts = [];
     if (state.freeAngle !== 180) parts.push(`${state.freeAngle}°`);
     if (state.lineScaleMode !== 'tenth') parts.push(state.lineScaleMode === 'third' ? t('scaleThird') : t('scaleEighth'));
-    if (state.freeLayerScope === 'top') parts.push(t('layerTop'));
+    if (isHandMode()) { if (state.handTakesPile) parts.push(t('pileAll')); }
+    else if (state.freeLayerScope === 'top') parts.push(t('layerTop'));
     else if (state.freeLayerScope === 'bottom') parts.push(t('layerBottom'));
     if (state.freeInteractMode === 'line') parts.push(t('inputLineOnly'));
     else if (state.freeInteractMode === 'orbit') parts.push(t('inputOrbitOnly'));
@@ -2340,7 +2341,17 @@ export function initOrigamiStudio() {
     return uiDir === 'mountain' ? 'valley' : 'mountain';
   }
 
-  function resolveWorldLayerScope(uiScope = state.freeLayerScope) {
+  /** The layers chosen for the tools. A hand holds paper instead: what it takes along depends on where it takes hold. */
+  function toolLayerScope() {
+    return isHandMode() ? 'all' : state.freeLayerScope;
+  }
+
+  /** … and the choice as the buttons show it. */
+  function shownLayerScope() {
+    return isHandMode() ? (state.handTakesPile ? 'all' : 'top') : state.freeLayerScope;
+  }
+
+  function resolveWorldLayerScope(uiScope = toolLayerScope()) {
     if (!isViewingBackSide() || uiScope === 'all') return uiScope;
     return uiScope === 'top' ? 'bottom' : 'top';
   }
@@ -2349,7 +2360,7 @@ export function initOrigamiStudio() {
     finishSettleNow();
     const viewingBack = isViewingBackSide();
     const xSign = viewingBack ? -1 : 1;
-    const scope = resolveWorldLayerScope(state.freeLayerScope);
+    const scope = resolveWorldLayerScope(toolLayerScope());
     const uiDir = state.freeFoldDir === 'mountain' ? 'mountain' : 'valley';
     const dir = resolveWorldFoldDir(uiDir);
     const isBack = uiDir === 'mountain';
@@ -4506,7 +4517,7 @@ export function initOrigamiStudio() {
     const stacked = isStackedGrabPoint(U, snap);
     Object.assign(state, {
       dragStart: U, dragPressPt: null, dragCurrent: U, dragStackedCorner: stacked, dragOnePiece: stacked && isOnePieceAt(U),
-      dragAutoFlap: state.dragScopeMode !== 'all' && state.freeLayerScope === 'all' && (stacked || isRaisedInteriorFlapSnap(snap)),
+      dragAutoFlap: state.dragScopeMode !== 'all' && toolLayerScope() === 'all' && (stacked || isRaisedInteriorFlapSnap(snap)),
       dragIsUnfold: false, dragUnfoldArc: null, dragUnfoldGhost: null, dragHingeActive: false, dragHingeHeld: false,
       dragLiveStep: null, dragLiveCompiled: null, dragLiveKey: '', dragPlaced: null, dragSheets: null, dragPlies: null, dragKeep: mates,
       dragCrease: null, dragMirrorCrease: null, dragAlignLine: null, dragAngleSnap: 0, dragSnapped: false, dragSnapLabel: '',
@@ -5583,9 +5594,9 @@ export function initOrigamiStudio() {
       // Several sheets opened together are folded on together
     } else if (state.dragScopeMode !== 'all' && holdsAllThere()) {
       // No sheet is left behind: nothing to say about layers
-    } else if (state.dragStackedCorner && state.freeLayerScope === 'all') {
+    } else if (state.dragStackedCorner && toolLayerScope() === 'all') {
       labelKeys.push(state.dragScopeMode === 'all' ? 'dragAllLayersLabel' : 'autoFlapLabel');
-    } else if (state.dragAutoFlap && state.freeLayerScope === 'all') {
+    } else if (state.dragAutoFlap && toolLayerScope() === 'all') {
       labelKeys.push('autoFlapLabel');
     }
     if (snapKey) labelKeys.push(snapKey);
@@ -5642,8 +5653,8 @@ export function initOrigamiStudio() {
     const sheetNormal = tilt ? tilt.n : v3(0, 0, 1);
 
     const worldTool = (uiTool === 'valley' || uiTool === 'mountain') ? worldDir : uiTool;
-    let effUiScope = state.freeLayerScope;
-    if (state.freeLayerScope === 'all') {
+    let effUiScope = toolLayerScope();
+    if (toolLayerScope() === 'all') {
       effUiScope = (state.dragScopeMode === 'all')
         ? 'all'
         : ((state.dragAutoFlap || state.dragStackedCorner) ? 'top' : 'all');
@@ -6732,7 +6743,7 @@ export function initOrigamiStudio() {
     let targetLayer = null;
     let seedPoint = null;
     if (useSingleSheet && sideInfo.layerCount >= 2) {
-      const uiSingleScope = state.freeLayerScope === 'bottom' ? 'bottom' : 'top';
+      const uiSingleScope = toolLayerScope() === 'bottom' ? 'bottom' : 'top';
       worldScope = resolveWorldLayerScope(uiSingleScope);
       if (uiSingleScope === 'top') {
         targetLayer = pickFrontMostLayerAt(sx, sy, null, w, h);
@@ -6870,7 +6881,7 @@ export function initOrigamiStudio() {
     if (flipDir) baseUiDir = baseUiDir === 'mountain' ? 'valley' : 'mountain';
     const sideInfo = side > 0 ? sides.pos : sides.neg;
     const tapPt = sideInfo?.center ? v3(sideInfo.center.x, sideInfo.center.y, sideInfo.center.z || 0) : null;
-    const forceAll = state.freeLayerScope === 'all' ? !(sideInfo && sideInfo.layerCount >= 2 && sideInfo.canSingle) : false;
+    const forceAll = toolLayerScope() === 'all' ? !(sideInfo && sideInfo.layerCount >= 2 && sideInfo.canSingle) : false;
     const res = executeLineSideFold(p1, p2, side, sx, sy, w, h, tapPt, {
       forceAllLayers: forceAll,
       toolOverride: baseUiDir,
@@ -7041,7 +7052,7 @@ export function initOrigamiStudio() {
       effSide, state.freeFoldDir, effTool, state.freeAngle, state.freePleatOffset,
       state.freeSteps.length, isViewingBackSide() ? 'b' : 'f',
       state.freeMirror ? 'm' : '',
-      forceAllLayers ? 'all' : state.freeLayerScope,
+      forceAllLayers ? 'all' : toolLayerScope(),
       spot ? `${spot.x.toFixed(1)},${spot.y.toFixed(1)},${pickFrontMostLayerAt(sx, sy, null, w, h)}` : '',
     ].join('|');
     if (ghostFoldCache.key === key) return ghostFoldCache.faces;
@@ -7253,7 +7264,7 @@ export function initOrigamiStudio() {
   function maybeArmStackHold(ev, sx, sy, pt, snap, pendingSmart = false) {
     if (
       state.mode !== 'free' ||
-      state.freeLayerScope !== 'all' ||
+      toolLayerScope() !== 'all' ||
       !ev ||
       (ev.button !== undefined && ev.button !== 0) ||
       !isStackedGrabPoint(pt, snap) ||
@@ -7288,12 +7299,12 @@ export function initOrigamiStudio() {
     state.dragLayerToggle = false;
     state.dragShiftFlip = !!ev?.shiftKey;
     state.dragAltFree = !!ev?.altKey;
-    const grabLayer = (state.freeLayerScope === 'all' && snap && state.compiledPlanar)
+    const grabLayer = (toolLayerScope() === 'all' && snap && state.compiledPlanar)
       ? suggestGrabLayer(state.compiledPlanar.finalState.faces, startPt, isViewingBackSide() ? -1 : 1)
       : null;
     state.dragPickedLayer = grabLayer ?? pickFrontMostLayerAt(sx, sy, snap, cw, ch);
     // Overlapping sheets default to 1-sheet (top flap) on short/one-click drag; long-click drag sets 'all'!
-    state.dragAutoFlap = !forceAll && state.freeLayerScope === 'all' && (stacked || grabLayer !== null || isRaisedInteriorFlapSnap(snap));
+    state.dragAutoFlap = !forceAll && toolLayerScope() === 'all' && (stacked || grabLayer !== null || isRaisedInteriorFlapSnap(snap));
     state.dragCancelZone = false;
     state.lastSnapId = '';
     state.dragStart = startPt;
@@ -7340,7 +7351,7 @@ export function initOrigamiStudio() {
     if (isHandMode()) {
       // The pinch already waited for a hold before the paper moved
       state.unfoldHold = null;
-    } else if (!forceAll && stacked && state.freeLayerScope === 'all') {
+    } else if (!forceAll && stacked && toolLayerScope() === 'all') {
       maybeArmStackHold(ev, sx, sy, startPt, snap, false);
       state.unfoldHold = null;
     } else {
@@ -8002,7 +8013,7 @@ export function initOrigamiStudio() {
           lineReadyHold = { startRes, forceAllLayers: false };
           clearAngleHoldTimer();
           let armedStackOnLine = false;
-          if (state.freeLayerScope === 'all' && startRes.pt) {
+          if (toolLayerScope() === 'all' && startRes.pt) {
             const nrm = computeLinePlaneNormal(state.pickP1, state.pickP2, state.pickSurfaceNormal);
             const d = dot(sub(startRes.pt, state.pickP1), nrm);
             if (Math.abs(d) > 0.025) {
@@ -9999,8 +10010,8 @@ export function initOrigamiStudio() {
         textEl.textContent = t('bannerDragMirrorHint');
       } else if (state.freeTool === 'precrease') {
         textEl.textContent = t('bannerHandPrecrease');
-      } else if (state.freeLayerScope !== 'all') {
-        textEl.textContent = t('bannerSingleLayerHint');
+      } else if (state.handTakesPile && getCurrentMaxStackLayers() >= 2) {
+        textEl.textContent = t('bannerHandPile');
       } else if (canUnfold) {
         textEl.textContent = state.handFlapAction === 'crease'
           ? t('bannerHandNewCrease')
@@ -10036,7 +10047,7 @@ export function initOrigamiStudio() {
         }
       } else if (state.freeMirror) {
         textEl.textContent = t('bannerDragMirrorHint');
-      } else if (state.freeLayerScope !== 'all') {
+      } else if (toolLayerScope() !== 'all') {
         textEl.textContent = t('bannerSingleLayerHint');
       } else if (canUnfold) {
         textEl.textContent = withFinger()
@@ -10265,7 +10276,7 @@ export function initOrigamiStudio() {
     const qLayer = $('qbtn-layer');
     if (qLayer) {
       // The hand takes the sheet in front unless told otherwise, a tool folds all of them
-      const inHand = isHandMode(), sc = inHand ? (state.handTakesPile ? 'all' : 'top') : state.freeLayerScope, usual = inHand ? 'top' : 'all';
+      const inHand = isHandMode(), sc = shownLayerScope(), usual = inHand ? 'top' : 'all';
       const showLayerBtn = state.mode === 'free' && (getCurrentMaxStackLayers() >= 2 || sc !== usual);
       qLayer.style.display = showLayerBtn ? '' : 'none';
       qLayer.classList.toggle('active-layer', sc !== usual);
@@ -10426,9 +10437,7 @@ export function initOrigamiStudio() {
       if ($('paper-custom-h') && document.activeElement !== $('paper-custom-h')) {
         $('paper-custom-h').value = String(state.freePaper?.cmH ?? Number((state.freePaper.height * 7.5).toFixed(1)));
       }
-      $('layer-all').classList.toggle('active', state.freeLayerScope === 'all');
-      $('layer-top').classList.toggle('active', state.freeLayerScope === 'top');
-      if ($('layer-bottom')) $('layer-bottom').classList.toggle('active', state.freeLayerScope === 'bottom');
+      syncLayerButtons();
     }
 
     syncCpOverlayVisibility();
@@ -12401,28 +12410,27 @@ export function initOrigamiStudio() {
     });
   }
   $('free-pleat-offset').addEventListener('input', (e) => { state.freePleatOffset = Number(e.target.value); $('free-pleat-val').textContent = `${Math.round(state.freePleatOffset * 100)}%`; });
+  function syncLayerButtons() {
+    const shown = shownLayerScope();
+    for (const scope of ['all', 'top', 'bottom']) $(`layer-${scope}`)?.classList.toggle('active', scope === shown);
+    if ($('layer-bottom')) $('layer-bottom').style.display = isHandMode() ? 'none' : ''; // (the hand turns the paper over for that)
+  }
   function setLayerScope(scope, withToast = false) {
-    state.freeLayerScope = scope;
-    $('layer-all').classList.toggle('active', scope === 'all');
-    $('layer-top').classList.toggle('active', scope === 'top');
-    if ($('layer-bottom')) $('layer-bottom').classList.toggle('active', scope === 'bottom');
+    const inHand = isHandMode();
+    if (inHand) {
+      state.handTakesPile = scope === 'all';
+      closeSheetFan();
+    } else state.freeLayerScope = scope;
+    syncLayerButtons();
     syncQuickRail();
+    syncOptionsSummary();
     updateFreeBanner();
     if (withToast) {
-      showToast(scope === 'all' ? t('toastLayerAll') : t('toastLayerOne'), 2000);
+      const [all, one] = inHand ? ['toastHandPile', 'toastHandFront'] : ['toastLayerAll', 'toastLayerOne'];
+      showToast(t(scope === 'all' ? all : one), inHand ? 2600 : 2000);
     }
   }
-  function toggleSingleFlapScope() {
-    if (isHandMode()) {
-      state.handTakesPile = !state.handTakesPile;
-      closeSheetFan();
-      syncQuickRail();
-      updateFreeBanner();
-      showToast(t(state.handTakesPile ? 'toastHandPile' : 'toastHandFront'), 2600);
-      return;
-    }
-    setLayerScope(state.freeLayerScope === 'all' ? 'top' : 'all', true);
-  }
+  const toggleSingleFlapScope = () => setLayerScope(shownLayerScope() === 'all' ? 'top' : 'all', true);
   $('layer-all').addEventListener('click', () => setLayerScope('all'));
   $('layer-top').addEventListener('click', () => setLayerScope('top'));
   if ($('layer-bottom')) $('layer-bottom').addEventListener('click', () => setLayerScope('bottom'));
