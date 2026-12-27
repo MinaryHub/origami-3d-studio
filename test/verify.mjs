@@ -14,6 +14,7 @@ import { createPaperAudio } from '../src/paperAudio.js';
 import { buildCreasePatternSvg, renderInstructionSheetCanvas } from '../src/studioExporters.js';
 import { evenness } from '../src/bag.js';
 import { mouthOpen, mouthOf, mouthPulled, mouthBetween, pocketsAtRest } from '../src/pockets.js';
+import { PLEAT_WAYS } from '../src/pleats.js';
 import { extractStepPracticeGuides, matchStrokeToPracticeGuides, extractPracticeCornerHint, matchCornerDragToPracticeGuides } from '../src/practiceMode.js';
 import { PAPER_PATTERNS, computeLayerThick, renderOrigami3D, firstRing, pick3DCreaseAtPoint, sheetsOverlap2D, lineOverSheets, placeBesidePaper, isScreenPointOccluded, markHiddenSheets } from '../src/renderer3d.js';
 import {
@@ -36,6 +37,9 @@ import { UI_STRINGS } from '../src/i18n.js';
 
 let passed = 0;
 let failed = 0;
+
+/** Softly bent sheets, each a little twisted: three corners always lie in one plane. */
+const threeCornered = (faces) => faces.flatMap(f => f.pts.slice(2).map((p, i) => ({ ...f, pts: [f.pts[0], f.pts[i + 1], p] })));
 
 /** Canvas 2D context that swallows every call, for render smoke tests. */
 function makeMockCtx(W = 900, H = 650) {
@@ -139,7 +143,7 @@ console.log('\n=== 2. Every Library Demo Is Foldable with Real Paper, at Every M
           for (const [key, at] of spots) if (prev.has(key)) jump = Math.max(jump, dist(at[0], prev.get(key)[0]));
         }
         if (k === 12) prev = spots;
-        if (paperPassesThroughItself(faces)) through ||= `step ${i + 1} at ${(k / 12).toFixed(2)}`;
+        if (paperPassesThroughItself(faces.some(f => f.ups) ? threeCornered(faces) : faces)) through ||= `step ${i + 1} at ${(k / 12).toFixed(2)}`;
       }
     });
     assert(longest < 0.006, `2: ${m.id} never stretches the paper (${longest.toFixed(4)})`);
@@ -6262,6 +6266,85 @@ console.log('\n=== 76. The crease pattern is the one of the folded paper ===');
   const svg = buildCreasePatternSvg(creasePatternOf(made(half, open, fold('valley', [0, -1], [0, 1], 1)).finalState), { valleyLabel: 'V', mountainLabel: 'M', flatLabel: 'O' });
   assert(svg.includes('V (1)') && svg.includes('M (0)') && svg.includes('O (1)') && !buildCreasePatternSvg(quarter, { flatLabel: 'O' }).includes('O ('), '76e: lines that lie open are counted on their own, if there are any');
   console.log(`  [OK] ${corners} corners of ${folded} folded papers: mountains, valleys and angles as paper has them`);
+}
+
+console.log('\n=== 77. Pleated paper is pulled open: ridges, a folding screen, a fan ===');
+{
+  const sheet = { width: 2, height: 2 }, over = { type: 'flip', axis: 'y' }, made = (steps, paper = sheet) => compilePlanarTimeline(paper, steps), ways = ['ridges', 'screen', 'fan'];
+  const fold = (type, p1, p2, side) => ({ type, foldDir: type, p1, p2, side, angleDeg: 180, layerScope: 'all' }), pull = (as, open) => ({ type: 'shape3d', mode: 'pleats', as, open });
+  // Folded up strip by strip, turned over each time – with the pleats across, or upright
+  const pleated = (n, isUpright = false, from = -1) => Array.from({ length: 2 * n - 3 }, (_, i) => {
+    const at = from + (1 - from) / n * (i / 2 + 1), x = i % 4 ? -at : at;
+    return i % 2 ? over : isUpright ? fold('valley', [x, 3], [x, -3], i % 4 ? 1 : -1) : fold('valley', [-3, at], [3, at], -1);
+  });
+  const high = (faces) => faces.flatMap(f => f.pts.map(p => p.z)), areaOf = (faces) => faces.reduce((sum, f) => sum + polyArea3D(f.pts), 0);
+  /** The widest gap between corners that are one on the paper. */
+  const gap = (faces) => {
+    const seen = new Map();
+    let widest = 0;
+    for (const f of faces) f.uvs.forEach((q, i) => {
+      const key = `${q.u.toFixed(4)} ${q.v.toFixed(4)}`;
+      if (seen.has(key)) widest = Math.max(widest, dist(seen.get(key), f.pts[i]));
+      else seen.set(key, f.pts[i]);
+    });
+    return widest;
+  };
+  const paperIn = (name, faces, isTwisted) => {
+    assert(Math.abs(areaOf(faces) / 4 - 1) < (isTwisted ? 0.012 : 1e-9), `${name}: no strip is stretched (${(areaOf(faces) / 4).toFixed(4)})`);
+    assert(gap(faces) < 1e-6, `${name}: it holds together (${gap(faces)})`);
+    assert(!paperPassesThroughItself(isTwisted ? threeCornered(faces) : faces), `${name}: no strip goes through another`);
+    assert(Math.abs(Math.min(...high(faces))) < 1e-9, `${name}: it rests on the table`);
+  };
+  for (const [name, steps, n] of [['4 strips', pleated(4), 4], ['8 strips', pleated(8), 8], ['6 upright strips', pleated(6, true), 6], ['a hem across them', [fold('valley', [-0.8, 3], [-0.8, -3], 1), ...pleated(6)], 6],
+    ['a hem along the first', [fold('valley', [-3, -0.9], [3, -0.9], -1), ...pleated(6, false, -0.9)], 6], ['a corner folded in', [fold('valley', [-1, 0.5], [-0.5, 1], 1), ...pleated(6)], 6]]) {
+    const flat = made(steps).finalState, pattern = countCreases(creasePatternOf(flat));
+    for (const as of ways) {
+      const say = `77a: ${name}, ${as}`, tl = made([...steps, pull(as)]), last = tl.compiledSteps[steps.length], { faces } = tl.finalState;
+      assert(!last.blocked && tl.pleats?.strips === n && tl.pleats.isEven && tl.pleats.form.as === as, `${say}: it is seen to be pleated (${last.blocked || tl.pleats?.strips})`);
+      for (const e of [0.25, 0.6]) paperIn(`${say}, ${e} of the way`, last.evaluate(e, { progress: e }).faces, as === 'fan');
+      paperIn(say, faces, as === 'fan');
+      assert(JSON.stringify(last.evaluate(0, { progress: 0 }).faces) === JSON.stringify(flat.faces), `${say}: it starts from the flat paper`);
+      assert(JSON.stringify(countCreases(creasePatternOf(tl.finalState))) === JSON.stringify(pattern), `${say}: its creases stay what they were`);
+      const wide = (axis) => { const at = faces.flatMap(f => f.pts.map(p => p[axis])); return Math.max(...at) - Math.min(...at); };
+      if (as === 'screen') assert(Math.abs(wide('z') - Math.max(...['x', 'y'].map(axis => { const at = flat.faces.flatMap(f => f.pts.map(p => p[axis])); return Math.max(...at) - Math.min(...at); }))) < 1e-6 && wide('x') > 3 * wide('y'), `${say}: it stands on its edge and shows its front`);
+      const back = made([...steps, pull(as), { type: 'unfoldLast' }]).finalState.faces;
+      assert(back.length === flat.faces.length && back.every((f, i) => f.pts.every((p, k) => dist(p, flat.faces[i].pts[k]) < 1e-9)), `${say}: undone it lies flat again`);
+    }
+  }
+
+  // From one way to another, wide open and shut, turned over in between
+  const eight = pleated(8), { pleats } = made([...eight, pull('ridges')]);
+  for (const from of ways) for (const to of ways) for (const k of [0.2, 0.5, 0.8]) paperIn(`77b: from ${from} to ${to}, ${k}`, pleats.at(pleats.between(pleats.shapeOf({ as: from, open: 0.3 }), pleats.shapeOf({ as: to }), k)).faces, true);
+  const turned = { type: 'rotate', angleDeg: 45 }, open = [pull('ridges'), over, pull('screen'), over, pull('fan', 0.5), over, pull('screen'), turned, over, over, pull('ridges'), { type: 'unfoldLast' }];
+  const long = made([...eight, ...open]), corner = (faces, q) => { const f = faces.find(g => g.uvs.some(p => Math.hypot(p.u - q.u, p.v - q.v) < 1e-6)); return f.pts[f.uvs.findIndex(p => Math.hypot(p.u - q.u, p.v - q.v) < 1e-6)]; };
+  const apart = (a, b) => Math.max(...[0, 1].flatMap(u => [0, 1].map(v => dist(corner(a, { u, v }), corner(b, { u, v })))));
+  open.forEach((step, i) => {
+    const { evaluate, endState, blocked } = long.compiledSteps[eight.length + i], before = long.compiledSteps[eight.length + i - 1].endState.faces, at = (e) => evaluate(e, { progress: e }).faces, say = `77b: step ${i + 1}, ${step.as || step.type}`;
+    assert(!blocked && apart(before, at(0)) < 1e-6 && apart(at(1), endState.faces) < 1e-6, `${say} goes on from where the paper is, and ends where it stays`);
+    for (const e of [0, 0.3, 0.7, 1]) assert(Math.abs(Math.min(...high(at(e)))) < 1e-9, `${say}: on the table all the way (${Math.min(...high(at(e)))})`);
+  });
+  const facing = (tl) => { const f = tl.finalState.faces[0], n = polyNormal(f.pts); return Math.sign(n.y); }; // (which side of it who sits there sees)
+  assert(facing(made([...eight, pull('screen')])) === -facing(made([...eight, pull('screen'), over])), '77b: a screen turned over shows its back, and stands');
+  const played = made([...eight, pull('fan'), over, pull('screen', 0.5)]), again = made([...eight, pull('screen', 0.5), over]);
+  assert(played.compiledSteps.every(c => !c.blocked) && played.pleats.form.as === 'screen' && played.pleats.stepIdx === eight.length + 2, '77b: open it is opened another way');
+  assert(played.finalState.faces.every((f, i) => f.pts.every((p, k) => dist(p, again.finalState.faces[i].pts[k]) < 1e-9)), '77b: … as if it had been from the start');
+  assert(pleats.shapeOf({ as: 'ridges', open: 0 }).far === PLEAT_WAYS.ridges[0] && pleats.shapeOf({ as: 'ridges', open: 2 }).far === PLEAT_WAYS.ridges[2], '77b: it neither shuts nor opens altogether');
+  for (const step of [half('valley'), { type: 'shape3d', mode: 'inflate', bag: true }, { type: 'shape3d', mode: 'pockets' }]) assert(made([...eight, pull('fan'), step]).compiledSteps.at(-1).blocked === 'round', `77b: it is not folded on while it is open (${step.type} ${step.mode || ''})`);
+
+  // What is folded otherwise is not pleated
+  for (const [name, steps] of [['a letter', [fold('valley', [-3, -0.33], [3, -0.33], -1), fold('valley', [-3, 0.33], [3, 0.33], 1)]], ['a strip rolled up', [0, 0.5, 0.75].map(y => fold('valley', [-3, y], [3, y], -1))],
+    ['quarters', [half('valley'), fold('valley', [0, 3], [0, -3], 1)]], ['a crane', ORIGAMI_CATALOG.find(m => m.id === 'model-crane').steps.slice(0, 12)]]) {
+    const tl = made([...steps, pull('ridges')]), before = made(steps).finalState;
+    assert(tl.compiledSteps.at(-1).blocked === 'notPleats' && !tl.pleats && tl.finalState.faces.length === before.faces.length, `77c: ${name} is not pleated (${tl.compiledSteps.at(-1).blocked})`);
+  }
+  assert(!made([...pleated(3), pull('ridges')]).pleats.isEven, '77c: three strips can be opened, but that is a leaflet');
+
+  // Work saved before there was this step: pulled apart, pleated paper came out twisted
+  const old = made([...eight, { type: 'physicsDeform', mode: 'pullApart' }]);
+  assert(!old.compiledSteps.at(-1).blocked && old.finalState.faces.every((f, i) => f.pts.every((p, k) => dist(p, made([...eight, pull('ridges')]).finalState.faces[i].pts[k]) < 1e-9)), '77d: old work opens its pleats properly, too');
+  console.log('  [OK] Pleats open without a strip being bent');
+
+  function half(type) { return fold(type, [-3, 0], [3, 0], -1); }
 }
 
 console.log(`\nSUMMARY: ${passed} passed, ${failed} failed`);

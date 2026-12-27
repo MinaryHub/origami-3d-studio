@@ -6,7 +6,7 @@ import { v3, add, sub, scale, dot, cross, norm, dist, polyCentroid, polyArea3D, 
 
 const areaOf = (pts) => (pts.length < 3 ? 0 : polyArea3D(pts));
 /** Where a sheet of flat paper lies in the stack, whichever way it counts itself. */
-const levelOf = (f) => ((f.up?.z ?? 1) < 0 ? -f.layer : f.layer);
+export const levelOf = (f) => ((f.up?.z ?? 1) < 0 ? -f.layer : f.layer);
 
 /** The four corners of what flat sheets fill, null if it has other than four. */
 function fourCorners(faces) {

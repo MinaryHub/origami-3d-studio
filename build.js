@@ -17,6 +17,7 @@ const moduleOrder = [
   'src/bag.js',
   'src/pockets.js',
   'src/creasePattern.js',
+  'src/pleats.js',
   'src/gifEncoder.js',
   'src/planarEngine.js',
   'src/origamiAnalysis.js',

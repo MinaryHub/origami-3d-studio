@@ -4311,6 +4311,8 @@ details.panel-fold > summary .fold-summary { margin-left: 0; }
     white-space: nowrap;
     border-radius: 999px;
   }
+  /* There is room for one line down there: while a word is said, the advice waits */
+  .studio-toast.show ~ .free-context-bar:not([style*='none']) ~ .free-banner { opacity: 0; }
 
   .timeline-dock {
     flex-direction: row;
