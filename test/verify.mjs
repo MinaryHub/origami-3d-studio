@@ -1,6 +1,6 @@
 import fs from 'fs';
 import { ORIGAMI_CATALOG } from '../src/kinematicModels.js';
-import { compilePlanarTimeline, comesOutOver, bodyBehind, sheetsEndingAt, tipOfGrip, compactLayers, computeSnapPoints, computeAngleBisectorTargets, getScaleTicks, analyzeLineFoldSides, compilePlanarStep, foldWithPile, seekPairVariants, createInitialPaper, estimateBendRadius, bendTipOffset, paperAreaBySide, suggestGrabLayer, analyzeGrabPoint, findUnfoldTargetForUV,
+import { compilePlanarTimeline, comesOutOver, sheetsGoneAlong, turnsPage, bodyBehind, sheetsEndingAt, tipOfGrip, compactLayers, computeSnapPoints, computeAngleBisectorTargets, getScaleTicks, analyzeLineFoldSides, compilePlanarStep, foldWithPile, seekPairVariants, createInitialPaper, estimateBendRadius, bendTipOffset, paperAreaBySide, suggestGrabLayer, analyzeGrabPoint, findUnfoldTargetForUV,
   findHeldFace, reachPinchedPaper, limitFoldReach, sheetsLiftedWith, twinGap, sheetsBoundTo, paperPassesThroughItself, coversStandingFlap, stackOrderBroken, listSheetsAt, sheetAndCovers, withoutStep, foldedLast, stepsWithout, stepsWith, sheetsOverlap, isFlatPaper,
   bodiesAtTip, bodiesBeside, closeStackRules, foldVariants, ridgesOfSheet, wanderingCreases, tipAxis, otherPlies, endOfBox } from '../src/planarEngine.js';
 import { localizeModel } from '../src/i18n.js';
@@ -5755,6 +5755,36 @@ console.log('\nTest Group 70: The End of a Flap Slips Into a Pocket');
   const short = { type: 'valley', foldDir: 'valley', p1: [1.2, -0.8], p2: [-0.8, 1.2], side: 1, angleDeg: 180, layerScope: 'top', heldUV: [0.99, 0.99] };
   assert(!compilePlanarStep(lone, short).blocked && !foldVariants(lone, short).some(w => w.way === 'slip'), '70d: where no pocket is there is none to slip into');
   console.log('  [OK] The end of a flap goes into the pocket it lies on, and paper never through paper');
+}
+
+console.log('\nTest Group 71: What Goes Up With the Flap Is in the Hand');
+{
+  // Halfway to a waterbomb base: a square flap of two sheets, closed along its top, on a triangle. Its front corner is taken
+  // across to the other one
+  const paper = createInitialPaper(2, 2), hold = { type: 'valley', foldDir: 'valley', layerScope: 'top', heldUV: [0.01, 0.0075] }, tip = v3(1, -1, 0), goal = v3(-1, -1, 0);
+  const { finalState: base, compiledSteps } = compilePlanarTimeline(paper, [
+    { type: 'valley', foldDir: 'valley', p1: [-2, 0], p2: [2, 0], side: 1, angleDeg: 180, layerScope: 'all' },
+    { type: 'squash', foldDir: 'valley', p1: [0, 1], p2: [0, -2], side: 1, angleDeg: 180, layerScope: 'top', heldUV: [0.985, 0.75], heldWith: [[0.5, 0.25]], onHinge: true },
+    { type: 'flip', axis: 'y' },
+  ]);
+  assert(compiledSteps.every(c => !c.blocked) && base.faces.length === 5, `71a: half a waterbomb base (${base.faces.length} faces)`);
+  // Coming from a little too high the front sheet alone goes askew, for the one behind it is joined to it along the top
+  const near = v3(-0.8, -0.93, 0), alone = reachPinchedPaper(base, hold, tip, goal, undefined, near), along = sheetsGoneAlong(base, hold, tip, alone.landing);
+  assert(alone.limited && Math.abs(alone.landing.y - goal.y) > 0.05 && along.length === 1 && findHeldFace(base.faces, along[0]) === findHeldFace(base.faces, [0.25, 0.75]), `71a: the sheet behind goes up with it (${JSON.stringify(along)})`);
+  const both = { ...hold, heldWith: along }, there = reachPinchedPaper(base, both, tip, goal);
+  assert(!there.limited && !reachPinchedPaper(base, both, tip, near).limited, '71a: with both of them in the hand it gets there, and anywhere on the way');
+  const { p1, p2 } = { p1: [0, 1], p2: [0, -2] }, turned = compilePlanarStep(base, { ...both, p1, p2, side: 1, angleDeg: 180 });
+  assert(!turned.blocked && turned.movingBase.length === 2, `71a: the flap is turned like a page (${turned.movingBase?.length} sheets)`);
+  assert(sheetsGoneAlong(base, both, tip, goal).length === 0 && sheetsGoneAlong(base, hold, tip, tip).length === 0, '71a: then nothing else goes up, nor where the hand has not moved');
+  // A corner that folds by itself brings nothing along
+  assert(sheetsGoneAlong(base, hold, tip, v3(0.6, -0.6, 0)).length === 0, '71b: folded in by itself the corner lifts just its own sheet');
+  // Along the ridge it hangs on a flap is only turned over; anywhere else, with all the paper, or half-way up, it is folded
+  const over = (more) => ({ ...both, p1: [0, 1], p2: [0, -2], side: 1, angleDeg: 180, ...more }), pages = (step) => turnsPage(base, step, compilePlanarStep(base, step).movingBase);
+  assert(pages(over()) && pages(over({ p1: [0, -2], p2: [0, 1], side: -1 })) && turnsPage(base, over()), '71c: turned over along its ridge like a page');
+  assert(!pages(over({ p1: [0.3, 1], p2: [0.3, -2] })) && !pages(over({ angleDeg: 90 })), '71c: beside its ridge it is folded, and half-way up it stands');
+  assert(!pages({ type: 'valley', foldDir: 'valley', p1: [0, 1], p2: [0, -2], side: 1, angleDeg: 180, layerScope: 'all' }), '71c: with all the paper it is folded in half');
+  assert(!turnsPage(paper, { type: 'valley', foldDir: 'valley', p1: [0, 1], p2: [0, -2], side: 1, angleDeg: 180, layerScope: 'all' }), '71c: a plain sheet has no pages');
+  console.log('  [OK] Paper that goes up with the flap in the hand is held, too: the crease comes out straight');
 }
 
 console.log(`\nSUMMARY: ${passed} passed, ${failed} failed`);

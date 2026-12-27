@@ -1279,6 +1279,38 @@ export function sheetsBoundTo(baseState, step, tip, n) {
 }
 
 /**
+ * Does this fold turn a flap over like the page of a book? It lay closed on the ridge it hangs on, and is folded over
+ * along that very ridge, which opens: the flap only goes to the other side. `movingBase`: the sheets that go over.
+ */
+export function turnsPage(baseState, step, movingBase = null) {
+  const { faces } = baseState;
+  if (!step.p1 || !step.p2 || Math.abs((step.angleDeg ?? 180) - 180) > 1 || !isFlatPaper(faces)) return false;
+  const [o, q] = [step.p1, step.p2].map(([x, y]) => v3(x, y, 0)), d = norm(sub(q, o)), over = scale(v3(-d.y, d.x, 0), step.side < 0 ? -1 : 1);
+  const moving = new Set(movingBase || compilePlanarStep(baseState, step).movingBase), along = (p) => dot(sub(p, o), d), off = (p) => dot(sub(p, o), over), joints = jointsOf(faces);
+  let from = Infinity, to = -Infinity, opens = 0;
+  for (const i of moving) {
+    const { pts } = faces[i];
+    pts.forEach((p, k) => {
+      const r = pts[(k + 1) % pts.length], [a, b] = [off(p), off(r)], at = Math.abs(a) < 0.01 ? along(p) : a * b < 0 && Math.abs(b) > 0.01 ? along(lerp3(p, r, a / (a - b))) : null;
+      if (at !== null) [from, to] = [Math.min(from, at), Math.max(to, at)];
+    });
+    for (const [j, runs] of joints[i]) {
+      if (moving.has(j) || off(polyCentroid(faces[j].pts)) < 0) continue; // (an old crease that lay open there is folded again)
+      for (const { a, b, len } of runs) if (Math.abs(off(a)) < 0.01 && Math.abs(off(b)) < 0.01) opens += len;
+    }
+  }
+  return opens > (to - from) * 0.6;
+}
+
+/** What a fold lifts that takes the pinched corner to `landing`, besides the sheets in the hand: spots of the paper. */
+export function sheetsGoneAlong(baseState, step, tip, landing) {
+  const { faces } = baseState, way = sub(tip, landing), far = Math.hypot(way.x, way.y, way.z), sliver = sheetAreas(faces).reduce((a, b) => a + b, 0) * 0.004;
+  if (far < 1e-6) return [];
+  const { movers, held, partAt } = pulledCrease(baseState, step, tip, scale(way, 1 / far)), own = held(far / 2);
+  return [...movers(far / 2)].filter(i => !own.has(i) && polyArea3D(partAt(i, far / 2)?.pts || []) > sliver).map(i => middleOfFace(faces[i]));
+}
+
+/**
  * How far can the pinched corner be pulled in one direction? At some point the crease may
  * reach the end of an older fold: from there on other sheets, already lying beyond the crease,
  * would all of a sudden have to jump up as well. Real paper goes taut there. Returns the

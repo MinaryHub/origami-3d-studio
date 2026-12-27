@@ -6,7 +6,7 @@
 // ============================================================================
 
 import { buildCamera, focalPixels, turnFlat, v3, add, sub, scale, dot, cross, norm, dist, polyNormal, polyCentroid, polyArea3D, screenToPlane, worldToCamera, projectPoint, splitPolygonByPlane, convexOutline } from './math3d.js';
-import { BEND_FACE_BUDGET, compilePlanarTimeline, compilePlanarStep, computeSnapPoints, computeAngleBisectorTargets, getScaleTicks, analyzeLineFoldSides, createInitialPaper, paperAreaBySide, findHeldFace, reachPinchedPaper, foldsAsFarAs, sheetsLiftedWith, bodyBehind, sheetsEndingAt, twinGap, bodiesAtTip, bodiesBeside, tipAxis, wanderingCreases, sheetsBoundTo, seekFoldVariants, seekPairVariants, foldWithPile, isFlatPaper, analyzeGrabPoint, suggestGrabLayer, listSheetsAt, sheetAndCovers, sheetsOverlap, findUnfoldTargetForUV, uvPolyCentroid, withoutStep, foldedLast, stepsWithout, stepsWith, ridgesOfSheet, otherPlies, endOfBox } from './planarEngine.js';
+import { BEND_FACE_BUDGET, compilePlanarTimeline, compilePlanarStep, computeSnapPoints, computeAngleBisectorTargets, getScaleTicks, analyzeLineFoldSides, createInitialPaper, paperAreaBySide, findHeldFace, reachPinchedPaper, foldsAsFarAs, sheetsLiftedWith, bodyBehind, sheetsEndingAt, twinGap, bodiesAtTip, bodiesBeside, tipAxis, wanderingCreases, sheetsBoundTo, sheetsGoneAlong, turnsPage, seekFoldVariants, seekPairVariants, foldWithPile, isFlatPaper, analyzeGrabPoint, suggestGrabLayer, listSheetsAt, sheetAndCovers, sheetsOverlap, findUnfoldTargetForUV, uvPolyCentroid, withoutStep, foldedLast, stepsWithout, stepsWith, ridgesOfSheet, otherPlies, endOfBox } from './planarEngine.js';
 import { ORIGAMI_CATALOG, PAPER_PRESETS } from './kinematicModels.js';
 import { renderOrigami3D, sheetsOverlap2D, drawDragBadge, renderCreasePattern2D, computeLayerThick, isScreenPointOccluded, distToSegmentSq2D, pick3DCreaseAtPoint, PAPER_PATTERNS } from './renderer3d.js';
 import { GifEncoder, createGifWorker } from './gifEncoder.js';
@@ -206,6 +206,7 @@ export function initOrigamiStudio() {
     dragBackOff: null, // where the hand has waited for the flap to stand: { x, y }
     dragTip: null, // which way the held tip runs: { S, uv, of, axis }
     dragOutOfReach: null, // creases the drag wanted to click into and could not reach: { keys, sheets, placed }
+    dragArrived: null, // the place where the paper went taut while the hand pulled on: { landing, sx, sy, key, placed }
     dragLimited: '', // 'taut' | 'blocked' when the paper stopped before the finger did
     dragBlocked: '', // 'cross' | 'collide' when real paper could not make the dragged fold
     dragHeldSpot: null, // the pinched corner itself in sheet coordinates
@@ -1858,6 +1859,7 @@ export function initOrigamiStudio() {
         swivel: 'Swivel Fold',
         reangle: 'Flap Turned',
         wall: 'Box Wall',
+        page: 'Page Turn',
       },
       ko: {
         valley: '계곡 접기',
@@ -1874,6 +1876,7 @@ export function initOrigamiStudio() {
         swivel: '회전 접기',
         reangle: '날개 각도 바꾸기',
         wall: '상자 벽 세우기',
+        page: '날개 넘기기',
       },
     };
   }
@@ -1882,6 +1885,18 @@ export function initOrigamiStudio() {
   function namedFold(step, kind) {
     const { en, ko } = toolNames();
     return { ...step, label: en[kind], labelEn: en[kind], labelKo: ko[kind], technique: en[kind], techniqueEn: en[kind], techniqueKo: ko[kind] };
+  }
+
+  /** A flap that goes over along the ridge it hangs on is turned like a page: nothing new is folded there, at no angle either. */
+  function namedAsTurn(step, base, moving) {
+    if (!step.heldUV || step.way || step.pull || !(step.type === 'valley' || step.type === 'mountain')) return step;
+    const isTurn = turnsPage(base, step, moving), named = namedFold(step, isTurn ? 'page' : step.type), { techniqueEn: en, techniqueKo: ko } = named;
+    if (isTurn === (step.techniqueEn === toolNames().en.page)) return step;
+    const angles = ['snapAngle45', 'snapAngle22', 'snapAngleTip', 'snapAngle90'].flatMap(k => [UI_STRINGS.en[k], UI_STRINGS.ko[k]]);
+    for (const key of ['label', 'labelEn', 'labelKo']) {
+      if (step[key]) named[key] = step[key].replace(step.techniqueEn, en).replace(step.techniqueKo, ko).split(' · ').filter(word => !angles.includes(word)).join(' · ');
+    }
+    return named;
   }
 
   /** The name of a fold made on both halves of the paper, after the `one` on the first half. */
@@ -1934,6 +1949,7 @@ export function initOrigamiStudio() {
       syncUI();
       return false;
     }
+    if (lastCompiled && !keepRedo) Object.assign(step, namedAsTurn(step, sheetBefore(state.freeSteps.length - 1), lastCompiled.movingBase));
     // (one who folds by hand sees the other sheets come along: that need not be said each time)
     if (lastCompiled?.physicsNote && !(alreadyFolded && joinedTold)) {
       joinedTold = true;
@@ -5977,6 +5993,16 @@ export function initOrigamiStudio() {
       followFinger();
       return;
     }
+    /** Held fast right beside a place it fits in, the paper has arrived there: only the hand went on too far. */
+    const settleBeside = (there) => {
+      Object.assign(state, { lastSnapId: snappedTo, dragAngleSnap: snappedAt });
+      foldPinchedPaper(there.sx, there.sy, w, h, there.landing, true, without);
+      state.dragArrived = { ...there, key, placed: state.dragPlaced };
+    };
+    if (state.dragPlaced && state.dragArrived?.key === key && state.dragArrived.placed === state.dragPlaced) {
+      settleBeside(state.dragArrived);
+      return;
+    }
     if (!state.dragLiveCompiled || state.dragLiveKey !== key || !state.dragPlaced) {
       const base = state.compiledPlanar.finalState;
       const wasLimited = !!state.dragPlaced?.limited;
@@ -6038,6 +6064,17 @@ export function initOrigamiStudio() {
         }
         return false;
       };
+      /** The place right beside this landing that the sheets in the hand reach, if there is one to click into. */
+      const besideTaut = (landing) => {
+        const at = projectPoint(worldToCamera(landing, lastCam), w, h);
+        state.lastSnapId = snappedTo;
+        const aim = takeAim(landing, at.x, at.y, w, h, { pxScale, landScale: paperPixelScale(landing, w, h), faces, snapRadius, hurry, ownWay, radius: paperBounds.radius, without });
+        state.lastSnapId = snapId;
+        const f = aim.id && aim.landing && creaseTo(aim.landing), step = f && buildAt(f, f.radius).step;
+        if (!f || reachPinchedPaper(base, plainStep(step), tip, sub(tip, scale(f.u, f.radius * 2)), sheetNormal).limited || compilePlanarStep(base, step).blocked) return null;
+        const there = projectPoint(worldToCamera(aim.landing, lastCam), w, h);
+        return { landing: aim.landing, sx: there.x, sy: there.y };
+      };
       /** Where the paper lies double and one ply cannot go alone, the hand has both of them: { got } or { pocket }. */
       const takeBothPlies = () => {
         const mates = heldUV && !tilt ? otherPlies(base, sheetInHand(base.faces).map(f => base.faces.indexOf(f))) : [];
@@ -6075,6 +6112,15 @@ export function initOrigamiStudio() {
         const took = state.dragSheets && [state.dragTook?.all, state.dragTook?.own].includes(state.dragSheets) ? state.dragTook : null;
         if (took) state.dragSheets = took.own;
         let got = reach();
+        // What goes up with the flap anyway the hand has between its fingers, too: pulled along by a corner it would draw the crease askew
+        const along = got.limited && heldUV && !tilt && !ending?.length ? sheetsGoneAlong(base, plainStep(buildAt(fold, fold.radius).step), tip, got.landing) : [];
+        if (along.length) {
+          const alone = got, own = state.dragSheets || [];
+          state.dragSheets = [...own, ...along];
+          got = reach();
+          if (got.limited && missBy(got) > missBy(alone) - 1) [got, state.dragSheets] = [alone, own];
+          else state.dragTook = { all: state.dragSheets, own };
+        }
         if (took && got.limited && missBy(got) > farShort) {
           if (reachesAnother()) {
             followFinger();
@@ -6123,6 +6169,11 @@ export function initOrigamiStudio() {
         if (got.limited && !pocket) {
           if (isSnapped) {
             followFinger();
+            return;
+          }
+          const arrived = !state.dragAltFree && !slid && !tilt ? besideTaut(got.landing) : null;
+          if (arrived) {
+            settleBeside(arrived);
             return;
           }
           limited = 'taut';
@@ -7862,19 +7913,23 @@ export function initOrigamiStudio() {
     if (!ends.length) return null;
     const { x: atX, y: atY, z: atZ = 0 } = ends.reduce((m, p) => (off(p) < off(m) ? p : m)), spot = v3(atX, atY, atZ), isCovered = coverTest(faces, viewSign);
     // The first bit of a pull is not very straight: which of the corners that end there has an edge, or its middle, along it?
+    const offWay = (d) => (Math.acos(Math.max(-1, Math.min(1, dot(d, way)))) * 180) / Math.PI;
+    const edgesAt = ({ pts }, i) => [1, pts.length - 1].map(k => pts[(i + k) % pts.length]).map(q => norm(v3(q.x - atX, q.y - atY, 0)));
+    const cornerAt = ({ pts }) => pts.findIndex(p => Math.hypot(p.x - atX, p.y - atY) < 0.01);
     const inside = listSheetsAt(faces, spot, viewSign).flatMap((u, n) => {
-      const { pts } = faces[u.face], i = n && u.corner ? pts.findIndex(p => Math.hypot(p.x - atX, p.y - atY) < 0.01) : -1;
+      const i = n && u.corner ? cornerAt(faces[u.face]) : -1;
       if (i < 0 || isTipSeen(faces[u.face], spot, isCovered)) return [];
-      const [e1, e2] = [pts[(i + 1) % pts.length], pts[(i + pts.length - 1) % pts.length]].map(q => norm(v3(q.x - atX, q.y - atY, 0)));
-      const ways = [e1, e2, norm(add(e1, e2))].map((d, k) => ({ d: k > 1 ? way : d, off: (Math.acos(Math.max(-1, Math.min(1, dot(d, way)))) * 180) / Math.PI + (k > 1 ? 15 : 0) }));
+      const [e1, e2] = edgesAt(faces[u.face], i);
+      const ways = [e1, e2, norm(add(e1, e2))].map((d, k) => ({ d: k > 1 ? way : d, off: offWay(d) + (k > 1 ? 15 : 0) }));
       // (the hand may as well mean to open the flap: then the corner has to lie clearly better)
       const good = ways.filter(q => q.off < (opens < 45 ? opens - 15 : 42)).sort((p, q) => p.off - q.off);
       return good.length ? [{ u, n, ways: good.map(q => q.d), off: good[0].off }] : [];
     }).sort((p, q) => Math.round((p.off - q.off) / 12) || p.n - q.n).slice(0, 4);
     if (!inside.length) return null;
-    const held = goesOver || !a ? holdsFast(base, grab, way, radius) : null;
-    // (a whole pile is folded over from its rim, though)
-    if (held && !held.isTaut && !(held.isAll && (!goesOver || goesOnBehind(faces, grab.pt, way.x, way.y)))) return null;
+    const held = goesOver || !a ? holdsFast(base, grab, way, radius) : null, isFree = (q) => !!q && !q.isTaut && !(q.isAll && (!goesOver || goesOnBehind(faces, grab.pt, way.x, way.y)));
+    // (a whole pile is folded over from its rim, though; and the corner in the hand may just as well be led along its own edge)
+    const own = a ? -1 : cornerAt(grab.face);
+    if (isFree(held) || (own >= 0 && edgesAt(grab.face, own).some(d => offWay(d) < 42 && isFree(holdsFast(base, grab, d, radius))))) return null;
     // (and far from that corner the edge itself is meant, unless it hardly gives)
     if (held && off(spot) > near && held.gives > 0.4) return null;
     let tries = 14; // (nobody waits for the paper in the hand)
@@ -7901,7 +7956,9 @@ export function initOrigamiStudio() {
     const step = { type: foldDir, foldDir, p1: [p1.x, p1.y], p2: [p2.x, p2.y], side: 1, angleDeg: 180, layerScope: isBack ? 'bottom' : 'top', targetLayer: layer, heldUV: [uv.u, uv.v] };
     const mates = sheetsLiftedWith(base, step, pt, scale(way, -1), q, { byEdge: !!edge }), areaOf = (list) => list.reduce((sum, f) => sum + polyArea3D(f.pts), 0);
     const lifted = new Set([step.heldUV, ...mates].map(m => faces[findHeldFace(faces, m)]).filter(Boolean)), far = radius * 0.6;
-    const { limited, landing } = reachPinchedPaper(base, { ...step, heldWith: mates }, pt, add(pt, scale(way, far)));
+    const reachWith = (list) => reachPinchedPaper(base, { ...step, heldWith: list }, pt, add(pt, scale(way, far))), alone = reachWith(mates);
+    // (what goes up with it on the way does not hold it back)
+    const along = alone.limited ? sheetsGoneAlong(base, { ...step, heldWith: mates }, pt, alone.landing) : [], { limited, landing } = along.length ? reachWith([...mates, ...along]) : alone;
     return { isAll: areaOf([...lifted]) > areaOf(faces) * 0.7, isTaut: !!limited, gives: Math.hypot(landing.x - pt.x, landing.y - pt.y) / far };
   }
 
@@ -9755,6 +9812,7 @@ export function initOrigamiStudio() {
       showToast(t(blockedToastKey(refused, step.type)), 2800);
       return false;
     }
+    Object.assign(state.freeSteps[index], namedAsTurn(state.freeSteps[index], sheetBefore(index), state.compiledPlanar?.compiledSteps?.[index]?.movingBase));
     state.freeRedo = [];
     state.playing = false;
     state.playPos = state.freeSteps.length;
