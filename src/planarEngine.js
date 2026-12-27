@@ -2246,10 +2246,15 @@ function stackRules(faces) {
  * every sheet is followed along a short cut across both ridges, from fold to fold, until it leaves
  * the cut: how it is joined there is what must be possible.
  */
-function closeStackRules(faces, rules = stackRules(faces)) {
+export function closeStackRules(faces, rules = stackRules(faces)) {
   const { edges, pieces, coplanar } = rules, HALF = 0.025;
   const folds = edges.filter(r => r.si === r.sj && r.len > 0.05);
+  const cuts = new Set();
   const cutAt = (r, X) => {
+    // (in a rolled up sheet many ridges lie side by side, and meet the others at the same spots)
+    const at = [X, r.m, r.n].flatMap(p => [p.x, p.y, p.z]).map(v => Math.round(v * 1e6)).join();
+    if (cuts.has(at)) return;
+    cuts.add(at);
     const sideOf = [0, 1], meet = [];
     for (const q of edges) {
       const turn = dot(cross(q.d, r.m), r.n);
@@ -2301,6 +2306,13 @@ function closeStackRules(faces, rules = stackRules(faces)) {
         if (gap > 5e-4 && gap < HALF * 0.8) cutAt(r, add(r.a, scale(r.d, t)));
       }
     }
+  }
+  for (const kind of ['through', 'nests', 'swaps']) {
+    const known = new Set();
+    rules[kind] = rules[kind].filter((r) => {
+      const rule = r.join();
+      return !known.has(rule) && known.add(rule);
+    });
   }
   return rules;
 }
@@ -2364,7 +2376,8 @@ function settleSheets(faces, loose, above = [], accept = null, rules = orderRule
   const unitOf = faces.map(() => null);
   for (const u of waiting) for (const i of u.members) unitOf[i] = u;
   for (const check of checks) {
-    const involved = [...new Set(check.r.map(i => unitOf[i]).filter(Boolean))];
+    const involved = [];
+    for (const i of check.r) if (unitOf[i] && !involved.includes(unitOf[i])) involved.push(unitOf[i]);
     if (involved.length === 1) involved[0].own.push(check);
     else for (const u of involved) for (const v of involved) if (u !== v) u.tied.add(v);
   }
@@ -2398,9 +2411,18 @@ function settleSheets(faces, loose, above = [], accept = null, rules = orderRule
     const q = Math.max(...check.r.map(i => turn[i]));
     if (q >= 0) due[q].push(check);
   }
-  const joinedTo = faces.map(() => []);
-  for (const [i, j] of rules.flat) { joinedTo[i].push(j); joinedTo[j].push(i); }
+  // Which faces is a unit joined to, and which ones does it cover (1, or -1; 0: not looked at yet)?
+  const joins = queue.map(() => new Uint8Array(faces.length)), covers = queue.map(() => new Int8Array(faces.length));
+  for (const [i, j] of rules.flat) {
+    if (turn[i] >= 0) joins[turn[i]][j] = 1;
+    if (turn[j] >= 0) joins[turn[j]][i] = 1;
+  }
+  const isCovering = (q, i) => (covers[q][i] ||= queue[q].some(j => sheetsOverlap(faces[i].pts, faces[j].pts)) ? 1 : -1) > 0;
   const rank = faces.map(() => 0);
+  let stale = 0; // (from this slot on the ranks have to be written anew)
+  const rankSheets = () => {
+    for (; stale < slots.length; stale++) for (const i of slots[stale].members) rank[i] = stale;
+  };
   let budget = 6000;
   // Returns true, or which of the earlier sheets are to blame: the search goes straight back to
   // the last of those instead of reshuffling sheets that have nothing to do with the problem
@@ -2415,8 +2437,8 @@ function settleSheets(faces, loose, above = [], accept = null, rules = orderRule
       if (k > 0 && slots[k - 1].rests) gap++;
       if (order[q].gaps[gap]) tries.push({ k, off: wish < lo ? lo - wish + 0.01 : (wish > hi ? wish - hi + 0.01 : 0) });
       // Carrying on from a sheet that is already there keeps both at one height
-      if (k < slots.length && slots[k].members.some(i => members.some(j => joinedTo[j].includes(i)))) {
-        const inWay = slots[k].members.filter(i => members.some(j => sheetsOverlap(faces[i].pts, faces[j].pts)));
+      if (k < slots.length && slots[k].members.some(i => joins[q][i])) {
+        const inWay = slots[k].members.filter(i => isCovering(q, i));
         if (!inWay.length) tries.push({ k, join: true, off: -1 });
         else blameSheets(inWay);
       }
@@ -2431,12 +2453,14 @@ function settleSheets(faces, loose, above = [], accept = null, rules = orderRule
           : (wish > lo + 1e-6 && wish < hi - 1e-6 ? wish : (lo + hi) / 2)));
         slots.splice(k, 0, { at, members: [...members] });
       }
-      slots.forEach((s, r) => s.members.forEach(i => { rank[i] = r; }));
+      stale = Math.min(stale, k);
+      rankSheets();
       const hit = due[q].find(({ r, broken }) => broken(rank, r));
       const rest = hit || place(q + 1);
       if (rest === true) return true;
       if (join) slots[k].members.length -= members.length;
       else slots.splice(k, 1);
+      stale = Math.min(stale, k);
       if (hit) blameSheets(hit.r);
       else if (!rest[q]) return rest;
       else rest.forEach((b, i) => { if (b) blame[i] = 1; });
@@ -3750,18 +3774,23 @@ const uvTurn = ({ uvs }) => Math.sign(uvs.reduce((sum, p, i) => { const q = uvs[
  * flap slid into a pocket where it lands ('tuck'). Only ways that take the same sheets and that real
  * paper can go. Returns [{ way, step, compiled }].
  */
-export function foldVariants(baseState, step) {
+export const foldVariants = (baseState, step) => [...seekFoldVariants(baseState, step)].filter(Boolean);
+
+/** foldVariants, one attempt after the other: in a thick stack each may take a while. Yields null for a way that does not go. */
+export function* seekFoldVariants(baseState, step) {
   const { faces } = baseState;
-  if ((step.type !== 'valley' && step.type !== 'mountain') || step.planeNormal || Math.abs(step.angleDeg ?? 180) < 179 || !isFlatPaper(faces)) return [];
+  if ((step.type !== 'valley' && step.type !== 'mountain') || step.planeNormal || Math.abs(step.angleDeg ?? 180) < 179 || !isFlatPaper(faces)) return;
   const sheet = flatSheets(faces);
   const taken = (compiled) => new Set(poseOf(compiled.evaluate, 1).filter(f => f.moving).map(f => sheet[findHeldFace(faces, middleOfFace(f))]));
   const plain = compilePlanarStep(baseState, step);
-  if (plain.blocked) return [];
+  if (plain.blocked) return;
   const own = taken(plain), same = (compiled) => { const s = taken(compiled); return s.size === own.size && [...s].every(i => own.has(i)); };
-  const out = [];
+  const found = new Set();
   const attempt = (way, type, isRight = () => true, how = {}) => {
     const made = { ...step, type, foldDir: step.type, ...how }, compiled = compilePlanarStep(baseState, made);
-    if (!compiled.blocked && same(compiled) && isRight(compiled)) out.push({ way, step: made, compiled });
+    if (compiled.blocked || !same(compiled) || !isRight(compiled)) return null;
+    found.add(way);
+    return { way, step: made, compiled };
   };
   if (own.size > 1) {
     // Where its sheets hang together all around the crease the tip is closed: pushing that in is a sink
@@ -3777,10 +3806,10 @@ export function foldVariants(baseState, step) {
         id[root(sheet[i])] = root(sheet[j]);
       }
     }));
-    attempt('inside', isClosed ? 'sink' : 'insideReverse');
-    attempt('outside', 'outsideReverse');
-    if (own.size === 2) attempt('squash', 'squash');
-    if (own.size < 4 && !out.some(v => v.way === 'squash')) attempt('squash', 'squash', undefined, { spread: true });
+    yield attempt('inside', isClosed ? 'sink' : 'insideReverse');
+    yield attempt('outside', 'outsideReverse');
+    if (own.size === 2) yield attempt('squash', 'squash');
+    if (own.size < 4 && !found.has('squash')) yield attempt('squash', 'squash', undefined, { spread: true });
   }
   // Slid into a pocket in one piece: every sheet turns the same way, and paper that lay still is under
   // the flap and hides some of it
@@ -3792,8 +3821,7 @@ export function foldVariants(baseState, step) {
     return turns.size === 1 && lies.some((f, i) => f.moving && [1, -1].every(way => lies.some((g, j) => !g.moving
       && (at[j].layer - at[i].layer) * way > 0 && convexOverlapXY(f.pts, g.pts, 0.06))));
   };
-  if (step.type === 'valley' && !out.some(v => v.way === 'inside')) attempt('tuck', 'tuck', isTuckedIn);
-  return out;
+  if (step.type === 'valley' && !found.has('inside')) yield attempt('tuck', 'tuck', isTuckedIn);
 }
 
 /**

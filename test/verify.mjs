@@ -2,7 +2,7 @@ import fs from 'fs';
 import { ORIGAMI_CATALOG } from '../src/kinematicModels.js';
 import { compilePlanarTimeline, compactLayers, computeSnapPoints, computeAngleBisectorTargets, getScaleTicks, analyzeLineFoldSides, compilePlanarStep, createInitialPaper, estimateBendRadius, bendTipOffset, paperAreaBySide, suggestGrabLayer, analyzeGrabPoint, findUnfoldTargetForUV,
   findHeldFace, reachPinchedPaper, limitFoldReach, sheetsLiftedWith, sheetsBoundTo, paperPassesThroughItself, coversStandingFlap, stackOrderBroken, listSheetsAt, sheetAndCovers, withoutStep, foldedLast, stepsWithout, stepsWith, sheetsOverlap, isFlatPaper,
-  bodiesAtTip, bodiesBeside, foldVariants, ridgesOfSheet, wanderingCreases, tipAxis, otherPlies, endOfBox } from '../src/planarEngine.js';
+  bodiesAtTip, bodiesBeside, closeStackRules, foldVariants, ridgesOfSheet, wanderingCreases, tipAxis, otherPlies, endOfBox } from '../src/planarEngine.js';
 import { localizeModel } from '../src/i18n.js';
 import { GifEncoder, buildGifWorkerSource } from '../src/gifEncoder.js';
 import { analyzeCreasePatternKawasaki, buildFoldFileObject, parseFoldFileText, hitTestCrease2D } from '../src/origamiAnalysis.js';
@@ -2795,6 +2795,21 @@ console.log('\n=== 33. Fold by Hand: Pinch, Align, Swing, Rub, Turn & Carry-Alon
     }
   }
   assert(owner.size > 100, '33j: bundle modules scanned');
+  // ...but on the bare page each module only has what it imports itself
+  const bare = new Map([...new Set(owner.values())].map(rel => [rel, fs.readFileSync(new URL(`../${rel}`, import.meta.url), 'utf8').replace(/\/\*[\s\S]*?\*\/|(^|[^:'"`\\])\/\/.*$/gm, '$1')]));
+  let lent = 0;
+  for (const [rel, src] of bare) {
+    const gets = new Set([...src.matchAll(/^import\s*\{([^}]*)\}/gm)].flatMap(m => m[1].split(',').map(q => q.trim().split(/\s+as\s+/).pop())));
+    for (const [name, from] of owner) {
+      if (from === rel) continue;
+      const word = name.replace(/\$/g, '\\$&'), isMade = `function\\*? ${word}\\(`;
+      if (!new RegExp(`(?<![\\w$.'"\`-])${word}\\(`).test(src.replace(new RegExp(isMade, 'g'), ''))) continue;
+      const isOwn = new RegExp(`${isMade}|[ ({,]${word} = (?:async )?(?:function|\\([^)]*\\) =>|[\\w$]+ =>)`).test(src);
+      assert(gets.has(name) || isOwn, `33j: ${rel} calls ${name}() of ${from} without importing it`);
+      lent++;
+    }
+  }
+  assert(lent > 100, `33j: ${lent} functions taken from other modules`);
   console.log(`  [OK] Pinch, align, swing, rub and turn verified; ${carried} catalogue steps can be carried through by hand`);
 }
 
@@ -4902,6 +4917,32 @@ console.log('\n=== 53. A Flap Folded Back Upon Itself ===');
   }
   assert(near(standsAbove(p(0), p(-1), p(0, 0.7)), 90), '53c: only the way across the crease counts');
   console.log('  [OK] Resting there folds the end back, waiting stands the flap up');
+}
+
+console.log('\n=== 54. A Thick Roll Is Worked Out as Quickly as Any Paper ===');
+{
+  // Folded in half three times and rolled up, each turn a hair wider: many ridges lie side by side then,
+  // and what goes for one of them is not to be looked at again for each of the others
+  const steps = [], fold = (p1, p2, side) => steps.push({ type: 'valley', p1, p2, side, angleDeg: 180, layerScope: 'all' });
+  const lowest = () => Math.min(...compilePlanarTimeline({}, steps).finalState.faces.flatMap(f => f.pts.map(p => p.y)));
+  for (const y of [0, 0.5, 0.75]) fold([-1.5, y], [1.5, y], -1);
+  let x = -1;
+  for (let i = 0; i < 4; i++) fold([x += 0.22 + i * 0.008, -1.5], [x, 1.5], 1);
+  const { finalState: roll, compiledSteps } = compilePlanarTimeline({}, steps), y = lowest();
+  assert(roll.faces.length === 40 && compiledSteps.every(c => !c.blocked) && Math.abs(y - 0.75) < 1e-6, `54a: the strip is rolled up (${roll.faces.length} faces)`);
+  // The corner of the roll can go in between its sheets or around them, which used to take the better part of a minute
+  const ways = [], since = performance.now();
+  for (const side of [1, -1]) ways.push(...foldVariants(roll, { type: 'valley', p1: [x, y + 0.2], p2: [x + 0.3, y], side, angleDeg: 180, layerScope: 'all' }));
+  const took = Math.round(performance.now() - since);
+  assert(took < 8000, `54b: found soon (${took} ms)`);
+  assert(ways.length >= 2, `54b: it goes in between and around (${ways.map(q => q.way)})`);
+  const counts = [roll, ...ways.map(q => q.compiled.endState)].map(({ faces }) => {
+    const rules = closeStackRules(faces), all = ['through', 'nests', 'swaps'].flatMap(kind => rules[kind].map(r => `${kind} ${r}`));
+    assert(new Set(all).size === all.length, `54c: no rule is there twice (${all.length} for ${faces.length} faces)`);
+    return all.length;
+  });
+  assert(Math.max(...counts) < 40000, `54c: rules ${counts}`);
+  console.log(`  [OK] The corner of a roll of ${roll.faces.length} faces folds ${ways.length} other ways, found with ${Math.max(...counts)} rules`);
 }
 
 console.log(`\nSUMMARY: ${passed} passed, ${failed} failed`);
