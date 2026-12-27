@@ -1274,8 +1274,8 @@ let softCanvas = null;
  * made small and enlarged, which takes a fraction of the time, and is a shadow's, which every browser has.
  */
 function fillSoftly(ctx, outlines, sigma, color, alpha) {
-  softCanvas ||= createTexCanvas(256);
-  if (!softCanvas) return;
+  if (!softCanvas && typeof document === 'undefined') return;
+  softCanvas ||= document.createElement('canvas');
   const { width: cw, height: ch } = ctx.canvas, m = ctx.getTransform(), edge = sigma * 3 + 2;
   let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
   for (const pts of outlines) {
