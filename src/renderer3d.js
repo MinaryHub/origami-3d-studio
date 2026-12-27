@@ -771,6 +771,37 @@ export function sheetsOverlap2D(A, B) {
 }
 
 /**
+ * Where does a small box go that belongs to the paper but must not lie over a corner to be pinched? At `at` if
+ * that is beside the paper, else below or above it; where it does not fit there, to the side of the tip in
+ * its way. `gap`: so many px it keeps off the paper, fewer if there is no room for that. Returns { x, y }.
+ */
+export function placeBesidePaper(sheets, { w, h }, at, { left, right, top, bottom, gap = 14 }) {
+  const all = sheets.flatMap(it => it.scrPts), within = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+  const [x0, x1, y0, y1] = [[Math.min, 'x'], [Math.max, 'x'], [Math.min, 'y'], [Math.max, 'y']].map(([m, c]) => all.reduce((v, q) => m(v, q[c]), m === Math.min ? Infinity : -Infinity));
+  const put = (x, y) => ({ x: within(x, left, right - w), y: within(y, top, bottom - h) });
+  const roomTo = (q) => Math.max(x0 - q.x - w, q.x - x1, y0 - q.y - h, q.y - y1);
+  const middle = (x0 + x1 - w) / 2, spots = [put(at.x, at.y), put(middle, y1 + gap), put(middle, y0 - gap - h)];
+  const free = spots.find(q => roomTo(q) >= Math.min(12, gap - 10));
+  if (free || !all.length) return free || spots[0];
+  for (const off of [gap, gap * 0.75, gap * 0.5, gap * 0.25]) {
+    for (const { y } of [spots[2], spots[1]]) {
+      // How wide is the paper at that height?
+      const [lo, hi] = [y - off, y + h + off];
+      let from = Infinity, to = -Infinity;
+      for (const { scrPts: P } of sheets) P.forEach((a, i) => {
+        const b = P[(i + 1) % P.length], [k0, k1] = Math.abs(b.y - a.y) < 1e-6 ? (a.y > lo && a.y < hi ? [0, 1] : [1, 0])
+          : [(lo - a.y) / (b.y - a.y), (hi - a.y) / (b.y - a.y)].sort((p, q) => p - q);
+        if (Math.max(0, k0) > Math.min(1, k1)) return;
+        for (const k of [Math.max(0, k0), Math.min(1, k1)]) [from, to] = [Math.min(from, a.x + (b.x - a.x) * k), Math.max(to, a.x + (b.x - a.x) * k)];
+      });
+      const x = [to + off, from - off - w].find(v => v >= left && v <= right - w);
+      if (x !== undefined) return { x, y };
+    }
+  }
+  return spots.reduce((m, q) => (roomTo(q) > roomTo(m) ? q : m));
+}
+
+/**
  * Topological plane-aware painter's sort (back-to-front).
  * Uses exact 2D SAT overlap filtering + parallel-layer priority + camera-space plane tests.
  */
@@ -3610,23 +3641,9 @@ function drawFreeStudioOverlay(ctx, width, height, cam, overlay, isDark, layerTh
     const tw = ctx.measureText(lbl).width;
     const bw = tw + 22, bh = 28;
     const { top = 54, bottom = height - 56 } = pullHandle.room || {};
-    const clampX = (x) => Math.min(width - bw - 10, Math.max(10, x));
-    const clampY = (y) => Math.min(bottom - bh, Math.max(top, y));
-    let bx = clampX(sp.x - bw * 0.5), by = clampY(sp.y - bh * 0.5);
-    if (pullHandle.at) ({ x: bx, y: by } = pullHandle.at); // held: it stays put while the paper opens
-    else {
-      // Beside the paper if there is room, else below or above: never over a corner to be pinched
-      const all = paperItems.flatMap(it => it.scrPts);
-      const [x0, x1] = [Math.min(...all.map(q => q.x)), Math.max(...all.map(q => q.x))];
-      const [y0, y1] = [Math.min(...all.map(q => q.y)), Math.max(...all.map(q => q.y))];
-      const covers = () => bx < x1 + 4 && bx + bw > x0 - 4 && by < y1 + 4 && by + bh > y0 - 4;
-      const { gap = 14 } = pullHandle;
-      for (const [x, y] of [[(x0 + x1 - bw) / 2, y1 + gap], [(x0 + x1 - bw) / 2, y0 - gap - bh]]) {
-        if (!covers()) break;
-        bx = clampX(x);
-        by = clampY(y);
-      }
-    }
+    // (held it stays put while the paper opens)
+    const { x: bx, y: by } = pullHandle.at || placeBesidePaper(paperItems, { w: bw, h: bh }, { x: sp.x - bw * 0.5, y: sp.y - bh * 0.5 },
+      { left: 10, right: width - 10, top, bottom, gap: pullHandle.gap });
 
     ctx.fillStyle = isHot
       ? '#cf4436'

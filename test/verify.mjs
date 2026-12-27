@@ -10,7 +10,7 @@ import { dist, polyNormal, dot, sub, cross, rotationAbout, rotateAroundAxis, bui
 import { encodeWorkShareHash, decodeWorkShareHash, parseWorkJsonText, undoDepth } from '../src/studioStorage.js';
 import { buildCreasePatternSvg, renderInstructionSheetCanvas } from '../src/studioExporters.js';
 import { extractStepPracticeGuides, matchStrokeToPracticeGuides, extractPracticeCornerHint, matchCornerDragToPracticeGuides } from '../src/practiceMode.js';
-import { PAPER_PATTERNS, computeLayerThick, renderOrigami3D, pick3DCreaseAtPoint, sheetsOverlap2D, lineOverSheets, isScreenPointOccluded } from '../src/renderer3d.js';
+import { PAPER_PATTERNS, computeLayerThick, renderOrigami3D, pick3DCreaseAtPoint, sheetsOverlap2D, lineOverSheets, placeBesidePaper, isScreenPointOccluded } from '../src/renderer3d.js';
 import {
   PAPER_MATERIALS, getPaperMaterial, createSpringState, stepDampedSpring,
   computeSpringbackDeg, applyCreaseMemoryRelief, OrigamiXPBDSolver, solveInextensibleDeform,
@@ -3836,6 +3836,27 @@ console.log('\n=== 40. Folding by Eye, and Letting Go Without a Jolt ===');
   const piece = (x0, y0, x1, y1) => ({ scrPts: [{ x: x0, y: y0 }, { x: x1, y: y0 }, { x: x1, y: y1 }, { x: x0, y: y1 }] });
   assert(sheetsOverlap2D(piece(0, 0, 50, 50), piece(40, 40, 90, 90)) && sheetsOverlap2D(piece(0, 0, 50, 50), piece(10, 10, 20, 20)), '40j: crossing or lying inside they do');
   assert(!sheetsOverlap2D(piece(0, 0, 50, 50), piece(50, 0, 90, 50)) && !sheetsOverlap2D(piece(0, 0, 50, 50), piece(60, 0, 90, 50)), '40j: side by side they do not');
+
+  // 40j2. The button on the paper keeps clear of the corners a finger takes
+  {
+    const box = { w: 112, h: 28 }, phone = { left: 10, right: 380, top: 121, bottom: 400, gap: 22 };
+    const offBy = (sheets, q, w = box.w) => Math.min(...sheets.flatMap(({ scrPts: P }) => P.flatMap((a, i) => Array.from({ length: 41 }, (_, k) => {
+      const b = P[(i + 1) % P.length], x = a.x + ((b.x - a.x) * k) / 40, y = a.y + ((b.y - a.y) * k) / 40;
+      return Math.hypot(Math.max(q.x - x, 0, x - q.x - w), Math.max(q.y - y, 0, y - q.y - box.h));
+    }))));
+    const shape = (...pts) => [{ scrPts: pts.map(([x, y]) => ({ x, y })) }];
+    const low = shape([100, 220], [200, 180], [300, 220], [290, 330], [110, 330]), tall = shape([196, 145], [285, 217], [294, 394], [96, 394], [107, 217]);
+    const free = placeBesidePaper(low, box, { x: 320, y: 240 }, { ...phone, right: 600 });
+    assert(free.x === 320 && free.y === 240, '40j2: beside the paper it stays where it is wanted');
+    const under = placeBesidePaper(low, box, { x: 320, y: 240 }, phone);
+    assert(under.y === 352 && Math.abs(under.x + 56 - 200) < 1, '40j2: without room there it goes below the paper');
+    const beside = placeBesidePaper(tall, box, { x: 320, y: 240 }, phone);
+    assert(beside.x >= 10 && beside.x + box.w <= 380 && beside.y >= 121 && beside.y + 28 <= 400 && offBy(tall, beside) > 21, '40j2: where the paper fills the screen it goes to the side of the tip');
+    const wide = placeBesidePaper(tall, { w: 149, h: 28 }, { x: 320, y: 240 }, phone);
+    assert(wide.x >= 10 && wide.x + 149 <= 380 && offBy(tall, wide, 149) > 9, '40j2: a longer name comes closer, but covers no corner either');
+    const all = placeBesidePaper(shape([0, 100], [390, 100], [390, 420], [0, 420]), box, { x: 320, y: 240 }, phone);
+    assert([all.x, all.y].every(Number.isFinite), '40j2: and where paper is everywhere it lies on it');
+  }
 
   // 40k. A crease that is shown ahead runs over the paper, not across the whole desk
   const seg = (a, b, sheets) => lineOverSheets({ x: a[0], y: a[1] }, { x: b[0], y: b[1] }, sheets, 10).map(p => [Math.round(p.x), Math.round(p.y)].join()).join(' ');
