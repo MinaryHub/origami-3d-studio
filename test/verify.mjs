@@ -18,12 +18,13 @@ import {
 import {
   materialPointAt, materialUVOnFace, sampleMaterialPath, sampleHandFrames, trackSpotPath, pickCarryCorner,
   carriedFraction, projectHandPath, closestOnHandPath, trackHandSwing, handPathSag, findPaperEdgeGrab, restingEdgeGrab, collectFlatPaperLines,
-  middleLineAlong, computeHandAlignTargets, snapStandingAngle, resolveHingeRelease, createCreaseRub,
+  middleLineAlong, computeHandAlignTargets, snapStandingAngle, staysUp, resolveHingeRelease, createCreaseRub,
   advanceCreaseRub, rubbedSpans, ridgeOnPaper, isRubMotion, HAND_HOME_PITCH, resolveTurnRelease, flickOver, deskVisibility,
   swingRouteGap, trackFlapOpening, HAND_OPEN_REST_MS, trackCarry, carriesOver, shareOfSwing, liesAlike, readFlapPull, coverTest, edgesMeetingAt, marksAcross,
   pullsOffPaper, pullsTipAside, landingsAhead, snapDoubt, cleanPullTolerance, paperOutlineAngles, settleSpin,
   trackHandRest, thirdLineAlong, middlesAlong, cornerHalves, slantLandings, mirrorLines, halvingSpots, halfBeside, twinCreases, slideReach, swingUnderHand,
   layOnTable, twinsOnSheet, hingeOfArc, endUnderHand, withoutDrift, wayOfCorner, askewOfSwing, widthAt,
+  trackStillness, asksWhereStill, standsAbove, HAND_BACK_REST_MS, HAND_BACK_STAY_MS, HAND_BACK_SURE_MS, HAND_BACK_STAND_MS,
 } from '../src/handFold.js';
 import { UI_STRINGS } from '../src/i18n.js';
 
@@ -2623,6 +2624,7 @@ console.log('\n=== 33. Fold by Hand: Pinch, Align, Swing, Rub, Turn & Carry-Alon
     assert(st > 0 && st < 180 && Math.abs(st - d) <= (st === 90 ? 8 : 5), `33c: standing angle ${d} -> ${st}`);
   }
   assert([75, 80, 100, 105].map(d => snapStandingAngle(d, 60)).join() === '90,90,90,90' && [75, 80, 100, 105].map(d => snapStandingAngle(d, 400)).join() === '75,80,100,105', '33c: the shorter the flap, the easier it stands upright');
+  assert(staysUp(90, false) && staysUp(30, false) && staysUp(150, false) && !staysUp(15, false) && !staysUp(165, false) && staysUp(15, true) && staysUp(165, true) && !staysUp(8, true), '33c: a flap that lay flat stays up only well off the table, one that stood already almost anywhere');
   assert(snapStandingAngle(70, 10) === 70 && snapStandingAngle(60, 10) === 60 && resolveHingeRelease({ deg: 76, startDeg: 180, held: true, px: 60 }) === 90, '33c: … but it can still be left leaning');
 
   // 33d. Paper lines up with edges, old creases and the middle of the sheet
@@ -4831,6 +4833,49 @@ console.log('\n=== 52. The Ends of a Box Go Up Between Its Walls ===');
   assert(!!found && near(found.out.y, 1) && near(found.high, 0.4) && found.isStraight && found.marks.length === 1 && near(found.marks[0], 0.3), `52h: ${JSON.stringify(found)}`);
   assert(!endOfBox(createInitialPaper(2, 2), 0, at, { x: 0, y: 1, z: 0 }) && !endOfBox(open, held, at, { x: 1, y: 0, z: 0 }), '52h: nothing on a flat sheet, nor straight at a wall');
   console.log('  [OK] Trays and boxes: the ends go up between the walls, the corners fold in');
+}
+
+console.log('\n=== 53. A Flap Folded Back Upon Itself ===');
+{
+  // The hand pulls a flap back and rests: when is it asked what the end lines up with there?
+  const [REST, STAY, SURE] = [HAND_BACK_REST_MS, HAND_BACK_STAY_MS, HAND_BACK_SURE_MS];
+  const asks = (moves, aside = true) => {
+    let still = null;
+    return moves.map(([now, x, y, letGo]) => {
+      still = trackStillness(still, x, y, now);
+      const near = asksWhereStill(still, x, y, now, { aside, letGo });
+      if (near) still.asked = { x, y, now, near };
+      return near;
+    });
+  };
+  const every = (ms, n, x = 0) => Array.from({ length: n }, (_, i) => [i * ms, x, 0]);
+  assert(asksWhereStill(null, 0, 0, 500) === 0 && asksWhereStill(null, 0, 0, 500, { letGo: true }) === 0, '53a: a hand that never moved asks nothing');
+  assert(asks(every(16, 60).map(([t], i) => [t, i * 5, 0])).every(q => !q), '53a: nor does a hand on its way');
+  for (const [aside, wait] of [[true, REST], [false, STAY]]) {
+    const rests = asks(every(10, 80), aside), first = rests.findIndex(q => q);
+    assert(first * 10 === wait && rests[first] === 0.5, `53a: at rest it does, and the end has to lie there closely (${first * 10} ms)`);
+    assert(rests.filter(q => q).length === 2 && rests.findIndex(q => q === 1) * 10 === wait + SURE, `53a: once more when it means to stay, then never again (${rests.filter(q => q)})`);
+  }
+  // A finger is never quite still, and may feel its way on
+  const trembles = asks(every(10, 80).map(([t], i) => [t, i % 2, (i % 3) * 0.5]));
+  assert(trembles.filter(q => q).length <= 8 && trembles.findIndex(q => q) * 10 === REST, `53b: a trembling finger rests all the same (${trembles.filter(q => q).length})`);
+  const creeps = asks([[0, 0, 0], [REST, 0, 0], [REST + 10, 2, 0], [REST + 60, 3, 0], [REST * 2, 3, 0], [REST * 2 + 5, 3, 0], [REST * 2 + 90, 3, 0]]);
+  assert(creeps.map(q => (q ? 1 : 0)).join() === '0,1,0,0,1,0,0', `53b: moved on a little it is asked again, but not all the time (${creeps})`);
+  // A flap that was only pulled half open and let go at once goes on opening
+  for (const [aside, ms, near] of [[true, 0, 0], [true, REST - 1, 0], [true, REST, 0.5], [true, REST + SURE, 1], [false, STAY - 1, 0], [false, STAY, 0.5], [false, 900, 1]]) {
+    assert(asks([[0, 0, 0], [500, 90, 0], [500 + ms, 90, 0, true]], aside).join() === `0,0,${near}`, `53b: let go after ${ms} ms, ${aside ? 'aside' : 'on its way'}`);
+  }
+  // (a flap on its old crease is left standing after 320 ms)
+  assert(REST < STAY && STAY + SURE < 320 && STAY + 700 < HAND_BACK_STAND_MS, '53b: there is time to let go before the flap stands');
+
+  // Held on there the flap stands, with its end above the place where it would lie folded back
+  const p = (x, y = 0, z = 0) => ({ x, y, z }), near = (a, b) => Math.abs(a - b) < 1e-6;
+  for (const [at, deg] of [[-1, 180], [0, 90], [0.5, 60], [1, 0], [1.4, 0], [-2, 180]]) {
+    const got = standsAbove(p(0), p(-1), p(at)), turned = standsAbove(p(3, 1), p(3, 2.5), p(3 + at, 1 - at * 1.5));
+    assert(near(got, deg) && near(turned, deg), `53c: the end above ${at}: ${got.toFixed(1)}°, ${turned.toFixed(1)}°`);
+  }
+  assert(near(standsAbove(p(0), p(-1), p(0, 0.7)), 90), '53c: only the way across the crease counts');
+  console.log('  [OK] Resting there folds the end back, waiting stands the flap up');
 }
 
 console.log(`\nSUMMARY: ${passed} passed, ${failed} failed`);

@@ -508,6 +508,45 @@ export function trackFlapOpening(track, { scr, x, y, deg, now, reach, drift = fa
   return gap > reach * 1.5 && (gap > 40 || askew > HAND_OPEN_CONE + 4) && !(drift && deg <= 12) && !(from && (track.led || 0) < 0.4 && track.way < 0.8) ? 'away' : '';
 }
 
+// ---------------------------------------------------------------------------
+// Pulling a flap back opens it, or folds its end back upon it: where the hand rests tells
+// ---------------------------------------------------------------------------
+
+/**
+ * Resting this long where the end of the flap lines up the hand means to fold it there. Straight on the way the
+ * flap opens it may as well have pulled it half open, to let it go at once: there it has to stay for longer.
+ */
+export const HAND_BACK_REST_MS = 100;
+export const HAND_BACK_STAY_MS = 220;
+/** So much later the end need not lie there quite as closely, */
+export const HAND_BACK_SURE_MS = 80;
+/** and after this long the flap shall stand. */
+export const HAND_BACK_STAND_MS = 1000;
+
+/** Since when has the hand been still, and where? It never is, quite: `slack` px do not count. */
+export function trackStillness(still, x, y, now, slack = 4) {
+  return still && Math.hypot(x - still.x, y - still.y) <= slack ? still : { x, y, at: now, asked: null };
+}
+
+/**
+ * Is it time to see what the flap lines up with where the hand is still? That takes a while, so not all the time:
+ * once it has rested there, again when it has moved on a little, once more when it means to stay, and when it
+ * lets go. `aside`: it is off the way the flap opens. Returns how close it has to be (1: about a fingertip), or 0.
+ * The caller notes what it `asked`: { x, y, now, near }.
+ */
+export function asksWhereStill(still, x, y, now, { aside = false, letGo = false } = {}) {
+  if (!still) return 0;
+  const { asked } = still, rested = now - still.at - (aside ? HAND_BACK_REST_MS : HAND_BACK_STAY_MS), near = rested >= HAND_BACK_SURE_MS ? 1 : 0.5;
+  const isNew = !asked || (Math.hypot(x - asked.x, y - asked.y) > 1.5 && now - asked.now >= HAND_BACK_REST_MS);
+  return rested >= 0 && (letGo || isNew || asked.near < near) ? near : 0;
+}
+
+/** At what angle (180 shut, 0 open) does a flap that turns about `foot`, and shut lies at `shut`, hold its end above `at`? */
+export function standsAbove(foot, shut, at) {
+  const way = sub(shut, foot), k = dot(sub(at, foot), way) / dot(way, way);
+  return 180 - (Math.acos(Math.max(-1, Math.min(1, k))) * 180) / Math.PI;
+}
+
 /** Do two sets of faces show the same folded paper: every spot in the same place, stacked alike? */
 export function liesAlike(a, b, tol = 0.012) {
   if (!a?.length || !b?.length) return false;
@@ -1131,6 +1170,12 @@ export function snapStandingAngle(deg, px = Infinity) {
   if (Math.abs(deg - 90) <= Math.max(8, Math.min(18, Math.atan2(18, px) * HF_DEG))) return 90;
   for (const a of [30, 45, 60, 120, 135, 150]) if (Math.abs(deg - a) <= 5) return a;
   return Math.max(15, Math.min(165, Math.round(deg / 5) * 5));
+}
+
+/** Held still, does a flap stay up there? One that lay flat has to be well off the table for that. */
+export function staysUp(deg, hasStood) {
+  const least = hasStood ? 12 : 22;
+  return deg > least && deg < 180 - least;
 }
 
 /** Which part of its way has a flap gone over by now (0..1), opening from `startDeg` or going down (to `maxDeg`)? */

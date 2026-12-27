@@ -3678,7 +3678,7 @@ function drawFreeStudioOverlay(ctx, width, height, cam, overlay, isDark, layerTh
     const tw = ctx.measureText(lbl).width;
     const bw = tw + 18, bh = 23;
     const bx = Math.min(width - bw - 8, Math.max(8, ptr.x - bw * 0.5));
-    const by = Math.max(10, ptr.y - rad - 30);
+    const by = unfoldHold.isBelow ? ptr.y + rad + 8 : Math.max(10, ptr.y - rad - 30);
     ctx.fillStyle = ringColor;
     roundRect(ctx, bx, by, bw, bh, 11.5);
     ctx.fill();
