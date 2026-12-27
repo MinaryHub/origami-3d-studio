@@ -4991,6 +4991,11 @@ console.log('\n=== 53. A Flap Folded Back Upon Itself ===');
   for (const [aside, ms, near] of [[true, 0, 0], [true, HAND_BACK_STOP_MS - 1, 0], [true, HAND_BACK_STOP_MS, 0.5], [true, HAND_BACK_STOP_MS + SURE, 1], [false, HAND_BACK_STOP_MS - 1, 0], [false, HAND_BACK_STOP_MS, 0.7], [false, STAY, 0.7], [false, HAND_BACK_STOP_MS + STAY, 1]]) {
     assert(asks([[0, 0, 0], [500, 90, 0], [500 + ms, 90, 0, true]], aside).join() === `0,0,${near}`, `53b: let go after ${ms} ms, ${aside ? 'aside' : 'on its way'}`);
   }
+  // Up to the old crease the end of a flap is taken there to be folded: hardly anybody lets go of a flap there that shall open
+  for (const [ms, near] of [[HAND_BACK_STOP_MS - 1, 0], [HAND_BACK_STOP_MS, 0.7], [HAND_BACK_STOP_MS + SURE, 1]]) {
+    const still = trackStillness(trackStillness(null, 0, 0, 0), 90, 0, 500);
+    assert(asksWhereStill(still, 90, 0, 500 + ms, { letGo: true, isPast: false }) === near, `53b: let go after ${ms} ms, no farther than the old crease`);
+  }
   assert(REST < STAY && STAY + SURE < HAND_STAND_MS && STAY + 700 < HAND_BACK_STAND_MS, '53b: there is time to let go before the flap stands');
 
   // The hand slowed down a little beside the place where it waits, or drifts off while it does: that is no new start

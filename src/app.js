@@ -4159,6 +4159,7 @@ export function initOrigamiStudio() {
   // ---- Fold a flap back upon itself ----
 
   let tryingOut = false; // (what is only tried for a moment makes no sound)
+  let foldingBack = false; // (the end of a flap that would open otherwise: it is taken to the places in reach, the lesser ones as well)
 
   /** Does the flap in the hand lie on the table and open, so that its end could be folded back upon it as well? */
   function mayFoldBack() {
@@ -4171,7 +4172,8 @@ export function initOrigamiStudio() {
   function asksFoldBack(sx, sy, w, h, letGo = false) {
     const { dragStill: still, dragClock: now, dragHinge: hg } = state;
     if (!(now - still?.at >= (letGo ? HAND_BACK_STOP_MS : HAND_BACK_REST_MS)) || !mayFoldBack()) return 0;
-    const [home, open] = [state.dragStart, state.dragHingeActive ? hg.path.samples[0].p : state.dragUnfoldArc.pair.unfolded].map(p => projectPoint(worldToCamera(p, lastCam), w, h));
+    const end = state.dragHingeActive ? hg.path.samples[0].p : state.dragUnfoldArc.pair.unfolded;
+    const [home, open] = [state.dragStart, end].map(p => projectPoint(worldToCamera(p, lastCam), w, h));
     const way = Math.hypot(open.x - home.x, open.y - home.y);
     const scr = state.dragHingeActive ? projectHandPath(hg.path, lastCam, w, h) : unfoldArcOnScreen(state.dragUnfoldArc, w, h);
     // (open is open, whether the hand has taken the corner there or the spot beside it that it holds)
@@ -4180,7 +4182,7 @@ export function initOrigamiStudio() {
     const { off } = readFlapPull({ home, ends: openSpots(home, open, w, h), ...pullOfHand(sx, sy, w, h) });
     // (that far from everywhere the flap passes on its way over the hand is somewhere else)
     const isOff = swingRouteGap(scr, sx, sy) > (withFinger() ? 30 : 22);
-    const near = asksWhereStill(still, sx, sy, now, { aside: isOff || off > 14, letGo });
+    const near = asksWhereStill(still, sx, sy, now, { aside: isOff || off > 14, letGo, isPast: isPastOldCrease(end, sx, sy, w, h) });
     return near && isOff ? 1 : near;
   }
 
@@ -4194,11 +4196,11 @@ export function initOrigamiStudio() {
     const foldAt = (x, y, near) => {
       const p = screenToPlane(x, y, w, h, lastCam, v3(0, 0, 0), v3(0, 0, 1));
       if (!p) return false;
-      tryingOut = true;
+      tryingOut = foldingBack = true;
       try {
         foldPinchedPaper(x, y, w, h, v3(p.x, p.y, 0));
       } finally {
-        tryingOut = false;
+        tryingOut = foldingBack = false;
       }
       return isFoldedBackAt(sx, sy, w, h, near);
     };
@@ -4224,7 +4226,8 @@ export function initOrigamiStudio() {
     });
     let lies = false;
     try {
-      const gap = () => gapToLanding(sx, sy, w, h), beside = () => (near === 1 ? standsBeside(hg, w, h) : 0);
+      const end = as.dragHingeActive ? hg.path.samples[0].p : as.dragUnfoldArc.pair.unfolded, isEarly = !isPastOldCrease(end, sx, sy, w, h);
+      const gap = () => gapToLanding(sx, sy, w, h), beside = () => (near === 1 || isEarly ? standsBeside(hg, w, h) : 0);
       lies = foldAt(sx, sy, near) && !/^(quarter|tenth|face):/.test(state.lastSnapId)
         && (gap() <= Math.max(inAir + 4, beside() / 2) || (near === 1 && beside() < (withFinger() ? 22 : 14)));
     } finally {
@@ -4348,12 +4351,19 @@ export function initOrigamiStudio() {
 
   /**
    * A flap goes over and is `open` so far (0..1), its end will lie at `end`: does the eye draw back now? As long as
-   * the hand can see that place, the eye does so late and just a little: the end may well be folded back on the way
-   * there. If not, it does so early on. The closer the hand is to the rim, the further back the eye would have to go.
+   * the hand can see that place, the eye does so late and just a little. If not, it does so as soon as the hand is
+   * past the old crease: until there the end may well be folded back, and the place it is taken to must not move.
    */
   function makeRoomOnTheWay(open, end, faces, sx, sy, w, h) {
     const at = projectPoint(worldToCamera(end, lastCam), w, h), rim = 14, isSeen = at.x > rim && at.y > rim && at.x < w - rim && at.y < h - rim;
-    if (open > (isSeen ? 0.72 : 0.25)) makeRoomFor(faces(), sx, sy, w, h, isSeen ? 1.25 : 1.9);
+    if (isSeen ? open > 0.72 : isPastOldCrease(end, sx, sy, w, h)) makeRoomFor(faces(), sx, sy, w, h, isSeen ? 1.25 : 1.9);
+  }
+
+  /** Is the hand clearly past the crease of the flap whose end will lie at `end` when it is open? */
+  function isPastOldCrease(end, sx, sy, w, h) {
+    const S = state.dragStart, [home, fold, open] = [S, scale(add(S, end), 0.5), end].map(p => projectPoint(worldToCamera(p, lastCam), w, h));
+    const dx = open.x - home.x, dy = open.y - home.y, way = Math.hypot(dx, dy) || 1;
+    return ((sx - fold.x) * dx + (sy - fold.y) * dy) / way > Math.min(withFinger() ? 30 : 22, way * 0.12);
   }
 
   /** Would the opened paper leave the screen? Then the eye draws back while the flap goes over. */
@@ -5393,7 +5403,7 @@ export function initOrigamiStudio() {
         // (nor has a hand that set out this way anything behind it in mind)
         if (!f || dot(f.u, crease.u) < 0.3) return false;
         const off = (p) => Math.abs((p.x - f.foot.x) * f.u.x + (p.y - f.foot.y) * f.u.y) * pxScale;
-        const room = nudgePx * (minor ? 0.6 : 1) * (id && id === state.lastSnapId ? 1.3 : 1);
+        const room = nudgePx * (minor && !foldingBack ? 0.6 : 1) * (id && id === state.lastSnapId ? 1.3 : 1);
         // The corner itself never leaves the finger by more than a fingertip (a held edge may slide along)
         const miss = sub(f.landing, crease.landing);
         if ((state.dragByEdge ? Math.abs(dot(miss, f.u)) : Math.hypot(miss.x, miss.y)) * landScale > room * 1.2) return false;
@@ -10162,7 +10172,7 @@ export function initOrigamiStudio() {
       const canSwing = (state.compiledPlanar?.activeFoldCount || 0) > 0;
       const armedPre = state.freeTool === 'precrease';
       const stands = standInsteadOfLast(), ways = waysOfLastFold() || (stands && [{ way: '' }]), other = otherPileOfLast(), meant = whatElseWasMeant();
-      if (!canSwing && !armedPre) {
+      if (!canSwing && !armedPre && !meant) {
         bar.style.display = 'none';
         syncPressCreaseButton();
         return;

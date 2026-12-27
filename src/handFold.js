@@ -587,13 +587,14 @@ export function trackStillness(still, x, y, now, slack = 4) {
 /**
  * Is it time to see what the flap lines up with where the hand is still? That takes a while, so not all the time:
  * once it has rested there, again when it has moved on a little, once more when it means to stay, and when it
- * lets go. `aside`: it is off the way the flap opens. Returns how close it has to be (1: about a fingertip), or 0.
+ * lets go. `aside`: it is off the way the flap opens; `isPast`: past its old crease, where hardly any end is folded
+ * back but many a flap falls open. Returns how close it has to be (1: about a fingertip), or 0.
  * The caller notes what it `asked`: { x, y, now, near }.
  */
-export function asksWhereStill(still, x, y, now, { aside = false, letGo = false } = {}) {
+export function asksWhereStill(still, x, y, now, { aside = false, letGo = false, isPast = true } = {}) {
   if (!still) return 0;
   const least = letGo ? HAND_BACK_STOP_MS : aside ? HAND_BACK_REST_MS : HAND_BACK_STAY_MS, isHalfway = letGo && !aside;
-  const { asked } = still, rested = now - still.at - least, near = rested >= (isHalfway ? HAND_BACK_STAY_MS : HAND_BACK_SURE_MS) ? 1 : isHalfway ? 0.7 : 0.5;
+  const { asked } = still, rested = now - still.at - least, near = rested >= (isHalfway && isPast ? HAND_BACK_STAY_MS : HAND_BACK_SURE_MS) ? 1 : isHalfway ? 0.7 : 0.5;
   const isNew = !asked || (Math.hypot(x - asked.x, y - asked.y) > 1.5 && now - asked.now >= HAND_BACK_REST_MS);
   return rested >= 0 && (letGo || isNew || asked.near < near) ? near : 0;
 }
