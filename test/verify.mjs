@@ -6,7 +6,7 @@ import { compilePlanarTimeline, blowsUp, comesOutOver, sheetsGoneAlong, turnsPag
 import { localizeModel } from '../src/i18n.js';
 import { GifEncoder, buildGifWorkerSource } from '../src/gifEncoder.js';
 import { analyzeCreasePatternKawasaki, buildFoldFileObject, parseFoldFileText, hitTestCrease2D } from '../src/origamiAnalysis.js';
-import { v3, add, scale, norm, dist, polyNormal, dot, sub, cross, rotationAbout, rotateAroundAxis, buildCamera, worldToCamera, projectPoint, screenToPlane, turnFlat } from '../src/math3d.js';
+import { v3, add, scale, norm, dist, polyNormal, polyCentroid, dot, sub, cross, rotationAbout, rotateAroundAxis, buildCamera, worldToCamera, projectPoint, screenToPlane, turnFlat } from '../src/math3d.js';
 import { encodeWorkShareHash, decodeWorkShareHash, parseWorkJsonText, undoDepth } from '../src/studioStorage.js';
 import { squeezeJs, squeezeCss } from '../tools/squeeze.js';
 import { createPaperAudio } from '../src/paperAudio.js';
@@ -5867,6 +5867,105 @@ console.log('\nTest Group 72: A Hollow Model Is Blown Up Round');
   const shown = texts.map(({ text }) => text.replace(/\u00a0/g, ' ')), first = shown.findIndex(q => q.includes('Valley Fold'));
   assert(shown[first]?.endsWith('Front sheet only') && shown[first + 1] === 'On the crease · To the corner', `72g: a step's name is broken between its parts (${JSON.stringify(shown.slice(first, first + 3))})`);
   assert(shown.some(q => q.endsWith('Flip')) && shown.every(q => !/ ·$|^· /.test(q)), '72g: no line begins or ends with a dot');
+}
+
+{
+  // A flap whose end was folded over later on turns on its crease as one body, the end the way it is
+  const paper = { width: 2, height: 2 }, play = (...steps) => compilePlanarTimeline(paper, steps);
+  const fold = (x, side, more = {}) => ({ type: 'valley', foldDir: 'valley', p1: [x, -2], p2: [x, 2], side, angleDeg: 180, layerScope: 'all', ...more });
+  const held = (layer, x, u) => ({ layerScope: 'top', targetLayer: layer, seedPoint: [x, 0], heldUV: [u, 0.5] });
+  const open = (targetFoldId, more = {}) => ({ type: 'unfoldTarget', targetFoldId, ...more }), stand = (targetFoldId, angleDeg, more = {}) => ({ type: 'stand', targetFoldId, angleDeg, ...more });
+  const flat = (q) => v3(q.u * 2 - 1, q.v * 2 - 1, 0);
+  /** Not torn, nothing passes through anything, nothing lies in an order paper cannot lie in */
+  const isPaper = (faces) => {
+    const spots = new Map();
+    let gap = 0;
+    for (const f of faces) f.uvs.forEach((q, i) => {
+      const key = `${q.u.toFixed(5)},${q.v.toFixed(5)}`;
+      if (spots.has(key)) gap = Math.max(gap, dist(spots.get(key), f.pts[i])); else spots.set(key, f.pts[i]);
+    });
+    return gap < 1e-6 && !paperPassesThroughItself(faces) && !stackOrderBroken(faces);
+  };
+  const across = (faces, key = 'x') => { const all = faces.flatMap(f => f.pts.map(q => q[key] || 0)); return [Math.min(...all), Math.max(...all)].map(q => +q.toFixed(4)); };
+  const alike = (a, b) => a.length === b.length && a.every((f, i) => f.layer === b[i].layer && f.pts.every((q, k) => dist(q, b[i].pts[k]) < 1e-6));
+  const isBlocked = (made) => made.compiledSteps.at(-1).blocked;
+
+  // A strip folded to the middle, its edge folded back on it
+  const strip = fold(0.5, -1), hem = fold(0.25, 1, held(0.5, 0.05, 0.975)), doubled = play(strip, hem);
+  const hint = doubled.unfoldHints.find(h => h.foldId === 0);
+  assert(!isBlocked(doubled) && doubled.unfoldHints.some(h => h.foldId === 1) && hint, '73a: the strip can be opened, and so can its edge');
+  assert(hint?.swing?.deg === 180 && hint.swing.maxDeg === 180, '73a: it swings on its crease');
+  for (const t of [0, 0.2, 0.5, 0.8, 1]) assert(isPaper(hint.evaluateUnfold(t, { progress: t, bend: false }).faces), `73a: it is one piece of paper at ${t}`);
+  assert(alike(hint.evaluateUnfold(0, { progress: 0, bend: false }).faces.map(f => ({ ...f, layer: 0 })), doubled.finalState.faces.map(f => ({ ...f, layer: 0 }))), '73a: and sets out from where it lies');
+  const laidOpen = play(strip, hem, open(0));
+  assert(!isBlocked(laidOpen) && across(laidOpen.finalState.faces)[1] === 0.75 && isPaper(laidOpen.finalState.faces), `73b: open it reaches as far as its edge is folded (${across(laidOpen.finalState.faces)})`);
+  assert(laidOpen.activeFolds.map(f => f.foldId).join() === '1', '73b: its edge is still folded');
+  const sheet = play(strip, hem, open(0), open(1)), turned = play(strip, hem, open(0), { type: 'flip', axis: 'y' }, open(1));
+  assert(!isBlocked(sheet) && sheet.finalState.faces.every(f => f.pts.every((q, i) => dist(q, flat(f.uvs[i])) < 1e-6)), '73b: that opens where it is now');
+  assert(!isBlocked(turned) && across(turned.finalState.faces).join() === '-1,1' && isPaper(turned.finalState.faces), '73b: also with the paper turned over in between');
+
+  // Raised it stands with its edge folded; the edge can be raised on it, both lie down again as they were
+  const up = play(strip, hem, stand(0, 90)), table = play(strip, hem, stand(0, 90), stand(1, 90));
+  assert(!isBlocked(up) && across(up.finalState.faces, 'z').join() === '0,0.25' && isPaper(up.finalState.faces), `73c: a doubled strip stands up (${across(up.finalState.faces, 'z')})`);
+  assert(!isBlocked(table) && across(table.finalState.faces, 'z').join() === '0,0.25' && across(table.finalState.faces)[1] === 0.75 && isPaper(table.finalState.faces), '73c: and its edge on it, like the keyboard of an organ');
+  const down = play(strip, hem, stand(0, 90), stand(0, 180)), both = play(strip, hem, stand(0, 90), stand(1, 90), stand(1, 180), stand(0, 180));
+  assert(!isBlocked(down) && alike(down.finalState.faces, doubled.finalState.faces), '73c: laid down again it is as before');
+  assert(!isBlocked(both) && alike(both.finalState.faces, doubled.finalState.faces), '73c: one after the other too');
+  assert(alike(play(strip, hem, stand(0, 90), open(0)).finalState.faces, laidOpen.finalState.faces), '73c: it opens from there as well');
+
+  // Two strips folded at once: each turns by itself
+  const pair = { type: 'multiFold', foldDir: 'valley', folds: [{ ...strip, foldType: 'valley' }, { ...fold(-0.5, 1), foldType: 'valley' }] }, two = play(pair, hem);
+  assert(two.unfoldHints.some(h => h.foldId === 0 && h.subFoldIdx === 0 && h.swing) && two.unfoldHints.some(h => h.foldId === 0 && h.subFoldIdx === 1 && h.swing), '73d: both of a pair can be opened, the edge of one folded back');
+  const one = play(pair, hem, open(0, { targetSubFoldIdx: 0 }));
+  assert(!isBlocked(one) && across(one.finalState.faces).join() === '-0.5,0.75' && isPaper(one.finalState.faces), `73d: one opens with its edge, the other stays (${across(one.finalState.faces)})`);
+
+  // An edge folded around the paper that stays has hold of it: first that edge, then the flap
+  const wide = fold(-0.2, -1), hooked = play(wide, { ...fold(-1, 1), type: 'mountain', foldDir: 'mountain' });
+  assert(!isBlocked(hooked) && hooked.unfoldHints.map(h => h.foldId).join() === '1', `73e: hooked around the edge behind it a flap does not open (${hooked.unfoldHints.map(h => h.foldId)})`);
+  assert(isBlocked(play(wide, { ...fold(-1, 1), type: 'mountain', foldDir: 'mountain' }, open(0))), '73e: nor when asked to');
+
+  // Any paper folded at random, a flap in it folded once more
+  const middleOf = (poly) => poly.reduce((m, q) => ({ u: m.u + q.u / poly.length, v: m.v + q.v / poly.length }), { u: 0, v: 0 });
+  const isInUV = (q, poly) => poly.reduce((isIn, a, i) => {
+    const b = poly[(i + 1) % poly.length];
+    return (a.v > q.v) !== (b.v > q.v) && q.u < (b.u - a.u) * (q.v - a.v) / (b.v - a.v) + a.u ? !isIn : isIn;
+  }, false);
+  let r = 20261227;
+  const rnd = () => { r ^= r << 13; r >>>= 0; r ^= r >>> 17; r ^= r << 5; r >>>= 0; return r / 4294967296; };
+  let whole = 0;
+  for (let n = 0; n < 80; n++) {
+    const steps = [];
+    let now = play();
+    for (let tries = 0; steps.length < 3 && tries < 40; tries++) {
+      const { faces } = now.finalState, of = steps.length ? now.activeFolds[Math.floor(rnd() * steps.length)].movingUVs : null;
+      const f = faces[Math.floor(rnd() * faces.length)], tip = Math.floor(rnd() * f.pts.length), q = { x: 0, y: 0, u: 0, v: 0 }, mid = polyCentroid(f.pts);
+      f.pts.forEach((p, i) => { const w = 0.1 / f.pts.length + (i === tip ? 0.9 : 0); q.x += p.x * w; q.y += p.y * w; q.u += f.uvs[i].u * w; q.v += f.uvs[i].v * w; });
+      const isTipOf = (g) => g.uvs.some(c => Math.hypot(c.u - f.uvs[tip].u, c.v - f.uvs[tip].v) < 1e-5);
+      if (of && !faces.filter(isTipOf).every(g => of.some(poly => isInUV(middleOf(g.uvs), poly)))) continue; // (not a corner on the crease of that flap)
+      const a = Math.atan2(mid.y - q.y, mid.x - q.x) + rnd() - 0.5, d = steps.length ? 0.05 + rnd() * 0.3 : 0.4 + rnd() * 0.6, m = { x: q.x + Math.cos(a) * d, y: q.y + Math.sin(a) * d };
+      const here = faces.filter(g => isInUV({ u: q.x, v: q.y }, g.pts.map(c => ({ u: c.x, v: c.y })))).map(g => g.layer), type = Math.max(...here) === f.layer ? 'valley' : 'mountain';
+      if (type === 'mountain' && Math.min(...here) !== f.layer) continue; // (between others)
+      const step = { type, foldDir: type, p1: [m.x + Math.sin(a) * 3, m.y - Math.cos(a) * 3], p2: [m.x - Math.sin(a) * 3, m.y + Math.cos(a) * 3], side: 1, angleDeg: 180, layerScope: steps.length ? (type === 'valley' ? 'top' : 'bottom') : 'all', targetLayer: f.layer, seedPoint: [q.x, q.y], heldUV: [q.u, q.v] };
+      const next = play(...steps, step);
+      if (isBlocked(next) || next.finalState.faces.length === faces.length || !isPaper(next.finalState.faces)) continue;
+      steps.push(step);
+      now = next;
+    }
+    for (const h of now.unfoldHints) {
+      const at = now.activeFolds.findIndex(f => f.foldId === h.foldId);
+      if (!now.activeFolds.slice(at + 1).some(f => f.movingUVs.some(poly => h.movingUVs.some(own => isInUV(middleOf(poly), own))))) continue;
+      whole++;
+      const say = `73f: paper ${n}, fold ${h.foldId}`;
+      assert([0.15, 0.5, 0.85, 1].every(t => isPaper(h.evaluateUnfold(t, { progress: t, bend: false }).faces)), `${say}: opens as one body`);
+      const raised = play(...steps, stand(h.foldId, 70));
+      assert(isBlocked(raised) || alike(play(...steps, stand(h.foldId, 70), stand(h.foldId, 180)).finalState.faces.map(f => ({ ...f, layer: 0 })), now.finalState.faces.map(f => ({ ...f, layer: 0 }))), `${say}: raised and laid down again`);
+      let left = [...steps, open(h.foldId)], after = play(...left);
+      while (after.unfoldHints.length && !isBlocked(after)) after = play(...(left = [...left, open(after.unfoldHints[0].foldId)]));
+      assert(!isBlocked(after) && isPaper(after.finalState.faces), `${say}: then the others open too`);
+    }
+  }
+  assert(whole > 10, `73f: tried on ${whole} flaps`);
+  console.log('  [OK] A flap whose end was folded over turns as one body');
 }
 
 console.log(`\nSUMMARY: ${passed} passed, ${failed} failed`);
