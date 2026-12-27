@@ -5751,6 +5751,18 @@ console.log('\nTest Group 70: The End of a Flap Slips Into a Pocket');
   const heart = ORIGAMI_CATALOG.find(q => q.id === 'model-heart'), { finalState: cupboard } = compilePlanarTimeline(heart.paper, heart.steps.slice(0, 3));
   assert(!compilePlanarStep(cupboard, { type: 'physicsDeform', mode: 'pullApart' }).blocked, '70c: other models still open');
   assert(compilePlanarStep(compilePlanarTimeline(square, [{ type: 'valley', foldDir: 'valley', p1: [2, 0], p2: [-2, 0], side: 1, angleDeg: 180, layerScope: 'all' }, { type: 'valley', foldDir: 'valley', p1: [0, 2], p2: [0, -2], side: 1, angleDeg: 180, layerScope: 'all' }]).finalState, { type: 'shape3d', mode: 'inflate' }).blocked === 'collide', '70c: nor blown through it');
+  // An envelope: its lid is folded down over the three corners that meet in the middle, a bit of two of them along with it, and
+  // its end goes under the third
+  const over = (p1, p2, side, heldUV) => ({ type: 'valley', foldDir: 'valley', p1, p2, side, angleDeg: 180, layerScope: 'all', heldUV });
+  const lid = over([-2, 0.54], [2, 0.54], 1, [0.988, 0.988]), { finalState: letter } = compilePlanarTimeline(square, [{ type: 'rotate', angleDeg: 45 },
+    over([-k, -2], [-k, 2], 1, [0.01, 0.99]), over([k, -2], [k, 2], -1, [0.99, 0.01]), over([-2, -k], [2, -k], -1, [0.01, 0.01])]);
+  const closed = foldVariants(letter, lid).find(w => w.way === 'slip')?.compiled;
+  assert(closed && !stackOrderBroken(closed.endState.faces), '70e: the lid of an envelope can be put under the flap below');
+  if (closed) {
+    const pile = stackAt(closed.evaluate(1, { progress: 1, bend: false }).faces, 0.03, -0.2), beside = stackAt(closed.endState.faces, 0.2, 0.1);
+    assert(pile.length === 3 && pile.map(f => +!!f.moving).join('') === '010', `70e: its end lies under that flap (${pile.map(f => +!!f.moving).join('')})`);
+    assert(beside.length === 3 && Math.max(...beside.map(f => f.layer)) < Math.max(...closed.endState.faces.map(f => f.layer)), '70e: and over the corners to its sides');
+  }
   // No pocket, no such way: an ear on a single sheet
   const { finalState: lone } = compilePlanarTimeline(square, [{ type: 'valley', foldDir: 'valley', p1: [2, -1], p2: [-1, 2], side: -1, angleDeg: 180, layerScope: 'all' }]);
   const short = { type: 'valley', foldDir: 'valley', p1: [1.2, -0.8], p2: [-0.8, 1.2], side: 1, angleDeg: 180, layerScope: 'top', heldUV: [0.99, 0.99] };

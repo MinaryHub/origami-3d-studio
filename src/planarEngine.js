@@ -3056,14 +3056,18 @@ function finishTechnique(baseState, move, addedCreases, { plans = [{}], settle =
  * its flap (`way` 1), or behind it (-1), over the rim of the pocket the flap lies on. It goes in as a hand tucks it in:
  * the end bends over and slips in first, so that no paper has to pass through another.
  */
-function slipIntoPocket(baseState, { p1, p2, axis, beyond, stayFaces, moveFaces, addedCreases, way, progressOf }) {
+function slipIntoPocket(baseState, { p1, p2, axis, beyond, stayFaces: around, moveFaces, addedCreases, way, progressOf }) {
   const far = (p) => dot(sub(p, p1), beyond), most = Math.max(...moveFaces.flatMap(f => f.pts.map(far)));
-  const guides = [{ p1, p2, type: way > 0 ? 'valley' : 'mountain' }], n = stayFaces.length;
+  const guides = [{ p1, p2, type: way > 0 ? 'valley' : 'mountain' }], n = around.length;
   const cut = (f, at) => splitPolygonByPlane(f.pts, f.uvs, add(p1, scale(beyond, at)), beyond);
   // Paper other than its own flap that the tip gets under. The nearest such sheet is tried first
   const ends = moveFaces.map(f => f.pts.map(p => sub(p, scale(beyond, 2 * far(p)))));
-  const meets = ends.map(pts => stayFaces.map((_, k) => k).filter(k => !stayFaces[k].isOwn && sheetsOverlap(stayFaces[k].pts, pts)));
-  const own = stayFaces.filter(f => f.isOwn).map(f => f.layer), rim = way > 0 ? Math.max(...own) : Math.min(...own);
+  const meets = ends.map(pts => around.map((_, k) => k).filter(k => !around[k].isOwn && sheetsOverlap(around[k].pts, pts)));
+  const own = around.filter(f => f.isOwn).map(f => f.layer), rim = way > 0 ? Math.max(...own) : Math.min(...own);
+  // (one that lies beside its own flap, on one level with it, is lifted over the tip)
+  const sheet = flatSheets(around), ownSheets = new Set(sheet.filter((_, k) => around[k].isOwn));
+  const beside = new Set(meets.flat().filter(k => Math.abs(around[k].layer - rim) < 0.25 && !ownSheets.has(sheet[k])).map(k => sheet[k]));
+  const stayFaces = around.map((f, k) => (beside.has(sheet[k]) ? { ...f, layer: f.layer + way * 0.4 } : f));
   const next = meets.flat().map(k => stayFaces[k].layer).filter(l => (l - rim) * way > 0).sort((a, b) => (a - b) * way)[0];
   const bed = next === undefined ? rim + way * 0.5 : way > 0 ? (rim + next) / 2 : next - 0.5;
 
@@ -3084,10 +3088,12 @@ function slipIntoPocket(baseState, { p1, p2, axis, beyond, stayFaces, moveFaces,
     return { faces: [...faces, ...last], guides, landed: true };
   };
   const seams = moveFaces.map(f => stayFaces.map((_, k) => k).filter(k => stayFaces[k].isOwn && facesShareUVSeam(stayFaces[k], f)));
-  // In the pocket: between two sheets that are not its own, or between its own flap and the cover in front of that
-  const accept = (rank) => moveFaces.every((_, m) => {
+  // In the pocket: between two sheets that are not its own, or between its own flap and the cover in front of that. (What was
+  // folded down along with the end, beside it, only has to turn the same way.)
+  const accept = (rank) => moveFaces.every((f, m) => {
     const mine = rank[n + m];
-    return seams[m].every(k => (mine - rank[k]) * way > 0) && meets[m].some(k => rank[k] > mine) && (way > 0 || meets[m].some(k => rank[k] < mine));
+    return seams[m].every(k => (mine - rank[k]) * way > 0)
+      && (Math.max(...f.pts.map(far)) < most - 1e-3 || (meets[m].some(k => rank[k] > mine) && (way > 0 || meets[m].some(k => rank[k] < mine))));
   });
   const done = finishTechnique(baseState, move, addedCreases, { plans: [{ accept }], reason: 'noPocket' });
   // It has to get there, too: on its way in it must not catch on the sides of the pocket
