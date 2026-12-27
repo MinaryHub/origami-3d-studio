@@ -4270,12 +4270,14 @@ details.panel-fold > summary .fold-summary { margin-left: 0; }
 
 /* A fingertip needs more than the small buttons at the top show: they also answer right beside them */
 @media (pointer: coarse) {
-  .mode-tab, .cam-btn, .menu-btn, .lang-toggle, .inline-edit-btn, #btn-open-gif { position: relative; }
-  .mode-tab::after, .cam-btn::after, .menu-btn::after, .lang-toggle::after, .inline-edit-btn::after, #btn-open-gif::after {
+  .mode-tab, .cam-btn, .menu-btn, .lang-toggle, .inline-edit-btn, .hud-note-btn, .quick-btn, #btn-open-gif { position: relative; }
+  .mode-tab::after, .cam-btn::after, .menu-btn::after, .lang-toggle::after, .inline-edit-btn::after, .hud-note-btn::after, .quick-btn::after, #btn-open-gif::after {
     content: '';
     position: absolute;
     inset: -8px -2px;
   }
+  .inline-edit-btn::after { inset: -10px -8px; }
+  .quick-btn::after { inset: -5px -2px; } /* (all of its bar, but none of the paper beside it) */
 
   /* A thumb brushing along the steps must not throw one away: only the one looked at has its × */
   .step-pill:not(.active) .step-del { display: none; }

@@ -12218,13 +12218,13 @@ export function initOrigamiStudio() {
     btn.addEventListener('click', () => setFreeAngle(Number(btn.dataset.angle)));
   });
   /** A finger comes down beside a small button as easily as on it: the one closest to a tap on the bar, if there is any. */
-  const buttonNearest = (bar, { clientX: x, clientY: y }) => [...bar.querySelectorAll('button')].reduce((best, el) => {
+  const buttonNearest = (bar, { clientX: x, clientY: y }) => [...bar.querySelectorAll('button:not(:disabled)')].reduce((best, el) => {
     const r = el.getBoundingClientRect(), d = Math.hypot(Math.max(r.left - x, 0, x - r.right), Math.max(r.top - y, 0, y - r.bottom));
     return r.width && d < best.d ? { el, d } : best;
   }, { el: null, d: 14 }).el;
   if ($('free-context-bar')) {
     $('free-context-bar').addEventListener('click', (e) => {
-      const chip = e.target.closest('button') || buttonNearest(e.currentTarget, e);
+      const chip = e.target.closest('button') || (e.pointerType === 'mouse' ? null : buttonNearest(e.currentTarget, e));
       if (!chip) return;
       if (chip.dataset.ctxPressCrease) {
         pressUnpressedCrease();
