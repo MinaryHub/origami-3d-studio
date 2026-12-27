@@ -4202,22 +4202,26 @@ export function initOrigamiStudio() {
     return state.dragHingeActive ? hg.startDeg >= 168 && !state.dragHingeHeld : state.dragIsUnfold && !!state.dragUnfoldArc?.pair;
   }
 
-  /** Is it time to see whether the end of the pulled flap lines up with something there? See asksWhereStill(). */
+  /**
+   * Is it time to see whether the end of the pulled flap lines up with something there? See asksWhereStill().
+   * `short`: a flap this short is nearly open there, so many px are missing.
+   */
   function asksFoldBack(sx, sy, w, h, letGo = false) {
     const { dragStill: still, dragClock: now, dragHinge: hg } = state;
-    if (!(now - still?.at >= (letGo ? HAND_BACK_STOP_MS : HAND_BACK_REST_MS)) || !mayFoldBack()) return 0;
+    if (!(now - still?.at >= (letGo ? HAND_BACK_STOP_MS : HAND_BACK_REST_MS)) || !mayFoldBack()) return null;
     const end = state.dragHingeActive ? hg.path.samples[0].p : state.dragUnfoldArc.pair.unfolded;
     const [home, open] = [state.dragStart, end].map(p => projectPoint(worldToCamera(p, lastCam), w, h));
     const way = Math.hypot(open.x - home.x, open.y - home.y);
     const scr = state.dragHingeActive ? projectHandPath(hg.path, lastCam, w, h) : unfoldArcOnScreen(state.dragUnfoldArc, w, h);
     // (open is open, whether the hand has taken the corner there or the spot beside it that it holds)
-    const isOpen = (q) => Math.hypot(q.x - open.x, q.y - open.y) < Math.max(withFinger() ? 34 : 26, way * 0.2);
-    if (Math.hypot(sx - home.x, sy - home.y) < 24 || isOpen({ x: sx, y: sy }) || isOpen(onSwingRoute(scr, sx, sy, w, h))) return 0;
+    const short = Math.min(...[{ x: sx, y: sy }, onSwingRoute(scr, sx, sy, w, h)].map(q => Math.hypot(q.x - open.x, q.y - open.y)));
+    if (Math.hypot(sx - home.x, sy - home.y) < 24 || short < Math.max(way * 0.2, Math.min(way * 0.27, withFinger() ? 34 : 26))) return null;
     const { off } = readFlapPull({ home, ends: openSpots(home, open, w, h), ...pullOfHand(sx, sy, w, h) });
     // (that far from everywhere the flap passes on its way over the hand is somewhere else)
     const isOff = swingRouteGap(scr, sx, sy) > (withFinger() ? 30 : 22);
     const near = asksWhereStill(still, sx, sy, now, { aside: isOff || off > 14, letGo, isPast: isPastOldCrease(end, sx, sy, w, h) });
-    return near && isOff ? 1 : near;
+    // (a short flap is as good as open there, unless its end has just come to the old crease)
+    return near ? { near: isOff ? 1 : near, short: short < (withFinger() ? 34 : 26) ? short : 0 } : null;
   }
 
   /**
@@ -4226,17 +4230,26 @@ export function initOrigamiStudio() {
    * opens after all if the hand goes on, and stands if the hand waits there.
    */
   function foldsBackThere(sx, sy, w, h, letGo = false) {
-    const { dragBack: back, dragHinge: hg, dragClock: now } = state;
+    const { dragBack: back, dragHinge: hg, dragClock: now, dragKeep } = state;
+    let whole = null; // (the sheets of the flap, if the front one does not go by itself)
     const foldAt = (x, y, near) => {
       const p = screenToPlane(x, y, w, h, lastCam, v3(0, 0, 0), v3(0, 0, 1));
       if (!p) return false;
+      const isThere = () => {
+        foldPinchedPaper(x, y, w, h, v3(p.x, p.y, 0));
+        return isFoldedBackAt(sx, sy, w, h, near);
+      };
       tryingOut = foldingBack = true;
       try {
-        foldPinchedPaper(x, y, w, h, v3(p.x, p.y, 0));
+        if (isThere()) return true;
+        // The front sheet may hang on those behind it at both of its sides. The hand has the whole flap
+        if (!whole || !(state.dragPlaced?.pocket || state.dragPlaced?.limited)) return false;
+        Object.assign(state, { dragKeep: whole, dragSheets: null, dragPlies: null, dragPlaced: null, dragLiveKey: '' });
+        whole = null;
+        return isThere();
       } finally {
         tryingOut = foldingBack = false;
       }
-      return isFoldedBackAt(sx, sy, w, h, near);
     };
     if (back) {
       const stands = mayStandThere() && now - state.dragStill.at > HAND_BACK_STAND_MS;
@@ -4246,12 +4259,14 @@ export function initOrigamiStudio() {
       Object.assign(state, back.was, { dragBack: null, dragBackOff: stands ? { x: sx, y: sy } : null });
       return false;
     }
-    const near = asksFoldBack(sx, sy, w, h, letGo);
+    const { near, short } = asksFoldBack(sx, sy, w, h, letGo) || {};
     if (!near) return false;
     state.dragStill.asked = { x: sx, y: sy, now, near };
     // (a hand that goes along with the end through the air holds it there)
     const scr = state.dragHingeActive ? projectHandPath(hg.path, lastCam, w, h) : null, on = scr && onSwingRoute(scr, sx, sy, w, h), inAir = scr ? closestOnHandPath(scr, on.x, on.y, hg.arcT, 1).distPx : Infinity;
     const as = heldNow(), { dragHingeActive, dragIsUnfold, dragUnfoldArc, dragMotion, dragSoft, dragSheets, dragPlies, dragLift } = state;
+    const flap = (dragHingeActive ? hg.hint : dragUnfoldArc.hint) || state.compiledPlanar.topUnfoldHint;
+    whole = state.compiledPlanar.finalState.faces.map(f => uvPolyCentroid(f.uvs)).filter(m => isInSheets(flap?.movingUVs, m)).map(m => [m.u, m.v]);
     // From the angle it has now the flap is laid down
     const up = dragHingeActive ? 1 - (hg.seen ?? hg.t) * (hg.maxDeg / 180) : state.dragProgress;
     Object.assign(state, {
@@ -4262,13 +4277,14 @@ export function initOrigamiStudio() {
     try {
       const end = as.dragHingeActive ? hg.path.samples[0].p : as.dragUnfoldArc.pair.unfolded, isEarly = !isPastOldCrease(end, sx, sy, w, h);
       const gap = () => gapToLanding(sx, sy, w, h), beside = () => (near === 1 || isEarly ? standsBeside(hg, w, h) : 0);
-      lies = foldAt(sx, sy, near) && !/^(quarter|tenth|face):/.test(state.lastSnapId)
+      const way = sub(end, state.dragStart), isOnCrease = () => dot(sub(state.dragPlaced.landing, state.dragStart), way) <= 0.53 * dot(way, way);
+      lies = foldAt(sx, sy, near) && !/^(quarter|tenth|face):/.test(state.lastSnapId) && (!short || (gap() < short * 0.7 && isOnCrease()))
         && (gap() <= Math.max(inAir + 4, beside() / 2) || (near === 1 && beside() < (withFinger() ? 22 : 14)));
     } finally {
       if (!lies) Object.assign(state, as);
     }
     if (!lies) return false;
-    state.dragBack = { x: sx, y: sy, id: state.lastSnapId, was: { dragHingeActive, dragIsUnfold, dragUnfoldArc, dragMotion, dragSoft, dragSheets, dragPlies, dragFrame: state.dragFrame } };
+    state.dragBack = { x: sx, y: sy, id: state.lastSnapId, was: { dragHingeActive, dragIsUnfold, dragUnfoldArc, dragMotion, dragSoft, dragSheets, dragPlies, dragKeep, dragFrame: state.dragFrame } };
     if (state.dragFrame) state.dragFrame = { still: true }; // (an eye that draws back stops, too)
     clickInPlace();
     return true;
@@ -7915,10 +7931,13 @@ export function initOrigamiStudio() {
     const flap = flapOpenedBy(sx, sy, x, y, w, h);
     if (leaves && flap) return flap;
     if (leaves || foldsNothing(grab, sx, sy, x, y, w, h)) {
-      // (then it may as well be the flap that the finger came down just beside)
+      // (then it may as well be the flap that the finger came down just beside: that is held by its edge)
       const far = (withFinger() ? 16 : 10) / Math.hypot(dx, dy), [ox, oy] = [dx * far, dy * far];
       const near = flap || flapOpenedBy(sx + ox, sy + oy, x + ox, y + oy, w, h);
-      return near?.askew < 28 ? near : null;
+      if (!(near?.askew < 28)) return null;
+      const sheet = flap ? null : flapOf(state.compiledPlanar.finalState.faces, near.face);
+      const rim = sheet && besideGrab(sx, sy, x, y, w, h, { corner: 0, edge: handGrabReach().edge, but: (f) => !sheet.includes(f) });
+      return rim?.askew < 40 ? { ...rim.grab, askew: near.askew } : near;
     }
     if (!flap) return null;
     const at = projectPoint(worldToCamera(grab.pt, lastCam), w, h);
@@ -10066,7 +10085,7 @@ export function initOrigamiStudio() {
   }
 
   /**
-   * The flap opened or stands now. But the hand may have wanted to fold its end just there ('here'), or to take
+   * The flap opened or stands now. But the hand may have wanted to fold its end over just there ('here'), or to take
    * only the sheet in front to where it is: then the pocket opens and is squashed. Worked out in a quiet moment.
    */
   function askWhatElse(pull) {
@@ -10074,7 +10093,8 @@ export function initOrigamiStudio() {
     const look = () => {
       if (state.freeSteps[index] !== step || state.compiledPlanar !== cp) return;
       if (activePointers.size || state.settle) { setTimeout(look, 200); return; }
-      const ways = otherMeaningsOf(pull, step.type.startsWith('unfold'));
+      const { topUnfoldHint, unfoldHints } = pull.held.compiledPlanar;
+      const ways = otherMeaningsOf(pull, step.type === 'unfoldLast' ? topUnfoldHint : step.type === 'unfoldTarget' ? unfoldHints.find(q => q.foldId === step.targetFoldId) : null);
       if (!ways.length) return;
       meantElse.set(step, { steps: pull.steps, ways });
       updateFreeContextBar();
@@ -10082,7 +10102,8 @@ export function initOrigamiStudio() {
     if (pull && step) setTimeout(look, 30);
   }
 
-  function otherMeaningsOf({ held, eye, from, at: [sx, sy, w, h], open }, isOpened) {
+  /** `opened`: the hint of the flap that the pull opened, if it did. */
+  function otherMeaningsOf({ held, eye, from, at: [sx, sy, w, h], open }, opened) {
     const now = heldNow(), was = [lastCam, dragStartX, dragStartY], ways = [];
     const attempt = (x, y, X, more = {}) => {
       Object.assign(state, held, {
@@ -10096,10 +10117,14 @@ export function initOrigamiStudio() {
     tryingOut = true;
     try {
       const { faces } = held.compiledPlanar.finalState, uv = held.dragPickedFaceUV, there = projectPoint(worldToCamera(open, eye), w, h);
-      if (Math.hypot(sx - there.x, sy - there.y) > (withFinger() ? 40 : 30) && attempt(sx, sy, screenToPlane(sx, sy, w, h, eye, v3(0, 0, 0), v3(0, 0, 1))) && isFoldedBackAt(sx, sy, w, h)) {
+      // (a flap that was squashed or tucked in goes back to where it was; its end laid over there in one fold is something else)
+      const isShort = Math.hypot(sx - there.x, sy - there.y) > (withFinger() ? 40 : 30), at = isShort ? { x: sx, y: sy } : there;
+      const isElse = isShort || (opened && !['valley', 'mountain', 'multiFold'].includes(opened.step.type));
+      if (isElse && attempt(at.x, at.y, isShort ? screenToPlane(sx, sy, w, h, eye, v3(0, 0, 0), v3(0, 0, 1)) : open) && isFoldedBackAt(at.x, at.y, w, h)
+        && !(opened && liesAlike(now.compiledPlanar.finalState.faces, state.dragLiveCompiled.endState.faces))) {
         ways.push({ way: 'here', step: state.dragLiveStep });
       }
-      const face = isOpened && !held.dragPicked && uv && isFlatPaper(faces) ? findHeldFace(faces, [uv.u, uv.v]) : -1;
+      const face = opened && !held.dragPicked && uv && isFlatPaper(faces) ? findHeldFace(faces, [uv.u, uv.v]) : -1;
       const made = face >= 0 && attempt(there.x, there.y, open, { dragPicked: describePicked(faces, face, 0), dragFinger: there, dragPressPt: null, dragTaken: null, dragInside: false });
       if (made?.pocket && Math.hypot(made.landing.x - open.x, made.landing.y - open.y) < 0.05) ways.push({ way: made.pocket, step: state.dragLiveStep });
     } finally {
