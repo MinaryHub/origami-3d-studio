@@ -1385,21 +1385,30 @@ export function initOrigamiStudio() {
     const w = canvas.clientWidth, h = canvas.clientHeight, m = withFinger() ? 14 : 8, { bars } = stageShift;
     const { yaw, pitch, spin, zoom } = { ...state.camera, ...state.targetCamera }, sheet = state.compiledPlanar;
     const far = comfortableDistance(bounds), focal = focalPixels(w, h), lift = isHandMode() && !isMobileViewport() ? 0.03 : 0;
-    const key = [state.playPos, w, h, far.toFixed(3), stageShift.to, ...[yaw, pitch, spin, zoom].map(a => a.toFixed(3)), ...bars.flatMap(b => [b.left, b.right, b.edge])].join();
+    const key = [state.playPos, w, h, far.toFixed(3), stageShift.to, ...[yaw, pitch, spin, zoom].map(a => a.toFixed(3)), ...bars.flatMap(b => [b.left, b.right, b.top, b.edge])].join();
     if (studioEye.key === key && studioEye.sheet === sheet) return studioEye.rest;
     const spots = evaluateAtPos(state.playPos).faces.flatMap(f => f.pts);
     let at = bounds.center, distance = far, rest = null;
     for (let i = 0; i < 8; i++) {
       const cam = buildCamera(yaw, pitch, distance, sub(at, turnFlat(v3(0, (lift * distance) / zoom, 0), -spin)), -stageShift.to / focal, spin, zoom);
       let low = -Infinity, free = Infinity; // so far below the bars at the bottom, so much room at the top
+      let left = 0, right = 0; // so far under what stands at the side
       for (const p of spots) {
         const q = projectPoint(worldToCamera(p, cam), w, h), near = bars.filter(b => q.x > b.left - m && q.x < b.right + m);
         low = Math.max(low, q.y + m - Math.min(h, ...near.filter(b => b.side === 'bottom').map(b => b.edge)));
         free = Math.min(free, q.y - m - Math.max(0, ...near.filter(b => b.side === 'top').map(b => b.edge)));
+        for (const b of bars) {
+          if (q.y < b.top - m || q.y > b.bottom + m) continue;
+          if (b.side === 'left') left = Math.max(left, b.edge + m - q.x);
+          if (b.side === 'right') right = Math.max(right, q.x + m - b.edge);
+        }
       }
-      if (low < 0.5) break;
-      if (free < low) distance = Math.min(far * 1.35, distance * (1 + (1.15 * (low - free)) / h));
-      at = add(at, scale(cam.up, (-(free < low ? (low + free) / 2 : low) * distance) / (focal * zoom)));
+      if (low < 0.5 && Math.max(left, right) < 0.5) break;
+      const narrow = Math.min(left, right), px = distance / (focal * zoom);
+      if (low >= 0.5 && free < low) distance = Math.min(far * 1.35, distance * (1 + (1.15 * (low - free)) / h));
+      else if (narrow > 0.5) distance = Math.min(far * 1.35, distance * (1 + (2.3 * narrow) / w));
+      if (low >= 0.5) at = add(at, scale(cam.up, -(free < low ? (low + free) / 2 : low) * px));
+      at = add(at, scale(cam.right, (narrow > 0.5 ? (right - left) / 2 : right - left) * px));
       rest = { at, distance };
     }
     studioEye = { key, sheet, rest };
@@ -9765,7 +9774,7 @@ export function initOrigamiStudio() {
   /** The plain fold along the same crease as a tip that was turned inside, around ... */
   function plainFoldOf(step) {
     if (!step?.way) return step;
-    const { way, was, foldDir, spread, onHinge, front, folds, ...fold } = step;
+    const { way, was, foldDir, spread, onHinge, front, slip, folds, ...fold } = step;
     for (let p = was; p; p = p.was) if (!p.way && `${p.p1},${p.p2}` === `${fold.p1},${fold.p2}`) return p; // (with its full name)
     if (!folds) return namedFold({ ...fold, foldDir, type: foldDir }, foldDir);
     const both = folds.map(({ p1, p2, side, angleDeg, layerScope, targetLayer, seedPoint, heldUV, heldWith, pile, lead }) => ({
@@ -10129,6 +10138,7 @@ export function initOrigamiStudio() {
     squash: '<path d="M12 4 3 12l9 8 9-8z"/><path d="M12 4v16"/>',
     petal: '<path d="M12 3 5 12l7 9 7-9z"/><path d="M5 12h14"/>',
     tuck: '<path d="M2 6h13M2 18h20"/><path d="M20 12H7m4-4-4 4 4 4"/>',
+    slip: '<path d="M3 11v9h18v-9M3 11h5m8 0h5"/><path d="M12 3v12m-4-4 4 4 4-4"/>',
     stand: '<path d="M2 20h20M12 20V4"/><path d="m8 8 4-4 4 4"/>',
     pile: '<path d="M2 18h13a6.5 6.5 0 0 0 0-13H8"/><path d="M2 14h13a2.5 2.5 0 0 0 0-5H8"/>',
   }).map(([k, d]) => [k, `<svg class="way-svg" viewBox="0 0 24 24" aria-hidden="true">${d}</svg>`]));
@@ -10191,6 +10201,7 @@ export function initOrigamiStudio() {
             <button class="ctx-chip" data-ctx-pile="1" title="${t('pileTitle')}">${FOLD_WAY_ICONS.pile}${t('pileAll')}</button>${chips.length ? '<span class="ctx-sep"></span>' : ''}`);
         const instead = (meant || []).map(({ way }) => `
             <button class="ctx-chip" data-ctx-meant="${way}" title="${t('meantElseTitles')[way]}">${FOLD_WAY_ICONS[way] || FOLD_WAY_ICONS.plain}${way === 'here' ? t('meantHere') : t('foldWayNames')[way]}</button>`);
+        bar.classList.remove('is-low');
         const group = (title, list, more = '') => (list.length ? `<span class="ctx-ways${more}" role="group" aria-label="${title}"><span class="ctx-lbl">${title}</span>${list.join('')}</span><span class="ctx-sep"></span>` : '');
         bar.innerHTML = `
           ${group(t('foldWaysTitle'), chips)}${group(t('meantElseTitle'), instead, ' ctx-meant')}
@@ -10210,8 +10221,11 @@ export function initOrigamiStudio() {
           row.after(pile);
           if (bar.offsetHeight > before + 4) row.prepend(pile, line);
         }
-        // On the smallest phones the words do without their little pictures
+        // On the smallest phones the words do without their little pictures, or go in two rows
         if (isTooLong()) row.classList.add('is-tight');
+        if (isTooLong()) row.classList.add('is-split');
+        // (beside the paper, on a phone lying on its side, they stand one below the other)
+        if (bar.scrollHeight > bar.clientHeight + 1) bar.classList.add('is-low');
       }
       bar.querySelectorAll('[data-ctx-way]').forEach(b => {
         const on = b.dataset.ctxWay === wayOfFold(state.freeSteps[state.freeSteps.length - 1]);
@@ -10975,9 +10989,15 @@ export function initOrigamiStudio() {
   function findStageShift() {
     const stage = canvas.getBoundingClientRect();
     stageShift.room = null;
-    stageShift.bars = ['top', 'bottom'].flatMap(side => stageBars[side].filter(el => el?.offsetHeight).map((el) => {
-      const r = el.getBoundingClientRect();
-      return { side, left: r.left - stage.left, right: r.right - stage.left, edge: (side === 'top' ? r.bottom : r.top) - stage.top };
+    // (on a phone lying on its side the columns of buttons stand to the left and right of the paper)
+    const isLying = isMobileViewport() && stage.width > stage.height;
+    stageShift.bars = ['top', 'bottom'].flatMap(at => stageBars[at].filter(el => el?.offsetHeight).map((el) => {
+      const r = el.getBoundingClientRect(), isLeft = r.left + r.right < stage.left + stage.right;
+      const side = isLying && r.height > r.width ? (isLeft ? 'left' : 'right') : at;
+      return {
+        side, left: r.left - stage.left, right: r.right - stage.left, top: r.top - stage.top, bottom: r.bottom - stage.top,
+        edge: { top: r.bottom - stage.top, bottom: r.top - stage.top, left: r.right - stage.left, right: r.left - stage.left }[side],
+      };
     }));
     if (!isMobileViewport()) return 0;
     // What stands beside the paper, as on a phone lying on its side, leaves it the whole height

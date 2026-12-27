@@ -2706,6 +2706,7 @@ details.panel-fold > summary .fold-summary { margin-left: 0; }
   .ctx-chip .way-svg { width: 13px; }
   .ctx-ways.is-tight .ctx-chip { padding: 4px; }
   .ctx-ways.is-tight .way-svg { display: none; }
+  .ctx-ways.is-split { flex-wrap: wrap; justify-content: center; overflow: visible; }
   .ctx-slider {
     width: 56px;
   }
@@ -4300,6 +4301,8 @@ details.panel-fold > summary .fold-summary { margin-left: 0; }
   .free-context-bar .ctx-chip { flex-shrink: 0; text-align: center; }
   .free-context-bar .ctx-ways .ctx-chip { justify-content: center; }
   .free-context-bar .ctx-sep { width: auto; height: 1px; margin: 1px 6px; }
+  .free-context-bar.is-low { gap: 2px; padding: 4px; }
+  .free-context-bar.is-low .ctx-chip { padding: 2px 5px; }
   .free-context-bar:not([style*='none']) ~ .free-banner {
     left: 50%;
     transform: translateX(-50%);

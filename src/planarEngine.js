@@ -2402,6 +2402,33 @@ function paperCrossesDeeply(faces, limit = 0.03) {
     && Math.min(reachThrough(a.pts, b.pts), reachThrough(b.pts, a.pts)) > limit));
 }
 
+/**
+ * How far does a sheet that lay under another one, in the flat model `flat`, come out above it in `faces`? Sheets that
+ * part along a ridge they share do not cross there, and yet only one of them can be in front.
+ */
+export function comesOutOver(flat, faces) {
+  const was = faces.map(f => flat[findHeldFace(flat, middleOfFace(f))]), known = new Map();
+  const layOn = (a, b) => {
+    const key = `${flat.indexOf(a)},${flat.indexOf(b)}`;
+    if (!known.has(key)) known.set(key, b.layer - a.layer > 0.25 && sheetsOverlap(a.pts, b.pts));
+    return known.get(key);
+  };
+  const lies = faces.map(({ pts }) => { const n = polyNormal(pts), c = polyCentroid(pts); return Math.abs(n.z) > 0.05 && ((p) => c.z - ((p.x - c.x) * n.x + (p.y - c.y) * n.y) / n.z); });
+  let most = 0;
+  faces.forEach((f, i) => faces.forEach((g, j) => {
+    if (i === j || !was[i] || !was[j] || !lies[i] || !lies[j] || !layOn(was[i], was[j])) return;
+    // (where the two are seen over one another)
+    let part = { pts: f.pts.map(p => v3(p.x, p.y, 0)), uvs: f.pts.map(() => ({ u: 0, v: 0 })) };
+    const way = Math.sign(polyNormal(g.pts).z);
+    g.pts.forEach((a, k) => {
+      const b = g.pts[(k + 1) % g.pts.length], n = v3((a.y - b.y) * way, (b.x - a.x) * way, 0);
+      if (part && Math.hypot(n.x, n.y) > 1e-6) part = splitPolygonByPlane(part.pts, part.uvs, v3(a.x, a.y, 0), norm(n)).pos;
+    });
+    if (part && polyArea3D(part.pts) > 0.002) for (const p of part.pts) most = Math.max(most, lies[i](p) - lies[j](p));
+  }));
+  return most;
+}
+
 /** How far (squared) the point `s` along one edge is from the point `t` along another. */
 function apartAlong({ a, d }, s, { a: b, d: e }, t) {
   const x = a.x + d.x * s - (b.x + e.x * t), y = a.y + d.y * s - (b.y + e.y * t), z = a.z + d.z * s - (b.z + e.z * t);
@@ -2919,7 +2946,8 @@ function foldCollides(evaluate) {
  * Round off a technique (pleat, reverse, squash, petal ...): slide its sheets into the stack where
  * real paper would lie, build the end state, and say why when real paper could not get there.
  *
- * `move(t, opts)` returns { faces, guides, landed } — `landed` once the sheets lie in the stack.
+ * `move(t, opts)` returns { faces, guides, landed } — `landed` once the sheets lie in the stack (a piece of a sheet
+ * that is not there at the end says which one it goes with: `seat`, its place in the list).
  * `plans` are the ways to stack them, best first: { layers?, above?, accept? } as in settleSheets;
  * one with `onlyWay` counts only if none of those after it is possible.
  */
@@ -2931,7 +2959,7 @@ function finishTechnique(baseState, move, addedCreases, { plans = [{}], settle =
     const r = move(t, opts);
     if (r.landed) {
       const at = landing || chosen.layers;
-      if (at) r.faces.forEach((f, i) => { if (f.moving) f.layer = at[i]; });
+      if (at) r.faces.forEach((f, i) => { if (f.moving) f.layer = at[f.seat ?? i]; });
     }
     return { faces: r.faces, creases, guides: r.guides };
   };
@@ -2977,6 +3005,53 @@ function finishTechnique(baseState, move, addedCreases, { plans = [{}], settle =
   else if (!isFlatPaper(endState.faces) && coversStandingFlap(endState.faces) && !coversStandingFlap(baseState.faces)) blocked = 'collide';
   return { evaluate, endState, physicsNote: '', blocked };
 }
+
+/**
+ * The tip of a flap (`moveFaces`, on the side `beyond` of the crease) goes into a pocket that opens there: in front of
+ * its flap (`way` 1), or behind it (-1), over the rim of the pocket the flap lies on. It goes in as a hand tucks it in:
+ * the end bends over and slips in first, so that no paper has to pass through another.
+ */
+function slipIntoPocket(baseState, { p1, p2, axis, beyond, stayFaces, moveFaces, addedCreases, way, progressOf }) {
+  const far = (p) => dot(sub(p, p1), beyond), most = Math.max(...moveFaces.flatMap(f => f.pts.map(far)));
+  const guides = [{ p1, p2, type: way > 0 ? 'valley' : 'mountain' }], n = stayFaces.length;
+  const cut = (f, at) => splitPolygonByPlane(f.pts, f.uvs, add(p1, scale(beyond, at)), beyond);
+  // Paper other than its own flap that the tip gets under. The nearest such sheet is tried first
+  const ends = moveFaces.map(f => f.pts.map(p => sub(p, scale(beyond, 2 * far(p)))));
+  const meets = ends.map(pts => stayFaces.map((_, k) => k).filter(k => !stayFaces[k].isOwn && sheetsOverlap(stayFaces[k].pts, pts)));
+  const own = stayFaces.filter(f => f.isOwn).map(f => f.layer), rim = way > 0 ? Math.max(...own) : Math.min(...own);
+  const next = meets.flat().map(k => stayFaces[k].layer).filter(l => (l - rim) * way > 0).sort((a, b) => (a - b) * way)[0];
+  const bed = next === undefined ? rim + way * 0.5 : way > 0 ? (rim + next) / 2 : next - 0.5;
+
+  const move = (t, opts) => {
+    const e = progressOf(t, opts), at = most * (1 - e), lean = opts?.bend === false ? 0 : Math.sin(Math.PI * e) * 0.75;
+    const along = add(scale(beyond, Math.cos(lean)), scale(Z_UP, Math.sin(lean))), up = add(scale(beyond, -Math.sin(lean)), scale(Z_UP, Math.cos(lean)));
+    const lift = (part) => part.pts.map((p) => { const d = far(p); return d > 0 ? add(sub(p, scale(beyond, d)), scale(along, d)) : p; });
+    const faces = stayFaces.map(({ pts, uvs, layer, up: u }) => ({ pts, uvs, layer, up: u })), last = [];
+    moveFaces.forEach((f, m) => {
+      const { pos, neg } = e <= 0 ? { pos: null, neg: f } : e >= 1 ? { pos: f, neg: null } : cut(f, at);
+      if (neg) last.push({ pts: lift(neg), uvs: neg.uvs, layer: f.layer, up: lean ? up : upOf(f) });
+      if (!pos) return;
+      const over = { ...pos, pts: pos.pts.map(p => sub(p, scale(beyond, 2 * (far(p) - at)))) };
+      const { pos: out, neg: inside } = e >= 1 ? { pos: null, neg: over } : cut(over, 0);
+      if (inside) faces.push({ pts: inside.pts, uvs: inside.uvs, layer: bed, up: upOf(f), moving: true, seat: n + m });
+      if (out) last.push({ pts: lift(out), uvs: out.uvs, layer: bed, up: lean ? up : upOf(f), moving: true, seat: n + m });
+    });
+    return { faces: [...faces, ...last], guides, landed: true };
+  };
+  const seams = moveFaces.map(f => stayFaces.map((_, k) => k).filter(k => stayFaces[k].isOwn && facesShareUVSeam(stayFaces[k], f)));
+  // In the pocket: between two sheets that are not its own, or between its own flap and the cover in front of that
+  const accept = (rank) => moveFaces.every((_, m) => {
+    const mine = rank[n + m];
+    return seams[m].every(k => (mine - rank[k]) * way > 0) && meets[m].some(k => rank[k] > mine) && (way > 0 || meets[m].some(k => rank[k] < mine));
+  });
+  const done = finishTechnique(baseState, move, addedCreases, { plans: [{ accept }], reason: 'noPocket' });
+  // It has to get there, too: on its way in it must not catch on the sides of the pocket
+  if (!done.blocked && [0.3, 0.5, 0.7, 0.85].some((e) => { const { faces } = done.evaluate(e, { progress: e, bend: false }); return stackOrderBroken(faces) && !stackOrderBroken(baseState.faces); })) done.blocked = 'noPocket';
+  return done;
+}
+
+/** Do sheets of a flat model that is pulled or blown open change places on the way? */
+const turnsOver = (flat, evaluate) => isFlatPaper(flat) && [0.5, 1].some(p => comesOutOver(flat, evaluate(p, { progress: p, bend: false }).faces) > 0.03);
 
 /** Rigid motion about O that carries the directions (a0, b0) onto (a1, b1). */
 function turnFrame(O, a0, b0, a1, b1) {
@@ -4050,16 +4125,17 @@ export function foldWithPile(baseState, step) {
 
 /**
  * The crease of a fold just made, folded another way: the tip pushed in between the sheets of its flap
- * ('inside'), wrapped around them ('outside'), its pocket or pockets opened and pressed flat ('squash'), or the
- * flap slid into a pocket where it lands ('tuck'). Only ways that take the same sheets and that real
- * paper can go. Returns [{ way, step, compiled }].
+ * ('inside'), wrapped around them ('outside'), its pocket or pockets opened and pressed flat ('squash'), the tip
+ * slipped into a pocket that opens there ('slip'), or the flap turned in between the sheets where it lands ('tuck').
+ * Only ways that take the same sheets and that real paper can go. Returns [{ way, step, compiled }].
  */
 export const foldVariants = (baseState, step) => [...seekFoldVariants(baseState, step)].filter(Boolean);
 
 /**
  * foldVariants, one attempt after the other: in a thick stack each may take a while. Yields null for a way that does
  * not go. `only`: just this way, a squash just the way `how` it is opened: {}, over its own hinge ({ onHinge: true }),
- * its flaps to the outside ({ spread: true }), or by the front sheet that goes there alone ({ front: true }).
+ * its flaps to the outside ({ spread: true }), or by the front sheet that goes there alone ({ front: true }); 'slip'
+ * just into the pocket in 'front' of its flap or 'behind' it ({ slip }).
  */
 export function* seekFoldVariants(baseState, step, only = '', how = null) {
   const { faces } = baseState;
@@ -4130,7 +4206,11 @@ export function* seekFoldVariants(baseState, step, only = '', how = null) {
     return turns.size === 1 && lies.some((f, i) => f.moving && [1, -1].every(way => lies.some((g, j) => !g.moving
       && (at[j].layer - at[i].layer) * way > 0 && convexOverlapXY(f.pts, g.pts, 0.06))));
   };
-  if (step.type === 'valley' && !found.has('inside')) yield attempt('tuck', 'tuck', isTuckedIn);
+  for (const slip of how?.slip ? [how.slip] : step.type === 'valley' ? ['front', 'behind'] : ['behind', 'front']) {
+    if (!found.has('slip')) yield attempt('slip', 'tuck', isTuckedIn, { slip });
+  }
+  // ... or at least turned in between the sheets of the model
+  if (step.type === 'valley' && !found.has('inside') && !found.has('slip')) yield attempt('tuck', 'tuck', isTuckedIn);
 }
 
 /**
@@ -4156,7 +4236,7 @@ export function* seekPairVariants(baseState, step) {
   if (!halves.every(Boolean)) return;
   const middle = (step.folds[0].p1[0] + step.folds[1].p1[0]) / 2, gap = (...both) => twinGap(...both.map(q => q.filter(f => f.moving)), middle);
   const most = gap(...[0, 1].map(k => lies.filter(f => f.subFoldIdx === k))) + 0.006; // (a model folded by hand is never quite even)
-  const go = (base, half, way, how) => [...seekFoldVariants(base, half, way, way === 'squash' ? how : null)].find(Boolean);
+  const go = (base, half, way, how) => [...seekFoldVariants(base, half, way, way === 'squash' || way === 'slip' ? how : null)].find(Boolean);
   for (const one of seekFoldVariants(baseState, halves[0])) {
     yield null;
     if (!one) continue;
@@ -5464,11 +5544,17 @@ function compilePlanarStepRaw(baseState, step) {
       if (seg) addedCreases.push({ ...seg, type: 'valley' });
       const movingPoly = side > 0 ? pos : neg;
       const stayPoly = side > 0 ? neg : pos;
-      if (stayPoly) stayFaces.push({ ...stayPoly, layer: f.layer, up: f.up });
+      if (stayPoly) stayFaces.push({ ...stayPoly, layer: f.layer, up: f.up, ...(step.slip ? { isOwn: true } : {}) });
       if (movingPoly) {
         const hinge = hingeInfo ? hingeInfo.hingeFor(f) : computeFaceHinge(pos, neg, movingPoly, p1, planeNormal, axis);
         moveFaces.push({ ...movingPoly, layer: f.layer, up: f.up, hingeOrigin: hinge.origin, hingeAxis: hinge.axis });
       }
+    }
+
+    if (step.slip && moveFaces.length > 0 && stayFaces.length > 0) {
+      const done = slipIntoPocket(baseState, { p1, p2, axis, beyond: scale(planeNormal, side), stayFaces, moveFaces, addedCreases, way: step.slip === 'behind' ? -1 : 1, progressOf });
+      if (hingeInfo && hingeInfo.crossTilted.length) done.blocked = 'cross';
+      return done;
     }
 
     if (moveFaces.length > 0 && stayFaces.length > 0) {
@@ -6288,7 +6374,7 @@ function compilePlanarStepRaw(baseState, step) {
     // The hull only exists for the diamond of a paper boat; blown-up sheets may touch, not cross
     let blocked = '';
     if (mode === 'boatHull' && !isRealBoatDiamond) blocked = 'notBoat';
-    else if (mode === 'inflate' && paperCrossesDeeply(endState.faces) && !paperCrossesDeeply(baseState.faces)) blocked = 'collide';
+    else if (mode === 'inflate' && ((paperCrossesDeeply(endState.faces) && !paperCrossesDeeply(baseState.faces)) || (!balloon && turnsOver(baseState.faces, evaluate)))) blocked = 'collide';
     return { evaluate, endState, physicsNote: '', blocked };
   }
 
@@ -6376,6 +6462,7 @@ function compilePlanarStepRaw(baseState, step) {
     // The solver only keeps the sheet from stretching; it does not know that paper is solid
     const spoiled = !paperPassesThroughItself(baseState.faces)
       && ([0.5, 1].some(p => paperPassesThroughItself(evaluate(p, { progress: p, bend: false }).faces)) || foldTears(evaluate)
+        || turnsOver(baseState.faces, evaluate)
         || [stackOrderBroken, coversStandingFlap].some(isWrong => isWrong(endState.faces) && !isWrong(baseState.faces)));
     return { evaluate, endState, physicsNote: '', blocked: spoiled ? 'collide' : '' };
   }

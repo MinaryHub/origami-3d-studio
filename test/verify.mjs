@@ -1,6 +1,6 @@
 import fs from 'fs';
 import { ORIGAMI_CATALOG } from '../src/kinematicModels.js';
-import { compilePlanarTimeline, bodyBehind, sheetsEndingAt, tipOfGrip, compactLayers, computeSnapPoints, computeAngleBisectorTargets, getScaleTicks, analyzeLineFoldSides, compilePlanarStep, foldWithPile, seekPairVariants, createInitialPaper, estimateBendRadius, bendTipOffset, paperAreaBySide, suggestGrabLayer, analyzeGrabPoint, findUnfoldTargetForUV,
+import { compilePlanarTimeline, comesOutOver, bodyBehind, sheetsEndingAt, tipOfGrip, compactLayers, computeSnapPoints, computeAngleBisectorTargets, getScaleTicks, analyzeLineFoldSides, compilePlanarStep, foldWithPile, seekPairVariants, createInitialPaper, estimateBendRadius, bendTipOffset, paperAreaBySide, suggestGrabLayer, analyzeGrabPoint, findUnfoldTargetForUV,
   findHeldFace, reachPinchedPaper, limitFoldReach, sheetsLiftedWith, twinGap, sheetsBoundTo, paperPassesThroughItself, coversStandingFlap, stackOrderBroken, listSheetsAt, sheetAndCovers, withoutStep, foldedLast, stepsWithout, stepsWith, sheetsOverlap, isFlatPaper,
   bodiesAtTip, bodiesBeside, closeStackRules, foldVariants, ridgesOfSheet, wanderingCreases, tipAxis, otherPlies, endOfBox } from '../src/planarEngine.js';
 import { localizeModel } from '../src/i18n.js';
@@ -5707,6 +5707,54 @@ console.log('\nTest Group 69: Only What Lies Between the Fingers');
   const tipFold = { type: 'valley', foldDir: 'valley', p1: [1.2, -0.4], p2: [-0.2, 1], side: 1, angleDeg: 180, layerScope: 'top', heldUV: ear };
   assert(compilePlanarStep(strip, tipFold).movingBase.length === 2 && foldWithPile(strip, tipFold) === null, '69g: these two hang together, and no more can come along');
   console.log('  [OK] The hand takes flaps by their edges, and the rest of the paper stays where it is');
+}
+
+console.log('\nTest Group 70: The End of a Flap Slips Into a Pocket');
+{
+  // The corner of a bookmark: a triangle whose front sheet is folded down, an ear folded up, and its tip put into the
+  // pocket between the two sheets behind it
+  const k = Math.SQRT1_2, square = createInitialPaper(2, 2), line = (y, more) => ({ type: 'valley', foldDir: 'valley', p1: [-2, y], p2: [2, y], side: 1, angleDeg: 180, layerScope: 'top', ...more });
+  const triangle = [{ type: 'rotate', angleDeg: 45 }, { type: 'valley', foldDir: 'valley', p1: [2, 0], p2: [-2, 0], side: 1, angleDeg: 180, layerScope: 'all' }, line(k, { heldUV: [0.01, 0.01] })];
+  const ear = (s) => ({ p1: [2 * s, 2], p2: [-s, -1], side: s, angleDeg: 180, layerScope: 'top', heldUV: s > 0 ? [0.98, 0.01] : [0.01, 0.98], heldWith: [[2 / 3, 2 / 3]] });
+  const tip = (s) => ({ p1: [-2 * s, k], p2: [2 * s, k], side: s, angleDeg: 180, layerScope: 'top', heldUV: s > 0 ? [0.995, 0.01] : [0.01, 0.995], heldWith: [s > 0 ? [2 / 3, 1 / 6] : [1 / 6, 2 / 3]] });
+  const { finalState: oneEar } = compilePlanarTimeline(square, [...triangle, { type: 'valley', foldDir: 'valley', ...ear(1) }]);
+  const inCorner = (f, s) => Math.max(...f.pts.map(p => p.x * s)) < k + 1e-3 && Math.min(...f.pts.map(p => p.x * s)) > -1e-3;
+  const covers = (pts, x, y) => new Set(pts.map((a, i) => { const b = pts[(i + 1) % pts.length]; return Math.sign((b.x - a.x) * (y - a.y) - (b.y - a.y) * (x - a.x)); })).size === 1;
+  const stackAt = (faces, x, y) => faces.filter(f => covers(f.pts, x, y)).sort((a, b) => a.layer - b.layer);
+  const joined = (f, g) => f.uvs.filter(p => g.uvs.some(q => Math.hypot(p.u - q.u, p.v - q.v) < 1e-6)).length >= 2;
+  const plain = { type: 'valley', foldDir: 'valley', ...tip(1) }, ways = foldVariants(oneEar, plain), slip = ways.find(w => w.way === 'slip');
+  assert(slip?.step.type === 'tuck' && slip.step.slip === 'behind', `70a: the tip of the ear may go into the pocket behind it (${ways.map(w => w.way)})`);
+  if (slip) {
+    const { endState, evaluate } = slip.compiled, end = evaluate(1, { progress: 1, bend: false }).faces, pile = stackAt(end, 0.2357, 0.4714);
+    assert(pile.length === 7 && pile.every((f, i) => !!f.moving === (i === 1 || i === 2)), `70a: both plies between the back sheet and the front one (${pile.map(f => +!!f.moving).join('')})`);
+    assert(pile.slice(1, 3).every(f => pile.slice(5).some(g => joined(f, g))) && !pile.slice(3, 5).some(g => pile.slice(1, 3).some(f => joined(f, g))), '70a: and their flap in front of it all');
+    assert(!stackOrderBroken(endState.faces), '70a: they lie as paper can');
+    for (const e of [0.2, 0.5, 0.8]) {
+      const on = evaluate(e, { progress: e, bend: false }).faces, inside = on.filter(f => f.moving && f.pts.every(p => p.y < k + 1e-6)), depth = k - Math.min(k, ...on.filter(f => f.moving).flatMap(f => f.pts.map(p => p.y)));
+      assert(inside.length === (e > 0.5 ? 2 : 0) && Math.abs(depth - Math.max(0, 2 * e - 1) * k) < 1e-6 && !stackOrderBroken(on), `70a: on the way in the end goes first (${inside.length}, ${depth.toFixed(3)} deep at ${e})`);
+      const uvArea = on.reduce((sum, f) => sum + Math.abs(f.uvs.reduce((a, q, i) => { const r = f.uvs[(i + 1) % f.uvs.length]; return a + q.u * r.v - r.u * q.v; }, 0)) / 2, 0);
+      assert(Math.abs(uvArea - 1) < 1e-6, `70a: with all of the paper there (${uvArea.toFixed(6)} at ${e})`);
+    }
+  }
+  const { finalState: twoEars } = compilePlanarTimeline(square, [...triangle, { type: 'multiFold', folds: [1, -1].map(s => ({ foldType: 'valley', ...ear(s) })) }]);
+  const both = [...seekPairVariants(twoEars, { type: 'multiFold', folds: [1, -1].map(s => ({ foldType: 'valley', ...tip(s) })) })].find(w => w?.way === 'slip');
+  assert(both && !both.compiled.blocked && !stackOrderBroken(both.compiled.endState.faces), '70b: with both ears up both tips go in at once');
+  if (both) {
+    const { faces } = both.compiled.endState, [right, left] = [1, -1].map(s => stackAt(faces, 0.2357 * s, 0.4714).map(f => inCorner(f, s)));
+    assert(right.length === 7 && right.join() === left.join() && right[1] && right[2] && !right[3], `70b: and equally deep (${right.map(Number).join('')} ${left.map(Number).join('')})`);
+    // Such a bookmark opens at its mouth. The solver that pulls models apart would push the tips out through the back
+    const pull = compilePlanarStep(both.compiled.endState, { type: 'physicsDeform', mode: 'pullApart' });
+    assert(pull.blocked === 'collide' && comesOutOver(faces, pull.evaluate(1, { progress: 1, bend: false }).faces) > 0.1, `70c: paper is not pulled through paper (${pull.blocked || 'offered'})`);
+    assert(comesOutOver(faces, faces) < 1e-6, '70c: what lies flat has not changed places');
+  }
+  const heart = ORIGAMI_CATALOG.find(q => q.id === 'model-heart'), { finalState: cupboard } = compilePlanarTimeline(heart.paper, heart.steps.slice(0, 3));
+  assert(!compilePlanarStep(cupboard, { type: 'physicsDeform', mode: 'pullApart' }).blocked, '70c: other models still open');
+  assert(compilePlanarStep(compilePlanarTimeline(square, [{ type: 'valley', foldDir: 'valley', p1: [2, 0], p2: [-2, 0], side: 1, angleDeg: 180, layerScope: 'all' }, { type: 'valley', foldDir: 'valley', p1: [0, 2], p2: [0, -2], side: 1, angleDeg: 180, layerScope: 'all' }]).finalState, { type: 'shape3d', mode: 'inflate' }).blocked === 'collide', '70c: nor blown through it');
+  // No pocket, no such way: an ear on a single sheet
+  const { finalState: lone } = compilePlanarTimeline(square, [{ type: 'valley', foldDir: 'valley', p1: [2, -1], p2: [-1, 2], side: -1, angleDeg: 180, layerScope: 'all' }]);
+  const short = { type: 'valley', foldDir: 'valley', p1: [1.2, -0.8], p2: [-0.8, 1.2], side: 1, angleDeg: 180, layerScope: 'top', heldUV: [0.99, 0.99] };
+  assert(!compilePlanarStep(lone, short).blocked && !foldVariants(lone, short).some(w => w.way === 'slip'), '70d: where no pocket is there is none to slip into');
+  console.log('  [OK] The end of a flap goes into the pocket it lies on, and paper never through paper');
 }
 
 console.log(`\nSUMMARY: ${passed} passed, ${failed} failed`);
