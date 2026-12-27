@@ -18,7 +18,7 @@ import {
   computeSpringbackDeg, applyCreaseMemoryRelief, OrigamiXPBDSolver, solveInextensibleDeform,
 } from '../src/paperPhysics.js';
 import {
-  materialPointAt, materialUVOnFace, shapeBetween, sampleMaterialPath, sampleHandFrames, trackSpotPath, pickCarryCorner,
+  materialPointAt, materialUVOnFace, mirroredSpot, shapeBetween, sampleMaterialPath, sampleHandFrames, trackSpotPath, pickCarryCorner,
   carriedFraction, projectHandPath, closestOnHandPath, trackHandSwing, handPathSag, findPaperEdgeGrab, restingEdgeGrab, collectFlatPaperLines,
   middleLineAlong, computeHandAlignTargets, snapStandingAngle, staysUp, resolveHingeRelease, createCreaseRub,
   advanceCreaseRub, rubbedSpans, ridgeOnPaper, isRubMotion, HAND_HOME_PITCH, resolveTurnRelease, flickOver, deskVisibility,
@@ -5363,6 +5363,62 @@ console.log('\nTest Group 61: Only What the Hand Holds Is Folded');
   const mid = built.evaluate(1, 0.25).faces, late = built.evaluate(1, 0.75).faces, moves = (faces) => [...new Set(faces.filter(f => f.moving).flatMap(f => f.pts.filter(p => Math.abs(p.x) > 0.6).map(p => Math.sign(p.x))))];
   assert(`${moves(mid)}` === '-1' && `${moves(late)}` === '1', `61f: one after the other (${moves(mid)}; ${moves(late)})`);
   console.log('  [OK] The pile between the fingers is folded, and nothing beside it');
+}
+
+console.log('\nTest Group 62: Both Halves of a Model at Once');
+{
+  // A cicada: a triangle with both corners folded up to its tip. Each wing is two sheets, and they lie side by side
+  const paper = { width: 2, height: 2 };
+  const half = { type: 'valley', p1: [-1.45, 0], p2: [1.45, 0], side: -1, angleDeg: 180, layerScope: 'all' };
+  const corners = { type: 'multiFold', folds: [
+    { p1: [0, 0], p2: [-1, 1], side: 1, foldType: 'valley', angleDeg: 180, layerScope: 'all' }, { p1: [0, 0], p2: [1, 1], side: -1, foldType: 'valley', angleDeg: 180, layerScope: 'all' },
+  ] };
+  const cicada = compilePlanarTimeline(paper, [{ type: 'rotate', angleDeg: 45 }, half, corners]).finalState, { faces } = cicada;
+  const mid = (pts) => pts.reduce((m, p) => ({ x: m.x + p.x / pts.length, y: m.y + p.y / pts.length }), { x: 0, y: 0 });
+  const inner = ({ uvs }) => [uvs.reduce((m, q) => m + q.u, 0) / uvs.length, uvs.reduce((m, q) => m + q.v, 0) / uvs.length];
+  const wings = faces.filter(f => Math.abs(mid(f.pts).x) > 0.1);
+  const twins = wings.map(f => [mid(f.pts), mid(faces[findHeldFace(faces, mirroredSpot(faces, inner(f), 0))].pts), f, faces[findHeldFace(faces, mirroredSpot(faces, inner(f), 0))]]);
+  assert(wings.length === 4 && twins.every(([a, b]) => Math.abs(a.x + b.x) < 1e-6 && Math.abs(a.y - b.y) < 1e-6), `62a: every sheet of a wing has its like in the other wing (${wings.length})`);
+  const rank = (f) => wings.filter(g => mid(g.pts).x * mid(f.pts).x > 0 && g.layer > f.layer).length;
+  assert(twins.every(([, , f, g]) => rank(f) === rank(g)), '62a: … the front one the front one, the one behind it the one behind it');
+  assert(mirroredSpot(faces, inner(wings[0]), 9) === null, '62a: … and none where there is no paper');
+
+  // The tip of the left wing pulled down and out, the right one does the same
+  const left = wings.filter(f => mid(f.pts).x < 0).sort((a, b) => b.layer - a.layer), at = inner(left[0]);
+  const over = (deg, y) => { const a = (deg * Math.PI) / 180; return { p1: [-1.5 * Math.cos(a), y - 1.5 * Math.sin(a)], p2: [1.5 * Math.cos(a), y + 1.5 * Math.sin(a)] }; };
+  const flip = ([x, y]) => [-x, y], lineOf = (q) => over(-10, q);
+  const pairAt = (line, how, uv = at) => {
+    const own = { ...line, side: 1, foldType: 'valley', angleDeg: 180, ...how, heldUV: uv };
+    return { type: 'multiFold', folds: [own, { ...own, p1: flip(own.p1), p2: flip(own.p2), side: -1, heldUV: mirroredSpot(faces, uv, 0) }] };
+  };
+  const moved = (fold) => fold.evaluate(1, { progress: 1, bend: false }).faces.filter(f => f.moving), sorted = (list) => list.map(v => v.toFixed(5)).sort().join(' ');
+  const spots = (parts, m = 1) => sorted(parts.flatMap(f => f.pts.map(p => p.x * m + p.y * 10))), isLike = (parts) => spots(parts.filter(f => mid(f.pts).x < 0)) === spots(parts.filter(f => mid(f.pts).x > 0), -1);
+  const down = compilePlanarStep(cicada, pairAt(lineOf(0.6), { layerScope: 'top' }));
+  assert(!down.blocked && moved(down).length === 4 && isLike(moved(down)), `62b: both wings come down alike (${down.blocked}, ${moved(down).length})`);
+  assert(down.spans?.length === 2 && down.spans.every(Boolean), '62b: … each about its own crease');
+  const one = compilePlanarStep(cicada, { type: 'valley', ...pairAt(lineOf(0.6), { layerScope: 'top' }).folds[0], foldType: undefined });
+  assert(!one.blocked && moved(one).every(f => mid(f.pts).x < 0), '62b: … while one alone leaves the other as it is');
+  const both = compilePlanarStep(cicada, pairAt(over(-10, 1.2), { layerScope: 'all', pile: true }));
+  assert(both.blocked, `62c: the tip of the model cannot be folded to two sides at once (${both.blocked})`);
+
+  // All sheets of the tip, or only the front ones: for both halves alike
+  const house = compilePlanarTimeline(paper, [{ type: 'valley', p1: [-1.4, 0], p2: [1.4, 0], side: 1, angleDeg: 180, layerScope: 'all' }]).finalState;
+  const end = { p1: [-0.5, 0.5], p2: [-0.5, -1.5], side: -1, foldType: 'valley', angleDeg: 180, layerScope: 'top', heldUV: [0.01, 0.75], heldWith: [[0.375, 0.25]] };
+  const ends = { type: 'multiFold', folds: [end, { ...end, p1: [0.5, 0.5], p2: [0.5, -1.5], side: 1, heldUV: [0.99, 0.75], heldWith: [[0.625, 0.25]] }] };
+  const tip = { p1: [-1.2, -0.7], p2: [-0.7, -1.2], side: -1, foldType: 'valley', angleDeg: 180, layerScope: 'top', heldUV: [0.01, 0.99] };
+  const tips = { type: 'multiFold', folds: [tip, { ...tip, p1: [1.2, -0.7], p2: [0.7, -1.2], side: 1, heldUV: [0.99, 0.99] }] };
+  const front = compilePlanarStep(house, tips), all = foldWithPile(house, tips), again = all && foldWithPile(house, all);
+  assert(!front.blocked && moved(front).length === 2, `62d: the front sheet of two corners at once (${front.blocked}, ${moved(front).length})`);
+  assert(all?.folds.every(f => f.pile && f.layerScope === 'all') && moved(compilePlanarStep(house, all)).length === 4, '62d: … all sheets of both can be taken along afterwards');
+  assert(again?.folds.every(f => !f.pile && f.layerScope === 'top') && moved(compilePlanarStep(house, again)).length === 2, '62d: … and be left out again');
+
+  // Folded behind the front sheet, both slip in where one alone would
+  const tucked = (f) => ({ ...f, foldType: 'mountain' }), into = compilePlanarStep(house, { type: 'multiFold', folds: tips.folds.map(tucked) });
+  const inTurn = tips.folds.map(tucked).reduce((sheet, { foldType, ...f }) => compilePlanarStep(sheet, { type: foldType, ...f }).endState, house);
+  const order = (list) => [...list].sort((a, b) => a.layer - b.layer).map(f => mid(f.pts)).map(p => `${Math.abs(p.x).toFixed(3)},${p.y.toFixed(3)}`).join(' ');
+  assert(!into.blocked && order(into.endState.faces) === order(inTurn.faces), `62e: tucked in on both sides at once as one after the other (${into.blocked})`);
+  assert(!compilePlanarStep(house, ends).blocked, '62e: both ends of a doubled strip can come to the middle');
+  console.log('  [OK] What the hand does to one half of a model happens to the other one too');
 }
 
 console.log(`\nSUMMARY: ${passed} passed, ${failed} failed`);

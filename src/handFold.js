@@ -11,7 +11,7 @@
 // ============================================================================
 
 import { v3, add, sub, scale, dot, cross, norm, worldToCamera, projectPoint, splitPolygonByPlane, polyArea3D, polyCentroid, polyNormal, convexOutline } from './math3d.js';
-import { sheetsOverlap } from './planarEngine.js';
+import { sheetsOverlap, findHeldFace } from './planarEngine.js';
 
 const HF_DEG = 180 / Math.PI;
 const hfEase = (v) => { const c = Math.max(0, Math.min(1, v)); return c * c * (3 - 2 * c); };
@@ -120,6 +120,26 @@ function hfUVInPlane(face, p) {
 export function materialUVOnFace(face, p) {
   const q = hfUVInPlane(face, p), clamp01 = (x) => Math.max(0, Math.min(1, x));
   return q && { u: clamp01(q.u), v: clamp01(q.v) };
+}
+
+/**
+ * The spot on the other half of a symmetric model that answers to `uv` on this one: on the sheet that is the mirror
+ * image of the one `uv` lies on, or else as many sheets down, counted from above (or from `below`). Null if there is none.
+ */
+export function mirroredSpot(faces, [u, v], axisX, below = false) {
+  const own = findHeldFace(faces, [u, v]), P = own < 0 ? null : materialPointAt([faces[own]], { u, v });
+  if (!P) return null;
+  const across = (p) => v3(2 * axisX - p.x, p.y, p.z), Q = across(P);
+  const holds = ({ pts }, p) => hfUvDistance({ u: p.x, v: p.y }, pts.map(q => ({ u: q.x, v: q.y }))) < 2e-3;
+  const under = (p) => faces.map((_, i) => i).filter(i => holds(faces[i], p)).sort((a, b) => (faces[b].layer - faces[a].layer) * (below ? -1 : 1));
+  const there = under(Q), nth = under(P).indexOf(own), size = polyArea3D(faces[own].pts), middle = across(polyCentroid(faces[own].pts));
+  const twins = there.filter((i) => {
+    const c = polyCentroid(faces[i].pts);
+    return Math.hypot(c.x - middle.x, c.y - middle.y) < 0.02 && Math.abs(polyArea3D(faces[i].pts) - size) < size * 0.04;
+  });
+  const at = twins.sort((a, b) => Math.abs(there.indexOf(a) - nth) - Math.abs(there.indexOf(b) - nth))[0] ?? there[nth];
+  const spot = at === undefined ? null : materialUVOnFace(faces[at], Q);
+  return spot && [spot.u, spot.v];
 }
 
 /**

@@ -959,6 +959,12 @@ function filterLayerEligible(faces, movingSide, planeOrigin, planeNormal, layerS
   return set;
 }
 
+/** The layer of sheet `at` of a flap (layers lo..hi) once that is slipped in between itself and the `next` sheet above or below. */
+function slippedInto(at, lo, hi, next, isAbove) {
+  const span = Math.max(1, hi - lo + 1), frac = ((isAbove ? hi - at : at - lo) + 1) / (span + 1);
+  return isAbove ? hi + (next - hi) * frac : lo - (lo - next) * frac;
+}
+
 /** How the flap of a plain fold turns: toward higher layers, and into its own pocket or not. */
 function foldMotion(layerScope, foldType) {
   return {
@@ -3910,6 +3916,12 @@ const uvTurn = ({ uvs }) => Math.sign(uvs.reduce((sum, p, i) => { const q = uvs[
  * way round, along the same crease. Null where that comes to the same.
  */
 export function foldWithPile(baseState, step) {
+  if (step.type === 'multiFold') {
+    const others = (step.folds || []).map(({ foldType, ...own }) => foldWithPile(baseState, { ...own, type: foldType }));
+    if (!others.length || !others.every(Boolean)) return null;
+    const { was: _, ...pair } = step, both = { ...pair, folds: others.map(({ type, ...own }) => ({ ...own, foldType: type })) };
+    return compilePlanarStep(baseState, both).blocked ? null : both;
+  }
   const { targetLayer, seedPoint, was, pile, ...fold } = step;
   if (!step.heldUV || step.planeNormal || (step.type !== 'valley' && step.type !== 'mountain') || !isFlatPaper(baseState.faces)) return null;
   const other = pile ? { ...fold, layerScope: step.type === 'mountain' ? 'bottom' : 'top' } : { ...fold, layerScope: 'all', pile: true };
@@ -4185,16 +4197,16 @@ function compilePlanarStepRaw(baseState, step) {
         const c = polyCentroid(workFaces[i].pts);
         return !((sf.xFilter === 'pos' && c.x < -1e-4) || (sf.xFilter === 'neg' && c.x > 1e-4));
       } : null;
-      const eligible = filterLayerEligible(workFaces, side, p1, planeNormal, sfScope, sf.targetLayer ?? null, sf.seedPoint ?? null, {
-        upward: fType !== 'mountain',
-        inward: (sfScope === 'top' && fType === 'mountain') || (sfScope === 'bottom' && fType !== 'mountain'),
-      }, xPre);
+      const pinch = pinchOf(sf), motion = foldMotion(sfScope, fType);
+      const eligible = filterLayerEligible(workFaces, side, p1, planeNormal, sfScope, sf.targetLayer ?? null, sf.seedPoint ?? null, motion, xPre, pinch);
       if (eligible.physicsNote && !mfNote) mfNote = eligible.physicsNote;
+      // Paper that hangs on the flap in the hand and on its like on the other half cannot go both ways
+      if (pinch && [...eligible].some(i => workFaces[i].foldIdx !== -1)) mfBlocked = 'cross';
 
       const free = new Set([...eligible].filter(i => workFaces[i].foldIdx === -1));
       const hingeInfo = (sf.rawAngleDeg !== undefined || sf.planeNormal)
         ? null
-        : resolveFoldHinge(workFaces, free, p1, planeNormal, axis, side, sf.seedPoint ?? null);
+        : resolveFoldHinge(workFaces, free, p1, planeNormal, axis, side, sf.seedPoint ?? null, pinch ? findHeldFace(workFaces, pinch.uv) : -1);
       if (hingeInfo && hingeInfo.crossTilted.length) mfBlocked = 'cross';
       const sfTarget = sf.rawAngleDeg !== undefined
         ? targetAngle
@@ -4211,6 +4223,7 @@ function compilePlanarStepRaw(baseState, step) {
         radialDir: hingeInfo ? hingeInfo.rdir : scale(planeNormal, side),
         planeN: hingeInfo ? hingeInfo.planeN : Z_UP,
         wayOf: countLike(hingeInfo),
+        inward: !!pinch && motion.inward,
       });
 
       const nextWork = [];
@@ -4246,7 +4259,10 @@ function compilePlanarStepRaw(baseState, step) {
         }
       }
       workFaces = nextWork;
-      if (!hingeInfo) markAxles(workFaces.filter(f => f.foldIdx === fi), p1, axis);
+      const lifted = workFaces.filter(f => f.foldIdx === fi), span = pinch && spanOnCrease(lifted, p1, axis, planeNormal);
+      if (!hingeInfo) markAxles(lifted, p1, axis);
+      if (pinch && !lifted.length) mfBlocked = 'cross';
+      if (span) guides[fi].span = span;
     });
 
     const isUneven = !baseState.faces.every(f => upOf(f).z > 0.999), ways = new Map();
@@ -4254,6 +4270,10 @@ function compilePlanarStepRaw(baseState, step) {
       const own = workFaces.map(f => [f, isUneven ? info.wayOf(f) : 1]), at = own.map(([f, way]) => (way || 1) * f.layer);
       Object.assign(info, { max: Math.max(...at, 0), min: Math.min(...at, 0) });
       for (const [f, way] of own) if (foldInfos[f.foldIdx] === info) ways.set(f, way);
+      if (!info.inward) continue;
+      const layers = (isOwn) => at.filter((_, i) => isOwn(own[i][0].foldIdx)), mine = layers(k => foldInfos[k] === info), still = layers(k => k === -1);
+      const [lo, hi] = [Math.min(...mine), Math.max(...mine)], next = info.fType === 'valley' ? Math.min(...still.filter(q => q > hi + 0.05)) : Math.max(...still.filter(q => q < lo - 0.05));
+      if (Number.isFinite(next)) info.pocket = [lo, hi, next, info.fType === 'valley'];
     }
 
     // Per-face bend frames (each sub-fold bends around its own hinge)
@@ -4296,7 +4316,7 @@ function compilePlanarStepRaw(baseState, step) {
         const ang = info.targetAngle * part;
         // (where it lies once it is over; from halfway on it counts as being there)
         const rests = !isPrecrease && info.angleDeg >= 165 && way !== 0, restacked = rests && part > 0.51;
-        const lies = rests ? way * (info.fType === 'valley' ? max + 1 + (max - at) + under : min - 1 - (at - min) - under) : 0;
+        const lies = !rests ? 0 : way * (info.pocket ? slippedInto(at, ...info.pocket) : info.fType === 'valley' ? max + 1 + (max - at) + under : min - 1 - (at - min) - under);
         const layer = restacked ? lies : f.layer;
         const hOrigin = f.hingeOrigin || info.origin;
         const hAxis = f.hingeAxis || info.axis;
@@ -4394,7 +4414,7 @@ function compilePlanarStepRaw(baseState, step) {
         }
       }
     }
-    return { evaluate, endState, physicsNote: mfNote, blocked: mfBlocked, turns, angles: foldInfos.map(q => q.angleDeg) };
+    return { evaluate, endState, physicsNote: mfNote, blocked: mfBlocked, turns, angles: foldInfos.map(q => q.angleDeg), spans: guides.map(q => q.span || null) };
   }
 
   // 4. PLEAT / CRIMP FOLD (1-line parallel pleat OR 2-line custom width / angled crimp via step.q1, step.q2)
@@ -6317,17 +6337,13 @@ function compilePlanarStepRaw(baseState, step) {
       if (rests) {
         if (foldType === 'valley') {
           if (isInwardSingle && Number.isFinite(aboveMin)) {
-            const span = Math.max(1, moveMax - moveMin + 1);
-            const frac = (moveMax - at + 1) / (span + 1);
-            lies = moveMax + (aboveMin - moveMax) * frac;
+            lies = slippedInto(at, moveMin, moveMax, aboveMin, true);
           } else {
             lies = maxAll + 1 + (moveMax - at);
           }
         } else {
           if (isInwardSingle && Number.isFinite(belowMax)) {
-            const span = Math.max(1, moveMax - moveMin + 1);
-            const frac = (at - moveMin + 1) / (span + 1);
-            lies = moveMin - (moveMin - belowMax) * frac;
+            lies = slippedInto(at, moveMin, moveMax, belowMax, false);
           } else {
             lies = minAll - 1 - (at - moveMin);
           }
