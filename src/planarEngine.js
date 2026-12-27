@@ -3930,7 +3930,7 @@ export function foldWithPile(baseState, step) {
 export const foldVariants = (baseState, step) => [...seekFoldVariants(baseState, step)].filter(Boolean);
 
 /** foldVariants, one attempt after the other: in a thick stack each may take a while. Yields null for a way that does not go. */
-export function* seekFoldVariants(baseState, step) {
+export function* seekFoldVariants(baseState, step, only = '') {
   const { faces } = baseState;
   if ((step.type !== 'valley' && step.type !== 'mountain') || step.planeNormal || Math.abs(step.angleDeg ?? 180) < 179 || !isFlatPaper(faces)) return;
   const sheet = flatSheets(faces);
@@ -3940,6 +3940,7 @@ export function* seekFoldVariants(baseState, step) {
   const own = taken(plain), same = (compiled) => { const s = taken(compiled); return s.size === own.size && [...s].every(i => own.has(i)); };
   const found = new Set();
   const attempt = (way, type, isRight = () => true, how = {}) => {
+    if (only && way !== only) return null;
     const made = { ...step, type, foldDir: step.type, ...how }, compiled = compilePlanarStep(baseState, made);
     if (compiled.blocked || !same(compiled) || !isRight(compiled)) return null;
     found.add(way);
@@ -3979,6 +3980,37 @@ export function* seekFoldVariants(baseState, step) {
       && (at[j].layer - at[i].layer) * way > 0 && convexOverlapXY(f.pts, g.pts, 0.06))));
   };
   if (step.type === 'valley' && !found.has('inside')) yield attempt('tuck', 'tuck', isTuckedIn);
+}
+
+/**
+ * seekFoldVariants for a fold made on both halves of a symmetric model at once (`multiFold`): the same way
+ * for one half after the other.
+ */
+export function* seekPairVariants(baseState, step) {
+  const { faces } = baseState, plain = compilePlanarStep(baseState, step);
+  if (step.folds?.length !== 2 || plain.blocked || !isFlatPaper(faces)) return;
+  const sheet = flatSheets(faces), lies = poseOf(plain.evaluate, 1);
+  const halves = step.folds.map(({ foldType: type = 'valley', ...fold }, k) => {
+    const p1 = v3(fold.p1[0], fold.p1[1], 0), beyond = scale(cross(Z_UP, norm(sub(v3(fold.p2[0], fold.p2[1], 0), p1))), fold.side >= 0 ? 1 : -1);
+    const mine = [...new Set(lies.filter(f => f.moving && f.subFoldIdx === k).map(f => findHeldFace(faces, middleOfFace(f))))].filter(i => i >= 0);
+    // It is held at its tip, by the sheet that shows there; the others it took along go along again
+    const tips = mine.flatMap(i => faces[i].pts.map((p, n) => ({ i, n, far: dot(sub(p, p1), beyond) })));
+    const most = Math.max(...tips.map(q => q.far)), over = (q) => faces[q.i].layer * (type === 'mountain' ? -1 : 1);
+    const held = tips.filter(q => q.far > most - 0.02).sort((a, b) => over(b) - over(a))[0];
+    if (!held) return null;
+    const { uvs } = faces[held.i], c = uvPolyCentroid(uvs), at = uvs[held.n];
+    const also = [...new Map(mine.filter(i => sheet[i] !== sheet[held.i]).map(i => [sheet[i], uvPolyCentroid(faces[i].uvs)])).values()];
+    return { ...fold, type, foldDir: type, heldUV: [at.u + (c.u - at.u) * 0.03, at.v + (c.v - at.v) * 0.03], heldWith: also.map(q => [q.u, q.v]) };
+  });
+  if (!halves.every(Boolean)) return;
+  for (const one of seekFoldVariants(baseState, halves[0])) {
+    yield null;
+    let other = null;
+    if (one) for (const made of seekFoldVariants(one.compiled.endState, halves[1], one.way)) other ||= made;
+    if (!other) continue;
+    const both = { type: 'inTurn', foldDir: one.step.foldDir, folds: [one.step, other.step] };
+    yield { way: one.way, step: both, compiled: compilePlanarStep(baseState, both) };
+  }
 }
 
 /**
@@ -4097,6 +4129,20 @@ function compilePlanarStepRaw(baseState, step) {
       };
     });
     return { evaluate, endState };
+  }
+
+  // 3a. SEVERAL FOLDS IN ONE GO, but one after the other: what is done to one half of a symmetric model follows on the other
+  if (type === 'inTurn') {
+    const parts = [];
+    let state = baseState;
+    for (const own of step.folds || []) {
+      const compiled = compilePlanarStep(state, own);
+      if (compiled.blocked) return { ...standsStill(baseState), blocked: compiled.blocked };
+      parts.push({ step: own, base: state, compiled });
+      state = compiled.endState;
+    }
+    if (!parts.length) return standsStill(baseState);
+    return { evaluate: playInTurn(parts.map(q => q.compiled)), endState: state, parts, physicsNote: parts[0].compiled.physicsNote || '' };
   }
 
   // 3. MULTI-FOLD (Simultaneous independent folds, e.g. symmetric wings or corners)
@@ -6921,12 +6967,16 @@ function compileUnfoldInTurn(curState, entry) {
     opened.add(next.subFoldIdx);
     state = parts[parts.length - 1].endState;
   }
-  const evaluate = (t, opts) => {
-    const at = Math.max(0, Math.min(1, opts && Number.isFinite(opts.progress) ? opts.progress : t)) * parts.length;
+  return { evaluate: playInTurn(parts), endState: state };
+}
+
+/** Several motions, one after the other. */
+function playInTurn(parts) {
+  return (t, opts) => {
+    const isLed = opts && Number.isFinite(opts.progress), at = Math.max(0, Math.min(1, isLed ? opts.progress : t)) * parts.length;
     const k = Math.min(parts.length - 1, Math.floor(at));
-    return parts[k].evaluate(at - k, opts && Number.isFinite(opts.progress) ? { ...opts, progress: at - k } : opts);
+    return parts[k].evaluate(at - k, isLed ? { ...opts, progress: at - k } : opts);
   };
-  return { evaluate, endState: state };
 }
 
 function compileUnfoldEntry(curState, entry) {
@@ -7396,6 +7446,7 @@ const foldedBefore = new WeakMap();
 const opensAloneFrom = new WeakMap();
 const startingSheets = new Map();
 const MAX_KEPT_SHEETS = 4, MAX_KEPT_STEPS = 6;
+const PART_ID = 1 / 16; // a step that makes several folds in turn: the second one is known as 3.0625, if the step is number 3
 
 function foldOnce(state, step, fold) {
   let known = foldedBefore.get(state);
@@ -7551,18 +7602,15 @@ export function compilePlanarTimeline(initialConfig, steps) {
           entry.postRigids.push(op);
         }
       } else if (step.type !== 'precrease' && !step.isPrecrease && step.type !== 'cut' && step.type !== 'creasePattern') {
-        const subFlaps = extractEntrySubFlaps(compiled);
-        activeFoldStack.push({
-          foldId: sIdx,
-          step,
-          base: cur,
-          compiled,
+        (compiled.parts || [{ step, base: cur, compiled }]).forEach((part, n) => activeFoldStack.push({
+          foldId: sIdx + n * PART_ID,
+          ...part,
           postRigids: [],
-          movingUVs: extractEntryMovingUVs(compiled),
-          subFlaps,
+          movingUVs: extractEntryMovingUVs(part.compiled),
+          subFlaps: extractEntrySubFlaps(part.compiled),
           unfoldedSubFolds: new Set(),
           belowUnfolded: false,
-        });
+        }));
       }
     }
     compiledSteps.push({ step, ...compiled });
@@ -7703,11 +7751,11 @@ export function withoutStep(paper, steps, idx) {
   };
   const always = flawsOf(steps);
   let left = steps.map((step, id) => ({ step, id }));
-  const listOf = () => left.map(({ step }) => (Number.isInteger(step.targetFoldId)
-    ? { ...step, targetFoldId: left.findIndex(q => q.id === step.targetFoldId) } : step));
+  const listOf = () => left.map(({ step }) => (Number.isFinite(step.targetFoldId)
+    ? { ...step, targetFoldId: left.findIndex(q => q.id === Math.floor(step.targetFoldId)) + (step.targetFoldId % 1) } : step));
   for (let gone = idx, list = steps; ;) {
     const { id } = left[gone];
-    left = left.filter(q => q.id !== id && q.step.targetFoldId !== id);
+    left = left.filter(q => q.id !== id && Math.floor(q.step.targetFoldId) !== id);
     list = listOf();
     gone = flawsOf(list).findIndex((flaw, i) => flaw && flaw !== always[left[i].id]);
     if (gone < 0) return { steps: list, dropped: steps.length - 1 - list.length };
@@ -7731,7 +7779,7 @@ function foldTurnedAlong(step, turns) {
  */
 export function foldedLast(paper, steps, idx, now) {
   const folds = now.activeFolds, k = folds.findIndex(f => f.foldId === idx);
-  if (k < 0 || steps.some(s => s.targetFoldId === idx)) return null;
+  if (k < 0 || steps[idx].type === 'inTurn' || steps.some(s => s.targetFoldId === idx)) return null;
   if (folds.slice(k + 1).some(f => uvPolySetsOverlap(f.movingUVs, folds[k].movingUVs))) return null;
   const step = foldTurnedAlong(steps[idx], steps.slice(idx + 1).filter(s => s.type === 'flip' || s.type === 'rotate'));
   if (!step) return null;
@@ -7741,7 +7789,7 @@ export function foldedLast(paper, steps, idx, now) {
 
 /** The steps without this one. Those that refer to another one still mean the same. */
 export function stepsWithout(steps, idx) {
-  return steps.filter((_, i) => i !== idx).map(s => (s.targetFoldId > idx ? { ...s, targetFoldId: s.targetFoldId - 1 } : s));
+  return steps.filter((_, i) => i !== idx).map(s => (Math.floor(s.targetFoldId) > idx ? { ...s, targetFoldId: s.targetFoldId - 1 } : s));
 }
 
 /** The steps with one put in at this place. */

@@ -49,13 +49,13 @@ export function extractStepPracticeGuides(model, stepIdx, compiledPlanar) {
         p2: v3(st.p2[0], st.p2[1], 0),
         type: st.type === 'mountain' ? 'mountain' : 'valley',
       });
-    } else if (st && st.type === 'multiFold' && Array.isArray(st.folds)) {
+    } else if (st && Array.isArray(st.folds)) {
       for (const f of st.folds) {
         if (Array.isArray(f.p1) && Array.isArray(f.p2)) {
           guides.push({
             p1: v3(f.p1[0], f.p1[1], 0),
             p2: v3(f.p2[0], f.p2[1], 0),
-            type: f.foldType === 'mountain' ? 'mountain' : 'valley',
+            type: (f.foldType || f.foldDir) === 'mountain' ? 'mountain' : 'valley',
           });
         }
       }

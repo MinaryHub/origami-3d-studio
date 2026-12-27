@@ -1,6 +1,6 @@
 import fs from 'fs';
 import { ORIGAMI_CATALOG } from '../src/kinematicModels.js';
-import { compilePlanarTimeline, compactLayers, computeSnapPoints, computeAngleBisectorTargets, getScaleTicks, analyzeLineFoldSides, compilePlanarStep, foldWithPile, createInitialPaper, estimateBendRadius, bendTipOffset, paperAreaBySide, suggestGrabLayer, analyzeGrabPoint, findUnfoldTargetForUV,
+import { compilePlanarTimeline, compactLayers, computeSnapPoints, computeAngleBisectorTargets, getScaleTicks, analyzeLineFoldSides, compilePlanarStep, foldWithPile, seekPairVariants, createInitialPaper, estimateBendRadius, bendTipOffset, paperAreaBySide, suggestGrabLayer, analyzeGrabPoint, findUnfoldTargetForUV,
   findHeldFace, reachPinchedPaper, limitFoldReach, sheetsLiftedWith, sheetsBoundTo, paperPassesThroughItself, coversStandingFlap, stackOrderBroken, listSheetsAt, sheetAndCovers, withoutStep, foldedLast, stepsWithout, stepsWith, sheetsOverlap, isFlatPaper,
   bodiesAtTip, bodiesBeside, closeStackRules, foldVariants, ridgesOfSheet, wanderingCreases, tipAxis, otherPlies, endOfBox } from '../src/planarEngine.js';
 import { localizeModel } from '../src/i18n.js';
@@ -5344,6 +5344,23 @@ console.log('\nTest Group 61: Only What the Hand Holds Is Folded');
     `61e: … and lies there as a roof with its ridge on the crease (${eaves?.map(f => f.pts.map(p => `${p.x.toFixed(2)},${p.y.toFixed(2)}`).join(' ')).join(' | ')})`);
   const narrow = { ...end, p1: [0.25, 0.25], p2: [1.25, -0.75], heldUV: [0.99, 0.51], heldWith: [[0.99, 0.49]] }, there = foldVariants(strip, narrow).find(v => v.way === 'squash');
   assert(there && !there.step.onHinge, '61e: where the tip opens alike around the place it was taken to, it still does');
+
+  // Both ends folded at once can be opened, tucked in ... just as well: first the one, then the other
+  const half = (x, side) => ({ p1: [x, 0.5], p2: [x, -1.5], side, foldType: 'valley', angleDeg: 180, layerScope: 'top', targetLayer: 0.5, seedPoint: [x * 1.6, -0.5] });
+  const ends = { type: 'multiFold', folds: [half(-0.5, -1), half(0.5, 1)] }, ways = [...seekPairVariants(strip, ends)].filter(Boolean);
+  assert(['inside', 'outside', 'squash'].every(way => ways.some(v => v.way === way && v.step.type === 'inTurn' && !v.compiled.blocked)), `61f: the ways of a fold made on both halves (${ways.map(v => v.way)})`);
+  const paper = { width: 2, height: 2 }, first = { type: 'valley', p1: [-1.4, 0], p2: [1.4, 0], side: 1, angleDeg: 180, layerScope: 'all' }, house = ways.find(v => v.way === 'squash')?.step;
+  const built = compilePlanarTimeline(paper, [first, house]), roofs = built.finalState.faces.filter(f => f.pts.length === 3);
+  assert(roofs.length === 4 && [-1, 1].every(m => roofs.filter(f => f.pts.every(p => p.x * m > -1e-6)).length === 2), `61f: two roofs (${roofs.length})`);
+  const [, right, left] = built.activeFolds.map(f => f.foldId), opened = (steps) => compilePlanarTimeline(paper, [first, house, ...steps]);
+  assert(built.unfoldHints.length === 2 && right === 1 && left > 1 && left < 2, `61f: each half can be opened by itself (${built.unfoldHints.length}, ${right}, ${left})`);
+  const one = opened([{ type: 'unfoldTarget', targetFoldId: right }]), both = opened([{ type: 'unfoldTarget', targetFoldId: right }, { type: 'unfoldTarget', targetFoldId: left }]);
+  assert(one.finalState.faces.some(f => f.pts.some(p => p.x < -0.99 && p.y > -0.01)) && one.activeFolds.length === 2 && both.activeFolds.length === 1 && both.finalState.faces.every(f => f.pts.every(p => p.y < 1e-6)),
+    `61f: … the one, and then the other (${one.activeFolds.length}, ${both.activeFolds.length})`);
+  const rest = withoutStep(paper, [{ type: 'rotate', angleDeg: 90 }, { type: 'rotate', angleDeg: -90 }, first, house, { type: 'unfoldTarget', targetFoldId: left + 2 }], 0);
+  assert(rest.steps.every(q => !q.targetFoldId || Math.abs(q.targetFoldId - left - 1) < 1e-9), `61f: a half that was opened is still meant when an earlier step goes (${rest.steps.map(q => q.targetFoldId)})`);
+  const mid = built.evaluate(1, 0.25).faces, late = built.evaluate(1, 0.75).faces, moves = (faces) => [...new Set(faces.filter(f => f.moving).flatMap(f => f.pts.filter(p => Math.abs(p.x) > 0.6).map(p => Math.sign(p.x))))];
+  assert(`${moves(mid)}` === '-1' && `${moves(late)}` === '1', `61f: one after the other (${moves(mid)}; ${moves(late)})`);
   console.log('  [OK] The pile between the fingers is folded, and nothing beside it');
 }
 

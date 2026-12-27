@@ -6,7 +6,7 @@
 // ============================================================================
 
 import { buildCamera, focalPixels, turnFlat, v3, add, sub, scale, dot, cross, norm, dist, polyNormal, polyCentroid, polyArea3D, screenToPlane, worldToCamera, projectPoint, splitPolygonByPlane } from './math3d.js';
-import { BEND_FACE_BUDGET, compilePlanarTimeline, compilePlanarStep, computeSnapPoints, computeAngleBisectorTargets, getScaleTicks, analyzeLineFoldSides, createInitialPaper, paperAreaBySide, findHeldFace, reachPinchedPaper, foldsAsFarAs, sheetsLiftedWith, bodiesAtTip, bodiesBeside, tipAxis, wanderingCreases, sheetsBoundTo, seekFoldVariants, foldWithPile, isFlatPaper, analyzeGrabPoint, suggestGrabLayer, listSheetsAt, sheetAndCovers, sheetsOverlap, findUnfoldTargetForUV, uvPolyCentroid, withoutStep, foldedLast, stepsWithout, stepsWith, ridgesOfSheet, otherPlies, endOfBox } from './planarEngine.js';
+import { BEND_FACE_BUDGET, compilePlanarTimeline, compilePlanarStep, computeSnapPoints, computeAngleBisectorTargets, getScaleTicks, analyzeLineFoldSides, createInitialPaper, paperAreaBySide, findHeldFace, reachPinchedPaper, foldsAsFarAs, sheetsLiftedWith, bodiesAtTip, bodiesBeside, tipAxis, wanderingCreases, sheetsBoundTo, seekFoldVariants, seekPairVariants, foldWithPile, isFlatPaper, analyzeGrabPoint, suggestGrabLayer, listSheetsAt, sheetAndCovers, sheetsOverlap, findUnfoldTargetForUV, uvPolyCentroid, withoutStep, foldedLast, stepsWithout, stepsWith, ridgesOfSheet, otherPlies, endOfBox } from './planarEngine.js';
 import { ORIGAMI_CATALOG, PAPER_PRESETS } from './kinematicModels.js';
 import { renderOrigami3D, sheetsOverlap2D, drawDragBadge, renderCreasePattern2D, computeLayerThick, isScreenPointOccluded, distToSegmentSq2D, pick3DCreaseAtPoint, PAPER_PATTERNS } from './renderer3d.js';
 import { GifEncoder, createGifWorker } from './gifEncoder.js';
@@ -1868,6 +1868,15 @@ export function initOrigamiStudio() {
     return { ...step, label: en[kind], labelEn: en[kind], labelKo: ko[kind], technique: en[kind], techniqueEn: en[kind], techniqueKo: ko[kind] };
   }
 
+  /** The name of a fold made on both halves of the paper, after the `one` on the first half. */
+  function namedAsPair(step, one) {
+    const [en, ko] = ['en', 'ko'].map(lang => (name) => `${name} (${UI_STRINGS[lang].mirrorSuffix})`);
+    return {
+      ...step, label: en(one.labelEn), labelEn: en(one.labelEn), labelKo: ko(one.labelKo),
+      technique: en(one.techniqueEn), techniqueEn: en(one.techniqueEn), techniqueKo: ko(one.techniqueKo),
+    };
+  }
+
   /** Which message explains why real paper refuses this fold. */
   function blockedToastKey(reason, stepType) {
     return {
@@ -2862,20 +2871,14 @@ export function initOrigamiStudio() {
     const subFoldType = isPre ? foldDir : toolType;
     const subAngle = isPre ? 155 : angleDeg;
     const mSeed = seedPoint ? [2 * mx - seedPoint[0], seedPoint[1]] : null;
-    const mirrorStep = {
+    const mirrorStep = namedAsPair({
       type: 'multiFold',
       ...(isPre ? { isPrecrease: true } : {}),
-      label: `${labelEn} (${UI_STRINGS.en.mirrorSuffix})`,
-      labelEn: `${labelEn} (${UI_STRINGS.en.mirrorSuffix})`,
-      labelKo: `${labelKo} (${UI_STRINGS.ko.mirrorSuffix})`,
-      technique: `${techniqueEn} (${UI_STRINGS.en.mirrorSuffix})`,
-      techniqueEn: `${techniqueEn} (${UI_STRINGS.en.mirrorSuffix})`,
-      techniqueKo: `${techniqueKo} (${UI_STRINGS.ko.mirrorSuffix})`,
       folds: [
         { p1, p2, side, foldType: subFoldType, angleDeg: subAngle, layerScope, ...(Number.isFinite(targetLayer) ? { targetLayer } : {}), ...(seedPoint ? { seedPoint } : {}) },
         { p1: mp1, p2: mp2, side: mSide, foldType: subFoldType, angleDeg: subAngle, layerScope, ...(Number.isFinite(targetLayer) ? { targetLayer } : {}), ...(mSeed ? { seedPoint: mSeed } : {}) },
       ],
-    };
+    }, singleStep);
 
     return {
       step: mirrorStep,
@@ -9422,9 +9425,22 @@ export function initOrigamiStudio() {
   /** The plain fold along the same crease as a tip that was turned inside, around ... */
   function plainFoldOf(step) {
     if (!step?.way) return step;
-    const { way, was, foldDir, spread, ...fold } = step;
+    const { way, was, foldDir, spread, onHinge, folds, ...fold } = step;
     for (let p = was; p; p = p.was) if (!p.way && `${p.p1},${p.p2}` === `${fold.p1},${fold.p2}`) return p; // (with its full name)
-    return namedFold({ ...fold, foldDir, type: foldDir }, foldDir);
+    if (!folds) return namedFold({ ...fold, foldDir, type: foldDir }, foldDir);
+    const both = folds.map(({ p1, p2, side, angleDeg, layerScope, targetLayer, seedPoint }) => ({ p1, p2, side, foldType: foldDir, angleDeg, layerScope, targetLayer, seedPoint }));
+    return namedAsPair({ type: 'multiFold', folds: both }, namedFold({}, foldDir));
+  }
+
+  /** A fold made alike on both halves of the paper at once. */
+  const isPairOfFolds = (step) => step?.type === 'multiFold' && step.folds?.length === 2;
+
+  /** One of the ways as a step with its name. */
+  function namedWay({ way, step }) {
+    const named = (own) => namedFold({ ...own, way }, own.type);
+    if (!step.folds) return named(step);
+    const folds = step.folds.map(named);
+    return namedAsPair({ ...step, way, folds }, folds[0]);
   }
 
   /** Which of the ways below the paper this fold was made: '' if its tip was simply folded over. */
@@ -9452,7 +9468,7 @@ export function initOrigamiStudio() {
     const known = waysKnown.get(step);
     if (known && known.base === base) return known.list;
     const simple = step.pull ? null : plainFoldOf(step);
-    if (!step.pull && ((simple?.type !== 'valley' && simple?.type !== 'mountain') || simple.isPrecrease)) return null;
+    if (!step.pull && ((simple?.type !== 'valley' && simple?.type !== 'mountain' && !isPairOfFolds(simple)) || simple.isPrecrease)) return null;
     waysKnown.set(step, { base, list: null });
     const found = [], pulled = [];
     let bare = null, seeking = null, spent = 0;
@@ -9474,10 +9490,10 @@ export function initOrigamiStudio() {
           pulled.push({ way: p.type, step: own });
         }
         if (step.pull && compilePlanarStep(base, bare).blocked) return;
-        seeking = seekFoldVariants(base, bare);
+        seeking = (bare.folds ? seekPairVariants : seekFoldVariants)(base, bare);
       }
       const { value: way, done } = seeking.next();
-      if (way && way.way !== pulled[0]?.way) found.push({ way: way.way, step: namedFold({ ...way.step, way: way.way }, way.step.type) });
+      if (way && way.way !== pulled[0]?.way) found.push({ way: way.way, step: namedWay(way) });
       spent += performance.now() - since;
       if (!done && spent < WAYS_MOST_MS) { setTimeout(seekOn, 0); return; }
       if (!pulled.length && !found.length) return;
@@ -9559,7 +9575,7 @@ export function initOrigamiStudio() {
     paperAudio.rustle(0.6);
     triggerHaptic(10);
     // Seen from where the tip still stands up a little: that is how the hand would do it
-    state.playPos = index + 0.22;
+    state.playPos = index + 0.22 / (state.freeSteps[index].type === 'inTurn' ? 2 : 1);
     state.playing = true;
     syncUI();
     if ((way === 'inside' || way === 'outside') && !wayHintShown) {
@@ -11278,7 +11294,8 @@ export function initOrigamiStudio() {
         state.stepHoldTimer -= dt;
       } else {
         const prevStep = Math.floor(state.playPos);
-        state.playPos += dt * 0.78 * state.playbackSpeed;
+        const isTwice = getActiveModel().steps[prevStep]?.type === 'inTurn'; // (first the one half of the paper, then the other)
+        state.playPos += dt * (isTwice ? 0.48 : 0.78) * state.playbackSpeed;
         const nextStep = Math.floor(state.playPos);
         if (state.playPos >= total) {
           state.playPos = total;
