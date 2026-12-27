@@ -532,9 +532,10 @@ function faceTextureMatrix(face, scrPts) {
 /**
  * What is held up to the eye is lit from beside it, wherever the eye goes. A desk has its lamp above, on the side of
  * the chair: paper that lies flat is as bright from every side as it is from there (`LAMP_LEAN` off the upright),
- * and only what stands up gets its shade. `overDesk`: 0..1, how much of a desk it is.
+ * and only what stands up gets its shade, which is a light one: a wall of paper has the desk before it shining on it
+ * (`DESK_GLOW`). `overDesk`: 0..1, how much of a desk it is.
  */
-const LAMP_LEAN = 0.4;
+const LAMP_LEAN = 0.4, DESK_GLOW = 0.3;
 function buildStudioLights(cam, overDesk = 0) {
   const seenBy = (right, up, toward) => (rx, uy, cz) => norm(add(add(scale(right, rx), scale(up, uy)), scale(toward, cz)));
   const beside = seenBy(cam.right, cam.up, scale(cam.forward, -1));
@@ -547,6 +548,7 @@ function buildStudioLights(cam, overDesk = 0) {
     fillLight: from(0.55, -0.28, 0.52),
     rimLight: from(0.15, 0.35, -0.92),
     sky: turnFlat(v3(0, 1, 0), -(cam.spin || 0)),
+    glow: DESK_GLOW * overDesk,
   };
 }
 
@@ -575,13 +577,15 @@ function shadePaperColor(baseRgb, normal, viewDir, layer, isBack, isDark, lights
   const diffuse = nDotKey * 0.52 + nDotFill * 0.22 + nDotRim * 0.10;
   // Whisper-subtle layer cue (real depth comes from inter-flap contact shadows, not grey tinting)
   const layerCue = Math.max(-0.012, Math.min(0.014, layer * 0.0022));
+  // (what the desk throws back shows in the shade; where the lamp shines it makes no difference)
+  const glow = (lights?.glow || 0) * (1 - Math.abs(n.z)) * Math.max(0, 1 - diffuse * 2.2);
   const intensity = matte
     ? Math.max(0.30, Math.min(1.02, ambient + diffuse * 0.86 + layerCue))
     : Math.max(0.28, Math.min(1.22, ambient + diffuse + layerCue));
 
-  const r = clamp255(baseRgb.r * intensity + spec * 255);
-  const g = clamp255(baseRgb.g * intensity + spec * 250);
-  const b = clamp255(baseRgb.b * intensity + spec * 242);
+  const r = clamp255(baseRgb.r * (intensity + glow * 1.08) + spec * 255);
+  const g = clamp255(baseRgb.g * (intensity + glow) + spec * 250);
+  const b = clamp255(baseRgb.b * (intensity + glow * 0.94) + spec * 242);
 
   // Subtle directional satin-paper gradient stops (top-left lit -> bottom-right shaded)
   const lr = clamp255(r * 1.032 + 2);
