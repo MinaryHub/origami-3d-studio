@@ -1865,12 +1865,23 @@ function prepareBendFrames(moveFaces, defaultOrigin, defaultAxis, radialDir, pla
 }
 
 /**
+ * Where a moving sheet is drawn, seen from where it would lie if paper had no thickness, in layers: its own
+ * place in the stack, turned along with it, and by and by the height at which it comes to rest on the other
+ * side (`rise`). So paper that rolls over the crease is joined to the sheet that stays, whatever lies on it.
+ */
+function raisedBy(face, axis, rise) {
+  const up = upOf(face), own = face.layer || 0;
+  return (turn) => add(scale(rotateAroundAxis(up, ORIGIN, axis, turn), own), scale(up, rise * (1 - Math.cos(turn)) / 2));
+}
+
+/**
  * Wrap a flat moving face around a cylinder of radius `r` tangent to the hinge.
  * Arc length is preserved (isometric up to chord subdivision), so the flap's far
  * region continues straight at the full rotation angle `ang` beyond the bend.
- * Returns the replacement face list (bend strips + straight remainder).
+ * Returns the replacement face list (bend strips + straight remainder), stacked by `layer` along `up`:
+ * strips that have not been turned over yet still lie in the order they had. (`raised`: see raisedBy)
  */
-function bendFaceAroundHinge(face, frame, ang, r, segs, layer, up = null) {
+function bendFaceAroundHinge(face, frame, ang, r, segs, layer, up, raised) {
   const absAng = Math.abs(ang);
   const sgn = ang >= 0 ? 1 : -1;
   const { origin: H, axis, u } = frame;
@@ -1910,7 +1921,7 @@ function bendFaceAroundHinge(face, frame, ang, r, segs, layer, up = null) {
   let remaining = { pts: face.pts, uvs: face.uvs };
   for (let k = 0; k < cuts.length && remaining; k++) {
     const { pos, neg } = splitPolygonByPlane(remaining.pts, remaining.uvs, add(H, scale(u, cuts[k])), u);
-    if (neg) pieces.push({ ...neg, strip: true });
+    if (neg) pieces.push({ ...neg, strip: true, turn: (ang * (k + 0.5)) / segs });
     remaining = pos;
   }
   if (remaining) pieces.push({ ...remaining, strip: false });
@@ -1923,6 +1934,7 @@ function bendFaceAroundHinge(face, frame, ang, r, segs, layer, up = null) {
     return false;
   };
 
+  const turnAt = (p) => sgn * Math.max(0, Math.min(absAng, dot(sub(p, H), u) / r));
   return pieces.map(pc => {
     const n = pc.pts.length;
     const smoothEdges = new Array(n);
@@ -1932,8 +1944,8 @@ function bendFaceAroundHinge(face, frame, ang, r, segs, layer, up = null) {
     return {
       pts: pc.pts.map(mapPoint),
       uvs: pc.uvs,
-      layer,
-      ...(up ? { up } : {}),
+      ...(pc.strip && Math.abs(pc.turn) < Math.PI / 2 ? { layer: face.layer, up: rotateAroundAxis(upOf(face), ORIGIN, axis, pc.turn) } : { layer, up }),
+      raised: pc.pts.map(p => raised(turnAt(p))),
       smoothEdges,
       bendStrip: pc.strip,
       bent: true,
@@ -4152,14 +4164,14 @@ function compilePlanarStepRaw(baseState, step) {
     const mfMoving = workFaces.filter(f => f.foldIdx !== -1);
     // (`turned`: one flap goes its own way later on, what it meets there is seen then)
     const turns = isPrecrease || step.turned ? foldInfos.map(() => ({ rank: 0, before: [] })) : takeTurns(mfMoving, foldInfos);
-    const mfBendFrames = new Map();
-    let mfMaxS = 0;
+    const mfBendFrames = new Map(), mfReach = [];
     foldInfos.forEach((info, fi) => {
       const group = mfMoving.filter(f => f.foldIdx === fi);
       const prep = prepareBendFrames(group, info.origin, info.axis, info.radialDir, info.planeN || Z_UP);
       group.forEach((f, k) => mfBendFrames.set(f, prep.frames[k]));
-      if (prep.maxS > mfMaxS) mfMaxS = prep.maxS;
+      mfReach.push(prep.maxS);
     });
+    const mfMaxS = Math.max(0, ...mfReach);
     const mfAbsTarget = Math.max(0, ...foldInfos.map(info => Math.abs(info.targetAngle)));
 
     const evaluate = (t, opts) => {
@@ -4186,9 +4198,10 @@ function compilePlanarStepRaw(baseState, step) {
         const info = foldInfos[f.foldIdx], part = parts[f.foldIdx], bend = bends[f.foldIdx];
         const { max, min } = info, under = turns[f.foldIdx].rank * (max - min + 1), way = ways.get(f), at = (way || 1) * f.layer;
         const ang = info.targetAngle * part;
-        let layer = f.layer;
-        const restacked = !isPrecrease && part > 0.51 && info.angleDeg >= 165 && way !== 0;
-        if (restacked) layer = way * (info.fType === 'valley' ? max + 1 + (max - at) + under : min - 1 - (at - min) - under);
+        // (where it lies once it is over; from halfway on it counts as being there)
+        const rests = !isPrecrease && info.angleDeg >= 165 && way !== 0, restacked = rests && part > 0.51;
+        const lies = rests ? way * (info.fType === 'valley' ? max + 1 + (max - at) + under : min - 1 - (at - min) - under) : 0;
+        const layer = restacked ? lies : f.layer;
         const hOrigin = f.hingeOrigin || info.origin;
         const hAxis = f.hingeAxis || info.axis;
         const innerRank = under + (info.fType === 'valley' ? Math.max(0, max - at) : Math.max(0, at - min));
@@ -4201,13 +4214,13 @@ function compilePlanarStepRaw(baseState, step) {
         }
         // Flaps pressed flat (180°) re-stack on top/bottom of the same stack, keeping its direction;
         // partial folds carry their stacking direction along with the rotation
-        const up = restacked ? upOf(f) : rotUp(f, hAxis, ang);
+        const up = restacked ? upOf(f) : rotUp(f, hAxis, ang), raised = raisedBy(f, hAxis, rests ? lies + f.layer : 0);
         const frame = bend ? mfBendFrames.get(f) : null;
         if (frame) {
-          const rLayered = bend.r + innerRank * 0.0045;
-          const r = Math.min(rLayered, (frame.maxS * 0.42) / Math.max(0.05, Math.abs(ang)));
+          // (all sheets of a flap roll as one: joined where they are joined, apart by no more than their thickness)
+          const r = Math.min(bend.r, (mfReach[f.foldIdx] * 0.42) / Math.max(0.05, Math.abs(ang)));
           if (r * Math.abs(ang) >= 0.006) {
-            for (const bf of bendFaceAroundHinge(f, frame, ang, r, bend.segs, layer, up)) {
+            for (const bf of bendFaceAroundHinge(f, frame, ang, r, bend.segs, layer, up, raised)) {
               bf.moving = true;
               bf.subFoldIdx = f.foldIdx;
               if (creepShift) bf.creepShift = creepShift;
@@ -4221,6 +4234,7 @@ function compilePlanarStepRaw(baseState, step) {
           uvs: f.uvs,
           layer,
           up,
+          raised: f.pts.map(() => raised(ang)),
           moving: true,
           subFoldIdx: f.foldIdx,
           ...(f.axle === undefined ? {} : { axle: f.axle }),
@@ -6199,29 +6213,31 @@ function compilePlanarStepRaw(baseState, step) {
     const thicknessMul = (opts && opts.physics) ? getPaperMaterial(opts.materialId).thicknessMul : 1;
     for (let mi = 0; mi < moveFaces.length; mi++) {
       const f = moveFaces[mi], at = moveLayers[mi];
-      let layer = f.layer;
+      // Where it lies once it is over; from halfway on it counts as being there
       // (paper standing on the flap just goes along with it)
-      const restacked = !isPrecrease && foldProgress > 0.51 && angleDeg >= 165 && ways[mi] !== 0;
-      if (restacked) {
+      const rests = !isPrecrease && angleDeg >= 165 && ways[mi] !== 0, restacked = rests && foldProgress > 0.51;
+      let lies = 0;
+      if (rests) {
         if (foldType === 'valley') {
           if (isInwardSingle && Number.isFinite(aboveMin)) {
             const span = Math.max(1, moveMax - moveMin + 1);
             const frac = (moveMax - at + 1) / (span + 1);
-            layer = moveMax + (aboveMin - moveMax) * frac;
+            lies = moveMax + (aboveMin - moveMax) * frac;
           } else {
-            layer = maxAll + 1 + (moveMax - at);
+            lies = maxAll + 1 + (moveMax - at);
           }
         } else {
           if (isInwardSingle && Number.isFinite(belowMax)) {
             const span = Math.max(1, moveMax - moveMin + 1);
             const frac = (at - moveMin + 1) / (span + 1);
-            layer = moveMin - (moveMin - belowMax) * frac;
+            lies = moveMin - (moveMin - belowMax) * frac;
           } else {
-            layer = minAll - 1 - (at - moveMin);
+            lies = minAll - 1 - (at - moveMin);
           }
         }
-        layer *= ways[mi];
+        lies *= ways[mi];
       }
+      const layer = restacked ? lies : f.layer;
       const hOrigin = f.hingeOrigin || p1;
       const hAxis = f.hingeAxis || axis;
       const innerRank = foldType === 'valley' ? Math.max(0, maxAll - at) : Math.max(0, at - minAll);
@@ -6232,13 +6248,13 @@ function compilePlanarStepRaw(baseState, step) {
       }
       // Flaps pressed flat (180°) re-stack on top/bottom of the same stack, keeping its
       // direction; partial folds (e.g. 90°) carry their stacking direction with the rotation.
-      const up = restacked ? upOf(f) : rotUp(f, hAxis, ang);
+      const up = restacked ? upOf(f) : rotUp(f, hAxis, ang), raised = raisedBy(f, hAxis, rests ? lies + f.layer : 0);
       const frame = bend ? bendPrep.frames[mi] : null;
       if (frame) {
-        const rLayered = bend.r + innerRank * 0.0045 * thicknessMul;
-        const r = Math.min(rLayered, (frame.maxS * (opts && opts.physics ? 0.46 : 0.42)) / Math.max(0.05, Math.abs(ang)));
+        // (all sheets of the flap roll as one: joined where they are joined, apart by no more than their thickness)
+        const { r } = bend;
         if (r * Math.abs(ang) >= 0.006) {
-          const bentFaces = bendFaceAroundHinge(f, frame, ang, r, bend.segs, layer, up);
+          const bentFaces = bendFaceAroundHinge(f, frame, ang, r, bend.segs, layer, up, raised);
           for (const bf of bentFaces) {
             bf.moving = true;
             if (creepShift) bf.creepShift = creepShift;
@@ -6252,6 +6268,7 @@ function compilePlanarStepRaw(baseState, step) {
         uvs: f.uvs,
         layer,
         up,
+        raised: f.pts.map(() => raised(ang)),
         moving: true,
         ...(creepShift ? { creepShift } : {}),
       });

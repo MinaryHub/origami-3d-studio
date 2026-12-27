@@ -6,7 +6,7 @@ import { compilePlanarTimeline, compactLayers, computeSnapPoints, computeAngleBi
 import { localizeModel } from '../src/i18n.js';
 import { GifEncoder, buildGifWorkerSource } from '../src/gifEncoder.js';
 import { analyzeCreasePatternKawasaki, buildFoldFileObject, parseFoldFileText, hitTestCrease2D } from '../src/origamiAnalysis.js';
-import { dist, polyNormal, dot, sub, cross, rotationAbout, rotateAroundAxis, buildCamera, worldToCamera, projectPoint, screenToPlane, turnFlat } from '../src/math3d.js';
+import { add, scale, norm, dist, polyNormal, dot, sub, cross, rotationAbout, rotateAroundAxis, buildCamera, worldToCamera, projectPoint, screenToPlane, turnFlat } from '../src/math3d.js';
 import { encodeWorkShareHash, decodeWorkShareHash, parseWorkJsonText, undoDepth } from '../src/studioStorage.js';
 import { squeezeJs, squeezeCss } from '../tools/squeeze.js';
 import { createPaperAudio } from '../src/paperAudio.js';
@@ -5145,6 +5145,51 @@ console.log('\n=== 57. A Thick Stack Follows the Hand as Well ===');
   const slanting = { ...box(0, 0, 100, 100), scrPts: [{ x: 50, y: 0 }, { x: 100, y: 50 }, { x: 50, y: 100 }, { x: 0, y: 50 }] };
   assert(seen(box(5, 5, 20, 20), box(35, 35, 65, 65), slanting) === 'shs', '57c: its corners count, not the box around it');
   console.log(`  [OK] ${looked} ways to open are known before the hand comes`);
+}
+
+console.log('\n=== 58. A Stack of Sheets Rolls Over as One ===');
+{
+  // However it is held on its way over, paper is joined where it is joined: every spot of it is in one place
+  const raisedOf = (f, k) => f.raised?.[k] || scale(f.up || { x: 0, y: 0, z: 1 }, f.layer);
+  const apart = (faces) => {
+    const at = new Map();
+    let worst = 0;
+    for (const f of faces) f.uvs.forEach((uv, k) => {
+      const spot = `${uv.u.toFixed(4)},${uv.v.toFixed(4)}`, before = at.get(spot);
+      if (before) worst = Math.max(worst, dist(before, f.pts[k])); else at.set(spot, f.pts[k]);
+    });
+    return worst;
+  };
+  const turned = new Set(['valley', 'mountain', 'multiFold', 'precrease', 'swivel']);
+  let pictures = 0;
+  for (const { id, paper, steps } of ORIGAMI_CATALOG.filter(m => m.steps?.some(s => turned.has(s.type)) && m.steps.every(s => s.type !== 'tessellation'))) {
+    let timeline;
+    try { timeline = compilePlanarTimeline(paper || { width: 2, height: 2 }, JSON.parse(JSON.stringify(steps))); } catch { continue; }
+    steps.forEach((step, i) => {
+      if (!turned.has(step.type)) return;
+      const lying = (p) => timeline.evaluate(i, p, { bend: true, physics: true, materialId: 'origami' }).faces;
+      const torn = [0.1, 0.6, 0.85].filter(p => { pictures++; return apart(lying(p)) > 1e-3; });
+      assert(!torn.length, `58a: ${id} step ${i + 1} (${step.type}) stays in one piece (torn at ${torn})`);
+      // … and it comes to rest without a jump: just where it will be drawn as part of the finished sheet
+      const off = lying(1).filter(f => f.raised && f.pts.some((_, k) => dist(raisedOf(f, k), scale(f.up || { x: 0, y: 0, z: 1 }, f.layer)) > 1e-6));
+      assert(!off.length || step.type === 'precrease' || (step.angleDeg ?? 180) < 165, `58b: ${id} step ${i + 1} lands where it stays`);
+    });
+  }
+  assert(pictures > 200, `58a: (${pictures} pictures looked at)`);
+
+  // Four sheets turned over together: where the roll still looks up, the sheet on top is the one that was on top
+  const half = (p1, p2) => ({ type: 'valley', p1, p2, side: 1, angleDeg: 180, layerScope: 'all' });
+  const stack = compilePlanarTimeline({ width: 2, height: 2 }, [half([0, -1.5], [0, 1.5]), half([-1.5, 0], [1.5, 0])]).finalState;
+  const c = stack.faces.flatMap(f => f.pts).reduce((a, p, _, l) => add(a, scale(p, 1 / l.length)), { x: 0, y: 0, z: 0 });
+  const over = compilePlanarStep(stack, half([c.x - 1.5, c.y - 0.2], [c.x + 1.5, c.y - 0.2]));
+  for (const p of [0.3, 0.55, 0.8]) {
+    const strips = over.evaluate(p, { progress: p, bend: true }).faces.filter(f => f.bendStrip);
+    const own = strips.filter(f => f.layer <= Math.max(...stack.faces.map(q => q.layer)) + 1e-6);
+    const flat = (f) => { const n = norm(cross(sub(f.pts[1], f.pts[0]), sub(f.pts[2], f.pts[0]))); return Math.abs(dot(n, f.up)); };
+    assert(own.length >= 8 && own.every(f => f.up.z > -1e-6 && flat(f) > 0.999), `58c: strips on their way up lie in the order they had, square to where they lean (${own.length} at ${p})`);
+    assert(strips.length === own.length || p > 0.51, '58c: … all of them, until the flap is halfway over');
+  }
+  console.log(`  [OK] ${pictures} pictures of paper on its way, none of them torn`);
 }
 
 console.log(`\nSUMMARY: ${passed} passed, ${failed} failed`);

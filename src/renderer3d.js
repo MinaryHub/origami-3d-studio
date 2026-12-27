@@ -334,14 +334,12 @@ function uvPointTo3DOnFace(face, u, v, layerThick = 0.0014) {
     const w1 = (v0x * v2y - v2x * v0y) / denom;
     const w0 = 1 - w1 - w2;
     if (w0 >= -eps && w1 >= -eps && w2 >= -eps) {
-      const p0 = pts[0], p1 = pts[k], p2 = pts[k + 1];
-      const up = face.up || Z_AXIS;
-      const off = (face.layer || 0) * layerThick;
-      return v3(
-        p0.x * w0 + p1.x * w1 + p2.x * w2 + up.x * off,
-        p0.y * w0 + p1.y * w1 + p2.y * w2 + up.y * off,
-        (p0.z || 0) * w0 + (p1.z || 0) * w1 + (p2.z || 0) * w2 + up.z * off
+      const between = (a, b, c) => v3(
+        a.x * w0 + b.x * w1 + c.x * w2, a.y * w0 + b.y * w1 + c.y * w2, (a.z || 0) * w0 + (b.z || 0) * w1 + (c.z || 0) * w2
       );
+      const { raised } = face;
+      const off = raised?.length === pts.length ? between(raised[0], raised[k], raised[k + 1]) : scale(face.up || Z_AXIS, face.layer || 0);
+      return add(between(pts[0], pts[k], pts[k + 1]), scale(off, layerThick));
     }
   }
   return null;
@@ -385,7 +383,7 @@ function projectCreaseUVTo3DSegments(crease, faces, layerThick = 0.0014) {
       if (!pm) continue;
       const p0 = uvPointTo3DOnFace(f, u1 + du * t0, v1 + dv * t0, layerThick);
       const p1 = uvPointTo3DOnFace(f, u1 + du * t1, v1 + dv * t1, layerThick);
-      if (p0 && p1) segs.push({ p1: p0, p2: p1, layer: f.layer || 0 });
+      if (p0 && p1) segs.push({ p1: p0, p2: p1, layer: f.layer || 0, face: f });
     }
   }
   return segs;
@@ -659,6 +657,16 @@ export function isScreenPointOccluded(px, py, spLayerKey, paperItems, edgeMargin
   return false;
 }
 
+/** Does a sheet painted after the one at place `own` lie over this spot, and not just touch it with its edge? */
+function isPaintedOver(px, py, paperItems, own = -1) {
+  for (let i = paperItems.length - 1; i > own; i--) {
+    const { minX, maxX, minY, maxY, scrPts } = paperItems[i];
+    if (px <= minX + 1 || px >= maxX - 1 || py <= minY + 1 || py >= maxY - 1 || !pointInScrPoly(px, py, scrPts)) continue;
+    if (scrPts.every((a, k) => { const b = scrPts[(k + 1) % scrPts.length]; return distToSegmentSq2D(px, py, a.x, a.y, b.x, b.y) > 1; })) return true;
+  }
+  return false;
+}
+
 export function isBoundaryUVEdge(u1, u2) {
   const eps = 3.5e-3;
   return (u1.u <= eps && u2.u <= eps) ||
@@ -784,11 +792,13 @@ function apartAcross(sides, corners) {
 
 /**
  * Which of the sheets, painted one after the other, end up hidden altogether behind a single later one? Those need
- * no more than their plain colour (`isHidden`): at most the very rim of it is seen.
+ * no more than their plain colour (`isHidden`): at most the very rim of it is seen. (The strips of a bend are sealed
+ * with a wider line, so there it may be a little more.)
  */
 export function markHiddenSheets(seq) {
-  const sheets = seq.filter(it => !it.isSpine && !it.isShadowMarker), slack = 0.3;
+  const sheets = seq.filter(it => !it.isSpine && !it.isShadowMarker);
   sheets.forEach((p, i) => {
+    const slack = p.isBendStrip ? 0.6 : 0.3;
     p.isHidden = false;
     for (let j = sheets.length - 1; j > i && !p.isHidden; j--) {
       const q = sheets[j];
@@ -1937,9 +1947,12 @@ function drawPaper(ctx, width, height, cam, frameData, options) {
 
     // Pure normal-axis paper thickness (no lateral creepShift or radial loft warp, so
     // stacked seams and curved fold spines stay flush without dark cracks or tilted gaps).
+    // (a sheet on its way says itself where it is on its way through the stack: `raised`, in layers)
     const up = f.up || Z_AXIS;
     const off = (f.layer || 0) * layerThick;
-    const worldPts = f.pts.map(p => v3(p.x + up.x * off, p.y + up.y * off, (p.z || 0) + up.z * off));
+    const worldPts = f.raised?.length === f.pts.length
+      ? f.pts.map((p, k) => add(p, scale(f.raised[k], layerThick)))
+      : f.pts.map(p => v3(p.x + up.x * off, p.y + up.y * off, (p.z || 0) + up.z * off));
     const camPts = worldPts.map(p => worldToCamera(p, cam));
     const scrPts = camPts.map(p => projectPoint(p, width, height));
 
@@ -1965,7 +1978,7 @@ function drawPaper(ctx, width, height, cam, frameData, options) {
     }
 
     // Where the paper really is, without the drawing offset
-    const foldPts = off ? f.pts.map(p => worldToCamera(v3(p.x, p.y, p.z || 0), cam)) : camPts;
+    const foldPts = off || f.raised ? f.pts.map(p => worldToCamera(v3(p.x, p.y, p.z || 0), cam)) : camPts;
     const foldN = polyNormal(foldPts);
     const foldNormal = dot(foldN, foldPts[0]) > 0 ? scale(foldN, -1) : foldN;
 
@@ -2146,8 +2159,9 @@ function drawPaper(ctx, width, height, cam, frameData, options) {
       const layerDiff = Math.abs((itemA.origFace.layer || 0) - (itemB.origFace.layer || 0));
       const normDot = dot(itemA.worldNormal, itemB.worldNormal);
 
-      // Coplanar same-layer split -> soft embossed crease (NOT a dark cut!)
-      if (layerDiff < 0.05 && normDot > 0.985 && itemA.frontFacing === itemB.frontFacing) {
+      // Coplanar same-layer split -> soft embossed crease (NOT a dark cut!). Where paper begins to roll over: a ridge
+      const rolls = itemA.origFace.bent || itemB.origFace.bent;
+      if (!rolls && layerDiff < 0.05 && normDot > 0.985 && itemA.frontFacing === itemB.frontFacing) {
         if (fullA) itemA.edgeKinds[eiA] = 'crease';
         if (fullB) itemB.edgeKinds[eiB] = 'crease';
         return;
@@ -2156,7 +2170,7 @@ function drawPaper(ctx, width, height, cam, frameData, options) {
       // Distinct layer or bent hinge -> true folded ridge
       if (fullA) itemA.edgeKinds[eiA] = 'fold';
       if (fullB) itemB.edgeKinds[eiB] = 'fold';
-      if (!itemA.origFace.bent && !itemB.origFace.bent) {
+      if (!rolls) {
         (itemA.ridgeEdges || (itemA.ridgeEdges = []))[eiA] = true;
         (itemB.ridgeEdges || (itemB.ridgeEdges = []))[eiB] = true;
       }
@@ -2770,6 +2784,8 @@ function drawPaper(ctx, width, height, cam, frameData, options) {
         // Pass 4b: Subtle satin key-light paper fill + decorative motif + washi fibre texture + seam seal
         for (let r = idx; r < end; r++) {
           const it = drawSeq[r];
+          // (a hidden strip of a bend would only tinge the seams of those in front of it)
+          if (it.isHidden && it.isBendStrip) continue;
           ctx.beginPath();
           tracePoly(it.scrPts);
           const spanW = it.maxX - it.minX;
@@ -2861,6 +2877,7 @@ function drawPaper(ctx, width, height, cam, frameData, options) {
         ctx.beginPath();
         for (let r = idx; r < end; r++) {
           const it = drawSeq[r];
+          if (it.isHidden && it.isBendStrip) continue;
           const pts = it.scrPts;
           const kinds = it.edgeKinds;
           for (let e = 0; e < pts.length; e++) {
@@ -2898,6 +2915,7 @@ function drawPaper(ctx, width, height, cam, frameData, options) {
           ctx.beginPath();
           for (let r = idx; r < end; r++) {
             const it = drawSeq[r];
+          if (it.isHidden && it.isBendStrip) continue;
             const pts = it.scrPts;
             const kinds = it.edgeKinds;
             let cx = 0, cy = 0;
@@ -2931,7 +2949,9 @@ function drawPaper(ctx, width, height, cam, frameData, options) {
                         break;
                       }
                     }
-                    if (hasLowerUnder) openLipEdges.push({ a, b, outX, outY });
+                    // (that of a sheet underneath another one ends where its edge ends: many of them would make a dot)
+                    const alongX = it.isHidden ? ex / el : 0, alongY = it.isHidden ? ey / el : 0;
+                    if (hasLowerUnder) openLipEdges.push({ a, b, outX, outY, alongX, alongY });
                   }
                 }
               }
@@ -2949,10 +2969,10 @@ function drawPaper(ctx, width, height, cam, frameData, options) {
             // 1. Warm dark inter-sheet separation shadow slightly outside/below the open cut lip
             ctx.beginPath();
             for (let k = 0; k < openLipEdges.length; k++) {
-              const { a, b, outX, outY } = openLipEdges[k];
+              const { a, b, outX, outY, alongX, alongY } = openLipEdges[k];
               const ox = outX * 1.05 * thickMul, oy = outY * 1.05 * thickMul;
-              ctx.moveTo(a.x + ox, a.y + oy);
-              ctx.lineTo(b.x + ox, b.y + oy);
+              ctx.moveTo(a.x + ox + alongX, a.y + oy + alongY);
+              ctx.lineTo(b.x + ox - alongX, b.y + oy - alongY);
             }
             ctx.strokeStyle = isDark ? 'rgba(0, 0, 0, 0.44)' : 'rgba(38, 22, 12, 0.23)';
             ctx.lineWidth = 1.65 * thickMul;
@@ -2978,6 +2998,7 @@ function drawPaper(ctx, width, height, cam, frameData, options) {
           ctx.beginPath();
           for (let r = idx; r < end; r++) {
             const it = drawSeq[r];
+          if (it.isHidden && it.isBendStrip) continue;
             const pts = it.scrPts;
             const kinds = it.edgeKinds;
             for (let e = 0; e < pts.length; e++) {
@@ -3104,6 +3125,8 @@ function drawPaper(ctx, width, height, cam, frameData, options) {
           }
         }
       }
+      // A crease shows where nothing that was painted after its own sheet lies over it
+      const paintedAt = new Map(paperItems.map((it, i) => [it.origFace, i]));
       const memScale = Math.min(1.65, Math.max(0.55, (activeMaterial.creaseMemoryDeg || 5.5) / 5.5));
       ctx.save();
       ctx.lineCap = 'round';
@@ -3121,7 +3144,7 @@ function drawPaper(ctx, width, height, cam, frameData, options) {
           const sLen = Math.hypot(dx, dy);
           if (sLen < 8) continue;
           const mx = (s1.x + s2.x) * 0.5, my = (s1.y + s2.y) * 0.5;
-          if (isScreenPointOccluded(mx, my, (seg.layer || 0) * viewSideZ, paperItems)) continue;
+          if (isPaintedOver(mx, my, paperItems, paintedAt.get(seg.face))) continue;
 
           let onStruct = false;
           for (let k = 0; k < activeStructSegs.length; k++) {
