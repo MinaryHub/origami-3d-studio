@@ -35,7 +35,7 @@ import {
   snapStandingAngle, snapDoubt, cleanPullTolerance, createCreaseRub, advanceCreaseRub, rubbedSpans, isRubMotion, resolveTurnRelease, flickOver,
   deskVisibility, paperOutlineAngles, settleSpin, landingsAhead, layOnTable, trackHandRest, middlesAlong, halvingSpots, landingsOnMiddle, halfBeside,
   handAngleBetween, askewOfSwing, widthAt, ridgeOnPaper, middleLineAlong, thirdLineAlong, cornerHalves, slantLandings, twinCreases, twinsOnSheet, sampleHandFrames, trackSpotPath, pickCarryCorner, wayOfCorner,
-  outwardPath, carriedFraction, trackHandSwing, withoutDrift, swingRouteGap, swingUnderHand, endUnderHand, readFlapPull, trackFlapOpening, HAND_OPEN_REST_MS, hingeOfArc, liesAlike, pullsOffPaper, pullsTipAside, slideReach,
+  outwardPath, carriedFraction, trackHandSwing, withoutDrift, swingRouteGap, swingUnderHand, endUnderHand, readFlapPull, trackFlapOpening, HAND_OPEN_REST_MS, hingeOfArc, liesAlike, pullsOffPaper, pullsTipAside, takesHingeAlong, isWithinPile, slideReach,
 } from './handFold.js';
 
 export function initOrigamiStudio() {
@@ -4641,7 +4641,7 @@ export function initOrigamiStudio() {
    */
   function slideLastFold(sx, sy, w, h) {
     const { dragSoft: soft, dragStart: at } = state;
-    if (!soft || state.dragReopened || slidesAgain || isWholeStackGrip()) return false;
+    if (!soft || state.dragReopened || slidesAgain || (isWholeStackGrip() && !turnsAllOver(sx, sy, w, h))) return false;
     const [home, open] = [at, soft.open].map(p => projectPoint(worldToCamera(p, lastCam), w, h));
     // The corner goes just as far as the finger does
     const offset = state.dragOffset || { x: home.x - dragStartX, y: home.y - dragStartY, sx: dragStartX, sy: dragStartY };
@@ -4656,7 +4656,7 @@ export function initOrigamiStudio() {
     // (to come back to: all but what the hand itself does, which goes on meanwhile)
     const held = Object.fromEntries(Object.entries(state).filter(([k]) => /^drag(?!Pointer|Finger|Pace|Speed|LastMove|MovedAt|Clock|Still|Lift|Ahead)/.test(k)));
     const slid = { ...soft, at, held, sheet, reach, sure: null };
-    if (soft.scope === 'all') state.dragScopeMode = 'all';
+    if (soft.scope === 'all' || isWholeStackGrip()) state.dragScopeMode = soft.scope === 'all' ? 'all' : 'single';
     if (!holdAnew(soft.others, soft.hint, w, h)) {
       Object.assign(state, held, { dragSoft: null });
       return false;
@@ -4677,6 +4677,12 @@ export function initOrigamiStudio() {
     }
     updateFreeBanner();
     return true;
+  }
+
+  /** With all the sheets in the hand: does this pull take a large part of the paper over? Nobody pulls a tip aside for that. */
+  function turnsAllOver(sx, sy, w, h) {
+    const { dragStart: S } = state, X = screenToPlane(sx, sy, w, h, lastCam, v3(0, 0, 0), v3(0, 0, 1)), crease = X && creaseFromTip(S, X);
+    return !!crease && pullsFoldAlong(state.compiledPlanar.finalState.faces, S, crease, false, w, h);
   }
 
   /** Is the fold shifted by hand still the same one? It may have been made in a way the hand does not fold. */
@@ -4761,9 +4767,9 @@ export function initOrigamiStudio() {
    * Could the last fold be meant, not a new one across its flap? Who pulls a flap aside does not fold
    * it. That shows in the way the hand sets out; how far it goes afterwards makes no difference.
    */
-  function pullsFoldAlong(sheet, S, { u, radius }, inside, w, h, share = 0.38) {
+  function pullsFoldAlong(sheet, S, { u, radius }, inside, w, h, share = 0.38, open = null) {
     const foot = sub(S, scale(u, Math.min(radius, 14 / paperPixelScale(S, w, h))));
-    return pullsOffPaper(sheet, S, { u, foot }, inside, share) || (!inside && !state.dragByEdge && pullsTipAside(sheet, S, u, share > 0.5 ? 15 : share < 0.3 ? 45 : 24));
+    return pullsOffPaper(sheet, S, { u, foot }, inside, share) || (!!open && takesHingeAlong(sheet, S, open, { u, foot })) || (!inside && !state.dragByEdge && pullsTipAside(sheet, S, u, share > 0.5 ? 15 : share < 0.3 ? 45 : 24));
   }
 
   /** Pulled back further than a shift would go: is the flap meant to open or to be folded on? */
@@ -4773,7 +4779,7 @@ export function initOrigamiStudio() {
     const X = screenToPlane(sx, sy, w, h, lastCam, v3(0, 0, 0), v3(0, 0, 1));
     const crease = X && creaseFromTip(at, X);
     return readFlapPull({ home, ends: openSpots(home, end, w, h), startX: home.x, startY: home.y, x: sx, y: sy, ...(spotTaken(w, h, held) && pullOfHand(sx, sy, w, h, held)) }).opens
-      || (!!crease && !pullsFoldAlong(sheet, at, crease, inside, w, h, share));
+      || (!!crease && !pullsFoldAlong(sheet, at, crease, inside, w, h, share, open));
   }
 
   function leaveSlide(sx, sy, w, h) {
@@ -6946,6 +6952,12 @@ export function initOrigamiStudio() {
     return false;
   }
 
+  /** Is the left half of these corners the mirror image of the right one? */
+  function isMirrored(corners) {
+    const xs = corners.map(p => p.x), [a, b] = [Math.min(...xs), Math.max(...xs)];
+    return corners.every(p => corners.some(q => Math.hypot(a + b - p.x - q.x, p.y - q.y, (p.z || 0) - (q.z || 0)) < (b - a) * 0.03));
+  }
+
   let pull3DCache = { of: null, spec: null };
   function computePull3DHandle() {
     if (
@@ -7009,8 +7021,7 @@ export function initOrigamiStudio() {
           if (Number.isFinite(tMin)) topSpanX = tMax - tMin;
           if (Number.isFinite(bMin)) botSpanX = bMax - bMin;
           // A pocket opens into a diamond only when its two halves mirror each other
-          const corners = faces.flatMap(f => f.pts), near = (maxX - minX) * 0.03;
-          const isEven = corners.every(p => corners.some(q => Math.hypot(minX + maxX - p.x - q.x, p.y - q.y) < near));
+          const isEven = isMirrored(faces.flatMap(f => f.pts.map(p => ({ x: p.x, y: p.y }))));
           const isHatTriangle = isEven && lastStep.type !== 'pocketOpen' && topSpanX < (maxX - minX) * 0.18 && botSpanX > (maxX - minX) * 0.65;
 
           const pulls = [
@@ -7024,14 +7035,15 @@ export function initOrigamiStudio() {
               label: 'Open Pocket', labelEn: 'Open Pocket', labelKo: '주머니 벌려 누르기',
               techniqueEn: 'Pocket Open', techniqueKo: '주머니 벌려 누르기',
             }],
-            !isHatTriangle && spanL >= 3 && ['pull3dShape', {
+            isEven && !isHatTriangle && spanL >= 3 && ['pull3dShape', {
               type: 'physicsDeform', mode: 'pullApart',
               label: 'Pull & Shape', labelEn: 'Pull & Shape', labelKo: '물리 당겨 펼치기',
               techniqueEn: 'XPBD Pull', techniqueKo: '물리 당겨 펼치기',
             }],
           ];
-          // Offer only what real paper could end up in
-          const pull = pulls.find(p => p && !compilePlanarStep(fs, p[1]).blocked);
+          // Offer only what real paper could end up in, and what comes out as even as it was
+          const opensWell = ({ blocked, endState }, key) => !blocked && (key !== 'pull3dShape' || isMirrored(endState.faces.flatMap(f => f.pts)));
+          const pull = pulls.find(p => p && opensWell(compilePlanarStep(fs, p[1]), p[0]));
           if (pull) {
             const worldPt = v3(maxX + Math.max(0.22, (maxX - minX) * 0.20), (minY + maxY) * 0.5, 0.02);
             pull3DCache.spec = { worldPt, step: pull[1], labelKey: pull[0] };
@@ -7319,7 +7331,8 @@ export function initOrigamiStudio() {
       !ev ||
       (ev.button !== undefined && ev.button !== 0) ||
       !isStackedGrabPoint(pt, snap) ||
-      isOnePieceAt(pt)
+      isOnePieceAt(pt) ||
+      (isHandMode() && isWithinPile(state.compiledPlanar.finalState.faces, pt))
     ) {
       state.stackHold = null;
       return false;

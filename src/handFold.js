@@ -793,6 +793,12 @@ export function coverTest(faces, viewSign) {
     && x > q.x0 && x < q.x1 && y > q.y0 && y < q.y1 && hfPointInPoly(x, y, q.pts));
 }
 
+/** Does paper lie all around this spot, seen from above? Fingers get hold of a whole pile only at its rim. */
+export function isWithinPile(faces, { x, y }, r = 0.06) {
+  return Array.from({ length: 16 }, (_, k) => (k * Math.PI) / 8)
+    .every(a => faces.some(({ pts }) => hfPointInPoly(x + r * Math.cos(a), y + r * Math.sin(a), pts)));
+}
+
 /**
  * Unique straight lines (edges and old creases) lying flat on the table, collinear pieces merged.
  * With a `viewSign` (+1 from the front, -1 from the back) only those that show on that side:
@@ -1173,6 +1179,16 @@ export function pullsTipAside(sheet, S, u, slack = 24) {
   }
   axis = norm(axis);
   return ways.length > 0 && ways.every(d => dot(d, axis) > Math.cos(25 / HF_DEG)) && -dot(axis, u) < Math.sin(slack / HF_DEG);
+}
+
+/**
+ * A flap folded over lies at `at` with its tip, open it would lie at `open`; `sheet`: its faces. Would a new crease
+ * (`foot`, `u` as above) take part of its hinge along? Then it is not the flap that is folded there but
+ * everything it hangs on, and that is hardly meant by who takes just its tip.
+ */
+export function takesHingeAlong(sheet, at, open, { foot, u }) {
+  const mid = scale(add(at, open), 0.5), n = norm(sub(open, at));
+  return sheet.some(({ pts }) => pts.some(p => Math.abs(dot(sub(p, mid), n)) < 0.01 && dot(sub(p, foot), u) > 0.06));
 }
 
 /**

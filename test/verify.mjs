@@ -6,7 +6,7 @@ import { compilePlanarTimeline, compactLayers, computeSnapPoints, computeAngleBi
 import { localizeModel } from '../src/i18n.js';
 import { GifEncoder, buildGifWorkerSource } from '../src/gifEncoder.js';
 import { analyzeCreasePatternKawasaki, buildFoldFileObject, parseFoldFileText, hitTestCrease2D } from '../src/origamiAnalysis.js';
-import { add, scale, norm, dist, polyNormal, dot, sub, cross, rotationAbout, rotateAroundAxis, buildCamera, worldToCamera, projectPoint, screenToPlane, turnFlat } from '../src/math3d.js';
+import { v3, add, scale, norm, dist, polyNormal, dot, sub, cross, rotationAbout, rotateAroundAxis, buildCamera, worldToCamera, projectPoint, screenToPlane, turnFlat } from '../src/math3d.js';
 import { encodeWorkShareHash, decodeWorkShareHash, parseWorkJsonText, undoDepth } from '../src/studioStorage.js';
 import { squeezeJs, squeezeCss } from '../tools/squeeze.js';
 import { createPaperAudio } from '../src/paperAudio.js';
@@ -23,7 +23,7 @@ import {
   middleLineAlong, computeHandAlignTargets, snapStandingAngle, staysUp, resolveHingeRelease, createCreaseRub,
   advanceCreaseRub, rubbedSpans, ridgeOnPaper, isRubMotion, HAND_HOME_PITCH, resolveTurnRelease, flickOver, deskVisibility,
   swingRouteGap, trackFlapOpening, HAND_OPEN_REST_MS, trackCarry, carriesOver, shareOfSwing, liesAlike, readFlapPull, coverTest, edgesMeetingAt, marksAcross,
-  pullsOffPaper, pullsTipAside, landingsAhead, snapDoubt, cleanPullTolerance, paperOutlineAngles, settleSpin,
+  pullsOffPaper, pullsTipAside, takesHingeAlong, isWithinPile, landingsAhead, snapDoubt, cleanPullTolerance, paperOutlineAngles, settleSpin,
   trackHandRest, thirdLineAlong, middlesAlong, cornerHalves, slantLandings, mirrorLines, halvingSpots, landingsOnMiddle, halfBeside, twinCreases, slideReach, swingUnderHand,
   layOnTable, twinsOnSheet, hingeOfArc, endUnderHand, withoutDrift, wayOfCorner, askewOfSwing, widthAt,
   trackStillness, asksWhereStill, standsAbove, HAND_BACK_REST_MS, HAND_BACK_STAY_MS, HAND_BACK_STOP_MS, HAND_BACK_SURE_MS, HAND_BACK_STAND_MS, HAND_STAND_MS,
@@ -5419,6 +5419,33 @@ console.log('\nTest Group 62: Both Halves of a Model at Once');
   assert(!into.blocked && order(into.endState.faces) === order(inTurn.faces), `62e: tucked in on both sides at once as one after the other (${into.blocked})`);
   assert(!compilePlanarStep(house, ends).blocked, '62e: both ends of a doubled strip can come to the middle');
   console.log('  [OK] What the hand does to one half of a model happens to the other one too');
+}
+
+console.log('\nTest Group 63: A Flap Just Folded Is Put Right, the Paper Under It Stays');
+{
+  // One corner of the sheet folded in: its tip lies in the middle of the paper, the paper goes on all around it
+  const foldTo = (x, y) => {
+    const S = { x: 1, y: -1 }, m = { x: (S.x + x) / 2, y: (S.y + y) / 2 }, L = Math.hypot(S.x - x, S.y - y), d = { x: (S.y - y) / L, y: (x - S.x) / L };
+    const crease = { type: 'valley', p1: [m.x - d.x * 3, m.y - d.y * 3], p2: [m.x + d.x * 3, m.y + d.y * 3], angleDeg: 180, layerScope: 'all' };
+    const made = [1, -1].map(side => compilePlanarTimeline({ width: 2, height: 2 }, [{ ...crease, side }]).finalState);
+    return { at: v3(x, y, 0), open: v3(S.x, S.y, 0), faces: made.find(({ faces }) => faces.some(f => f.pts.some(p => Math.hypot(p.x - x, p.y - y) < 1e-6))).faces };
+  };
+  const inside = foldTo(-0.2, 0.3), rim = foldTo(0, 1);
+  assert(isWithinPile(inside.faces, inside.at) && !isWithinPile(rim.faces, rim.at), '63a: only at the rim of the pile can fingers take hold of all of it');
+  assert(!isWithinPile(inside.faces, v3(-1, 1, 0)) && !isWithinPile(inside.faces, v3(-1, 0, 0)), '63a: … a corner and an edge of the sheet are such a rim');
+
+  // Pulled aside, a new crease would run across the hinge of that flap and take the paper under it along
+  const flapOf = ({ faces, at }) => faces.filter(f => f.pts.some(p => Math.hypot(p.x - at.x, p.y - at.y) < 1e-6));
+  const pulled = (sheet, deg) => {
+    const back = norm(sub(sheet.open, sheet.at)), a = (deg * Math.PI) / 180;
+    const way = v3(back.x * Math.cos(a) - back.y * Math.sin(a), back.x * Math.sin(a) + back.y * Math.cos(a), 0), u = scale(way, -1);
+    return takesHingeAlong(flapOf(sheet), sheet.at, sheet.open, { u, foot: sub(sheet.at, scale(u, 0.05)) });
+  };
+  for (const [name, sheet] of [['inside', inside], ['on the edge', rim]]) {
+    assert([0, 25, -25].every(deg => !pulled(sheet, deg)), `63b: a tip ${name} pulled back towards its crease is folded there`);
+    assert([80, -80, 110, -110, 180].every(deg => pulled(sheet, deg)), `63b: … pulled aside or farther out it is laid elsewhere`);
+  }
+  console.log('  [OK] A nudge moves the flap, not the paper it lies on');
 }
 
 console.log(`\nSUMMARY: ${passed} passed, ${failed} failed`);
