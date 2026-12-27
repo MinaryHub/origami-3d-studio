@@ -555,8 +555,7 @@ export function trackFlapOpening(track, { scr, x, y, deg, now, reach, drift = fa
 
 /**
  * Resting this long where the end of the flap lines up the hand means to fold it there. Straight on the way the
- * flap opens it may as well have pulled it half open, to let it go at once: there it has to stay for longer. Off
- * that way it is enough to come to a stop before letting go.
+ * flap opens it may still go on: there it has to stay for longer. To let go it is enough to come to a stop first.
  */
 export const HAND_BACK_REST_MS = 100;
 export const HAND_BACK_STAY_MS = 220;
@@ -593,8 +592,8 @@ export function trackStillness(still, x, y, now, slack = 4) {
  */
 export function asksWhereStill(still, x, y, now, { aside = false, letGo = false } = {}) {
   if (!still) return 0;
-  const least = !aside ? HAND_BACK_STAY_MS : letGo ? HAND_BACK_STOP_MS : HAND_BACK_REST_MS;
-  const { asked } = still, rested = now - still.at - least, near = rested >= HAND_BACK_SURE_MS ? 1 : 0.5;
+  const least = letGo ? HAND_BACK_STOP_MS : aside ? HAND_BACK_REST_MS : HAND_BACK_STAY_MS, isHalfway = letGo && !aside;
+  const { asked } = still, rested = now - still.at - least, near = rested >= (isHalfway ? HAND_BACK_STAY_MS : HAND_BACK_SURE_MS) ? 1 : isHalfway ? 0.7 : 0.5;
   const isNew = !asked || (Math.hypot(x - asked.x, y - asked.y) > 1.5 && now - asked.now >= HAND_BACK_REST_MS);
   return rested >= 0 && (letGo || isNew || asked.near < near) ? near : 0;
 }
@@ -911,18 +910,20 @@ export function marksAcross(sheet, S) {
  *  - 'third': it lands so that a third of the sheet is folded over
  *  - 'half': it lands on the invisible line halving a square corner
  *  - 'marks': the paper folds along the line through two marks (see marksAcross)
+ * `whole`: the edge held comes to lie along the other one all the way from the corner where both begin.
  * `grabEdges` are the edge(s) held by the hand: one for an edge pinch, two for a corner.
  */
 export function computeHandAlignTargets(S, grabEdges, lines, marks = []) {
   const out = [];
-  const push = (kind, x, y, line) => {
+  const push = (kind, x, y, line, whole = false) => {
     if (Math.hypot(x - S.x, y - S.y) < 0.08) return;
     const dup = out.find(o => Math.hypot(o.x - x, o.y - y) < 0.012);
     if (dup) {
       if (kind === 'scar') { dup.kind = 'scar'; dup.line = line; }
+      dup.whole ||= whole;
       return;
     }
-    out.push({ kind, x, y, line });
+    out.push({ kind, x, y, line, whole });
   };
   for (const T of lines || []) {
     const tx = T.b.x - T.a.x, ty = T.b.y - T.a.y;
@@ -953,15 +954,44 @@ export function computeHandAlignTargets(S, grabEdges, lines, marks = []) {
       const ox = S.x + vx * k, oy = S.y + vy * k;
       const r = Math.abs(k);
       if (r < 0.05 || r > 8) continue;
+      // The two may start in the same corner, like the wing of a plane and its keel. Then the edge comes to lie along
+      // the `whole` line, and if that one is shorter the held end of it lies beyond
+      const isAt = (p) => Math.hypot(p.x - ox, p.y - oy) < 0.02, starts = !T.kind && !T.center && tl > r * 0.5 && (isAt(L.a) || isAt(L.b)) && (isAt(T.a) ? 1 : isAt(T.b) ? -1 : 0);
       for (const sgn of [1, -1]) {
         const x = ox + ux * r * sgn, y = oy + uy * r * sgn;
-        if (onSegment(x, y)) push(T.kind || 'edge', x, y, T);
+        if (onSegment(x, y) || starts === sgn) push(T.kind || 'edge', x, y, T, starts === sgn);
       }
     }
   }
   for (const M of marks) {
     const x = M.a.x + M.b.x - S.x, y = M.a.y + M.b.y - S.y;
     push('marks', x, y, M);
+  }
+  return out;
+}
+
+/**
+ * A long edge of the sheet in the hand is laid along a line that starts in the same corner (see `whole` above).
+ * Where does the spot S land then, taken not at the very end of that edge but within `reach` of it?
+ */
+export function wholeEdgeLandings(S, sheet, lines, reach) {
+  const out = [], far = (p, q) => Math.hypot(p.x - q.x, p.y - q.y), isAt = (p, q) => far(p, q) < 0.02;
+  const all = sheet.flatMap(({ pts }) => pts.map((a, i) => ({ a, b: pts[(i + 1) % pts.length] })));
+  for (const e of all) {
+    // (a crease that lies open in the sheet is no edge of it)
+    if (all.some(o => o !== e && isAt(o.a, e.b) && isAt(o.b, e.a))) continue;
+    for (const [O, F] of [[e.a, e.b], [e.b, e.a]]) {
+      const L = far(O, F), off = far(F, S);
+      if (off < 0.02 || off > reach || L < 3 * off) continue;
+      for (const T of lines) {
+        const W = isAt(T.a, O) ? T.b : isAt(T.b, O) ? T.a : null, tl = W && far(W, O);
+        if (!W || T.kind || T.center || tl < L * 0.5) continue;
+        const bx = (F.x - O.x) / L + (W.x - O.x) / tl, by = (F.y - O.y) / L + (W.y - O.y) / tl, B = Math.hypot(bx, by);
+        if (B < 0.2 || B > 1.99) continue;
+        const k = (2 * ((S.x - O.x) * bx + (S.y - O.y) * by)) / (B * B), x = O.x + bx * k - (S.x - O.x), y = O.y + by * k - (S.y - O.y);
+        if (Math.hypot(x - S.x, y - S.y) >= 0.08 && !out.some(o => Math.hypot(o.x - x, o.y - y) < 0.012)) out.push({ kind: 'edge', x, y, line: T, whole: true, beside: true });
+      }
+    }
   }
   return out;
 }

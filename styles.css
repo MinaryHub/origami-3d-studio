@@ -2679,7 +2679,7 @@ details.panel-fold > summary .fold-summary { margin-left: 0; }
     scrollbar-width: none;
   }
   .ctx-ways::-webkit-scrollbar { display: none; }
-  .ctx-ways .ctx-lbl,
+  .ctx-ways:not(.ctx-meant) .ctx-lbl,
   .ctx-ways + .ctx-sep { display: none; }
   .ctx-lbl {
     font-size: 10px;

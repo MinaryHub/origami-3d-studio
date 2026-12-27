@@ -26,7 +26,7 @@ import {
   pullsOffPaper, pullsTipAside, takesHingeAlong, isWithinPile, landingsAhead, snapDoubt, cleanPullTolerance, paperOutlineAngles, settleSpin,
   trackHandRest, thirdLineAlong, middlesAlong, cornerHalves, slantLandings, mirrorLines, halvingSpots, landingsOnMiddle, halfBeside, twinCreases, slideReach, swingUnderHand,
   layOnTable, twinsOnSheet, hingeOfArc, endUnderHand, withoutDrift, wayOfCorner, askewOfSwing, widthAt,
-  trackStillness, asksWhereStill, standsAbove, HAND_BACK_REST_MS, HAND_BACK_STAY_MS, HAND_BACK_STOP_MS, HAND_BACK_SURE_MS, HAND_BACK_STAND_MS, HAND_STAND_MS,
+  trackStillness, asksWhereStill, standsAbove, HAND_BACK_REST_MS, HAND_BACK_STAY_MS, HAND_BACK_STOP_MS, HAND_BACK_SURE_MS, HAND_BACK_STAND_MS, HAND_STAND_MS, wholeEdgeLandings
 } from '../src/handFold.js';
 import { UI_STRINGS } from '../src/i18n.js';
 
@@ -4968,7 +4968,7 @@ console.log('\n=== 53. A Flap Folded Back Upon Itself ===');
   const every = (ms, n, x = 0) => Array.from({ length: n }, (_, i) => [i * ms, x, 0]);
   assert(asksWhereStill(null, 0, 0, 500) === 0 && asksWhereStill(null, 0, 0, 500, { letGo: true }) === 0, '53a: a hand that never moved asks nothing');
   const stopped = { x: 0, y: 0, at: 0, asked: null }, brief = HAND_BACK_STOP_MS + 5;
-  assert(asksWhereStill(stopped, 0, 0, brief, { aside: true, letGo: true }) === 0.5 && !asksWhereStill(stopped, 0, 0, brief, { aside: true }) && !asksWhereStill(stopped, 0, 0, brief, { letGo: true }) && !asksWhereStill(stopped, 0, 0, HAND_BACK_STOP_MS - 5, { aside: true, letGo: true }), '53a: off the way the flap opens it is enough to stop before letting go');
+  assert(asksWhereStill(stopped, 0, 0, brief, { aside: true, letGo: true }) === 0.5 && !asksWhereStill(stopped, 0, 0, brief, { aside: true }) && asksWhereStill(stopped, 0, 0, brief, { letGo: true }) === 0.7 && !asksWhereStill(stopped, 0, 0, HAND_BACK_STOP_MS - 5, { aside: true, letGo: true }), '53a: it is enough to stop before letting go');
   assert(asks(every(16, 60).map(([t], i) => [t, i * 5, 0])).every(q => !q), '53a: nor does a hand on its way');
   for (const [aside, wait] of [[true, REST], [false, STAY]]) {
     const rests = asks(every(10, 80), aside), first = rests.findIndex(q => q);
@@ -4980,8 +4980,9 @@ console.log('\n=== 53. A Flap Folded Back Upon Itself ===');
   assert(trembles.filter(q => q).length <= 8 && trembles.findIndex(q => q) * 10 === REST, `53b: a trembling finger rests all the same (${trembles.filter(q => q).length})`);
   const creeps = asks([[0, 0, 0], [REST, 0, 0], [REST + 10, 2, 0], [REST + 60, 3, 0], [REST * 2, 3, 0], [REST * 2 + 5, 3, 0], [REST * 2 + 90, 3, 0]]);
   assert(creeps.map(q => (q ? 1 : 0)).join() === '0,1,0,0,1,0,0', `53b: moved on a little it is asked again, but not all the time (${creeps})`);
-  // A flap that was only pulled half open and let go at once goes on opening
-  for (const [aside, ms, near] of [[true, 0, 0], [true, HAND_BACK_STOP_MS - 1, 0], [true, HAND_BACK_STOP_MS, 0.5], [true, HAND_BACK_STOP_MS + SURE, 1], [false, STAY - 1, 0], [false, STAY, 0.5], [false, 900, 1]]) {
+  // A flap that was only pulled half open and let go on the move goes on opening. Who stops just where its end lines up
+  // with something, like the wing of a plane with its keel, folds it there
+  for (const [aside, ms, near] of [[true, 0, 0], [true, HAND_BACK_STOP_MS - 1, 0], [true, HAND_BACK_STOP_MS, 0.5], [true, HAND_BACK_STOP_MS + SURE, 1], [false, HAND_BACK_STOP_MS - 1, 0], [false, HAND_BACK_STOP_MS, 0.7], [false, STAY, 0.7], [false, HAND_BACK_STOP_MS + STAY, 1]]) {
     assert(asks([[0, 0, 0], [500, 90, 0], [500 + ms, 90, 0, true]], aside).join() === `0,0,${near}`, `53b: let go after ${ms} ms, ${aside ? 'aside' : 'on its way'}`);
   }
   assert(REST < STAY && STAY + SURE < HAND_STAND_MS && STAY + 700 < HAND_BACK_STAND_MS, '53b: there is time to let go before the flap stands');
@@ -5446,6 +5447,40 @@ console.log('\nTest Group 63: A Flap Just Folded Is Put Right, the Paper Under I
     assert([80, -80, 110, -110, 180].every(deg => pulled(sheet, deg)), `63b: … pulled aside or farther out it is laid elsewhere`);
   }
   console.log('  [OK] A nudge moves the flap, not the paper it lies on');
+}
+
+console.log('\nTest Group 64: The Wing of a Paper Plane Comes Down on Its Keel');
+{
+  // A plane folded in half: nose at the top, keel down its right side, the slanted edge of the wing from the nose to its corner
+  const nose = v3(0, 1, 0), corner = v3(-0.83, -1, 0), low = v3(-0.71, -1.12, 0), wing = [nose, corner, low, v3(0, -1, 0)];
+  const keel = { a: v3(0, -1, 0), b: nose }, slant = { a: nose, b: corner }, L = Math.hypot(0.83, 2), landing = { x: 0, y: 1 - L };
+  const isLanding = (q) => Math.hypot(q.x - landing.x, q.y - landing.y) < 1e-6;
+  const found = computeHandAlignTargets(corner, [slant, { a: corner, b: low }], [keel]);
+  assert(found.some(q => isLanding(q) && q.whole && q.line === keel), `64a: the slanted edge can lie along the keel, though its corner lands beyond the end of it (${JSON.stringify(found.map(q => [q.x, q.y]))})`);
+  assert(!found.some(q => Math.hypot(q.x, q.y - 1 - L) < 0.1), '64a: … on the side of the nose where the keel runs, not the other way');
+  const flipped = computeHandAlignTargets(corner, [{ a: corner, b: nose }], [{ a: nose, b: v3(0, -1, 0) }]);
+  assert(flipped.some(q => isLanding(q) && q.whole), '64a: whichever way the two lines are written');
+  assert(!computeHandAlignTargets(corner, [slant], [{ a: v3(0, -1, 0), b: v3(0, 0.5, 0) }]).some(isLanding), '64a: but not where they do not start in the same corner');
+  assert(!computeHandAlignTargets(corner, [slant], [{ a: v3(0, 0.2, 0), b: nose }]).some(isLanding), '64a: nor along a line much shorter than the edge');
+
+  // The finger came down a little beside the corner: on the slanted edge, on the short one, or on the corner below
+  const crease = norm(v3(-0.83 / L, -2 / L - 1, 0)), over = (p) => {
+    const w = sub(p, nose), k = 2 * dot(w, crease);
+    return v3(nose.x + crease.x * k - w.x, nose.y + crease.y * k - w.y, 0);
+  };
+  const sheet = [{ pts: wing }], near = (S, reach = 0.25, lines = [keel]) => wholeEdgeLandings(S, sheet, lines, reach);
+  assert(Math.hypot(over(corner).x - landing.x, over(corner).y - landing.y) < 1e-6, '64b: (the crease halves the angle at the nose)');
+  for (const S of [v3(-0.77, -1.06, 0), low, v3(-0.747, -0.8, 0)]) {
+    const to = over(S), at = near(S).filter(q => Math.hypot(q.x - to.x, q.y - to.y) < 1e-6);
+    assert(at.length === 1 && at[0].whole && at[0].beside, `64b: taken at ${S.x},${S.y} the same crease is found (${JSON.stringify(near(S))})`);
+  }
+  assert(!near(corner).some(isLanding), '64b: the corner itself has that place already');
+  assert(!near(low, 0.1).some(q => q.y < -0.9) && !near(v3(0, -1, 0)).length, '64b: farther away nobody means that edge');
+  assert(!near(low, 0.25, [{ ...keel, kind: 'mark' }]).length && !near(low, 0.25, [{ ...keel, center: true }]).length, '64b: only an edge that can be seen counts');
+  const halves = [{ pts: [nose, corner, v3(0, -1, 0)] }, { pts: [corner, low, v3(0, -1, 0)] }], hem = { a: v3(0, -1, 0), b: v3(0.9, -1.2, 0) };
+  const [plain, creased] = [sheet, halves].map(own => wholeEdgeLandings(v3(-0.75, -0.95, 0), own, [hem], 0.25));
+  assert(plain.length === 1 && creased.length === 1 && Math.hypot(plain[0].x - creased[0].x, plain[0].y - creased[0].y) < 1e-6, `64b: a crease that lies open in the sheet is no edge (${plain.length}, ${creased.length})`);
+  console.log('  [OK] The slanted edge finds the keel, wherever its corner is taken');
 }
 
 console.log(`\nSUMMARY: ${passed} passed, ${failed} failed`);

@@ -642,6 +642,13 @@ export const UI_STRINGS = {
     bannerLine3Skill: (skill) => `Tap the tip side to apply ${skill}`,
     ctxRecBadge: 'Recommended',
     foldWaysTitle: 'This crease',
+    meantElseTitle: 'Or',
+    meantHere: 'Fold it here',
+    meantElseTitles: {
+      here: 'Fold the end down where you let go, instead of opening the flap',
+      squash: 'Only the front sheet goes there: the pocket opens and is pressed flat',
+      petal: 'Only the front sheet goes there, both its sides folding in',
+    },
     foldWayNames: { plain: 'Fold over', inside: 'Tuck inside', outside: 'Wrap around', squash: 'Open & squash', petal: 'Petal fold', tuck: 'Tuck inside' },
     foldWayTitles: {
       plain: 'Laid over in one piece',
@@ -1390,6 +1397,13 @@ export const UI_STRINGS = {
     bannerLine3Skill: (skill) => `끝쪽을 탭하면 ${skill} 기법이 적용됩니다`,
     ctxRecBadge: '추천',
     foldWaysTitle: '방금 접은 곳',
+    meantElseTitle: '또는',
+    meantHere: '여기로 접기',
+    meantElseTitles: {
+      here: '날개를 펴는 대신 손을 뗀 자리로 끝을 접습니다',
+      squash: '맨 앞 장만 그 자리로 갑니다. 주머니가 벌어지며 납작하게 눌립니다',
+      petal: '맨 앞 장만 그 자리로 갑니다. 양옆이 함께 접혀 들어옵니다',
+    },
     foldWayNames: { plain: '그냥 접기', inside: '안으로 넣기', outside: '겉으로 씌우기', squash: '벌려 누르기', petal: '꽃잎 접기', tuck: '안으로 넣기' },
     foldWayTitles: {
       plain: '겹친 채로 넘겨 접어요',
