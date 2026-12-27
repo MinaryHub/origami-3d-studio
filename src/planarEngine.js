@@ -3974,7 +3974,8 @@ export const foldVariants = (baseState, step) => [...seekFoldVariants(baseState,
 
 /**
  * foldVariants, one attempt after the other: in a thick stack each may take a while. Yields null for a way that does
- * not go. `only`: just this way, a squash just the way `how` it is opened ({}, { onHinge: true } or { spread: true }).
+ * not go. `only`: just this way, a squash just the way `how` it is opened: {}, over its own hinge ({ onHinge: true }),
+ * its flaps to the outside ({ spread: true }), or by the front sheet that goes there alone ({ front: true }).
  */
 export function* seekFoldVariants(baseState, step, only = '', how = null) {
   const { faces } = baseState;
@@ -3988,10 +3989,15 @@ export function* seekFoldVariants(baseState, step, only = '', how = null) {
   const attempt = (way, type, isRight = () => true, opened = {}) => {
     if (only && way !== only) return null;
     const made = { ...step, type, foldDir: step.type, ...opened }, compiled = compilePlanarStep(baseState, made);
-    if (compiled.blocked || !same(compiled) || !isRight(compiled)) return null;
+    if (compiled.blocked || !(opened.front || same(compiled)) || !isRight(compiled)) return null;
     found.add(way);
     return { way, step: made, compiled, how: opened };
   };
+  // The corner in the hand, and whether it lies there where the hand has laid it
+  const [hu, hv] = step.heldUV || [], inHand = faces[findHeldFace(faces, step.heldUV)], far = (q) => Math.hypot(q.u - hu, q.v - hv);
+  const nearest = inHand?.uvs.reduce((m, q) => (far(q) < far(m) ? q : m)), corner = nearest && far(nearest) < 0.12 ? nearest : { u: hu, v: hv };
+  const placeIn = ({ endState: { faces: now } }) => { const f = now[findHeldFace(now, step.heldUV)]; return f ? spotInSpace(f, corner.u, corner.v) : null; };
+  const staysThere = (compiled) => { const [p, q] = [plain, compiled].map(placeIn); return !!p && !!q && dist(p, q) < 0.02; };
   if (own.size > 1) {
     // Where its sheets hang together all around the crease the tip is closed: pushing that in is a sink
     const p1 = v3(step.p1[0], step.p1[1], 0), n = cross(Z_UP, norm(sub(v3(step.p2[0], step.p2[1], 0), p1)));
@@ -4008,13 +4014,27 @@ export function* seekFoldVariants(baseState, step, only = '', how = null) {
     }));
     yield attempt('inside', isClosed ? 'sink' : 'insideReverse');
     yield attempt('outside', 'outsideReverse');
-    if (how) yield (own.size === 2 || (how.spread && own.size < 4)) && attempt('squash', 'squash', undefined, how);
-    else if (own.size === 2) {
-      // Where the tip cannot open alike to both sides of where it lands, it opens over its own hinge
-      const there = attempt('squash', 'squash');
-      yield ((!there || there.compiled.isAskew) && attempt('squash', 'squash', undefined, { onHinge: true })) || there;
+    // (of two flaps that end side by side in the hand the front sheet of one is not meant)
+    const at = inHand && spotInSpace(inHand, corner.u, corner.v), id0 = inHand && sheet[faces.indexOf(inHand)];
+    const isPair = !!at && faces.some((f, i) => own.has(sheet[i]) && sheet[i] !== id0 && Math.abs(f.layer - inHand.layer) < 0.05 && f.pts.some(p => dist(p, at) < 0.012));
+    const isDouble = own.size === 2, goes = ({ front, spread }) => (front ? !!at && !isPair : isDouble || (spread && own.size < 4));
+    if (how) yield goes(how) && attempt('squash', 'squash', how.front ? staysThere : undefined, how);
+    else {
+      // Best of all the corner stays where the hand has laid it: there the tip opens alike to both sides, or it goes over its
+      // own hinge, or the front sheet goes there alone and opens the pocket behind it. Failing that it opens as far as it can
+      const known = {}, open = (opened, isRight) => {
+        const got = goes(opened) && (known[Object.keys(opened)[0] || 'alike'] ??= attempt('squash', 'squash', undefined, opened) || false);
+        return got && (!isRight || isRight(got.compiled)) ? got : null;
+      };
+      const isEven = (c) => !c.isAskew, tries = [
+        [{}, c => isEven(c) && staysThere(c)], [{ onHinge: true }, staysThere], ...(isDouble ? [] : [[{ spread: true }]]), [{ front: true }, staysThere],
+        [{}, isEven], [{ onHinge: true }], [{}], [{ spread: true }],
+      ];
+      let got = null;
+      for (const [opened, isRight] of tries) if ((got = open(opened, isRight))) break;
+      if (!got) found.delete('squash');
+      yield got;
     }
-    if (!how && own.size < 4 && !found.has('squash')) yield attempt('squash', 'squash', undefined, { spread: true });
   }
   // Slid into a pocket in one piece: every sheet turns the same way, and paper that lay still is under
   // the flap and hides some of it
@@ -4057,7 +4077,7 @@ export function* seekPairVariants(baseState, step) {
     yield null;
     if (!one) continue;
     // Both halves go the very same way. Where the other one cannot open like this one any more, both open another way
-    const others = one.way === 'squash' ? [{ onHinge: true }, {}, { spread: true }].filter(q => Object.keys(q)[0] !== Object.keys(one.how)[0]) : [];
+    const others = one.way === 'squash' ? [{ onHinge: true }, {}, { front: true }, { spread: true }].filter(q => Object.keys(q)[0] !== Object.keys(one.how)[0]) : [];
     for (const how of [one.how, ...others]) {
       const first = how === one.how ? one : go(baseState, halves[0], one.way, how), other = first && go(first.compiled.endState, halves[1], one.way, how);
       yield null;
@@ -5062,13 +5082,14 @@ function compilePlanarStepRaw(baseState, step) {
   }
 
   // A single sheet pulled further than it folds alone: the paper joined to its sides folds in with it
-  if ((type === 'petal' || type === 'squash') && step.pull) {
+  // (`front`: of the sheets a fold took along only the one in the hand goes there)
+  if ((type === 'petal' || type === 'squash') && (step.pull || step.front)) {
     const p1 = v3(step.p1[0], step.p1[1], 0), axis = norm(sub(v3(step.p2[0], step.p2[1], 0), p1));
     const planeNormal = cross(Z_UP, axis), side = step.side >= 0 ? 1 : -1;
     const open = (ply) => {
       const state = ply?.state || baseState, { faces } = state, held = findHeldFace(faces, step.heldUV);
       if (held < 0 || !isFlatPaper(faces)) return null;
-      const also = (step.heldWith || []).map(uv => findHeldFace(faces, uv)).filter(i => i >= 0);
+      const also = step.front ? [] : (step.heldWith || []).map(uv => findHeldFace(faces, uv)).filter(i => i >= 0);
       return petalPocket(state, {
         p1, axis, inward: scale(planeNormal, side), lift: step.foldDir === 'mountain' ? -1 : 1, angleDeg: Math.abs(step.angleDeg ?? 180),
         eligible: new Set([held, ...also].flatMap(i => [...selectHeldPaper(faces, i, side, p1, planeNormal, 'top')])), progressOf, ply,

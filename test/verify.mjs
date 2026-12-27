@@ -5586,5 +5586,44 @@ console.log('\nTest Group 66: What the Hand Means, Read From Where and How It Pu
   console.log('  [OK] Pushes, pulls, pairs and the way one looks at the paper are taken as meant');
 }
 
+console.log('\nTest Group 67: Opened and Squashed, the Corner Stays Where the Hand Has Laid It');
+{
+  const fold = (p1, p2, side, heldUV, heldWith, more) => ({ type: 'valley', foldDir: 'valley', p1, p2, side, angleDeg: 180, layerScope: 'top', heldUV, heldWith, ...more });
+  const spotOf = (faces, [u, v]) => {
+    const f = faces[findHeldFace(faces, [u, v])], [a, b, c] = [0, 1, 2].map(i => f.uvs[i]), D = (b.u - a.u) * (c.v - a.v) - (b.v - a.v) * (c.u - a.u);
+    const s = ((u - a.u) * (c.v - a.v) - (v - a.v) * (c.u - a.u)) / D, t = ((b.u - a.u) * (v - a.v) - (b.v - a.v) * (u - a.u)) / D;
+    return add(f.pts[0], add(scale(sub(f.pts[1], f.pts[0]), s), scale(sub(f.pts[2], f.pts[0]), t)));
+  };
+  const squashOf = (base, step) => foldVariants(base, step).find(v => v.way === 'squash');
+  // Folded in half twice, one flap squashed, turned over: the other flap goes over like a page, and its pocket opens there
+  const quarter = [fold([-1.45, 0], [1.45, 0], 1, [0.5, 0.985], undefined, { layerScope: 'all' }), fold([0, 0.8], [0, -1.8], 1, [0.985, 0.75], [[0.5, 0.25]])];
+  const half = { type: 'squash', foldDir: 'valley', p1: [0, -1.8], p2: [0, -0.2], side: 1, angleDeg: 180, layerScope: 'top', heldUV: [0.9925, 0.0075], pull: true, heldWith: [] };
+  const base = compilePlanarTimeline({ width: 2, height: 2 }, [...quarter, half, { type: 'flip', axis: 'y' }]).finalState;
+  const page = fold([0, 0.3], [0, -2.3], 1, [0.0075, 0.0075], [[0.25, 0.75]]), over = compilePlanarStep(base, page), bomb = squashOf(base, page);
+  const at = (made) => spotOf(made.endState.faces, page.heldUV), box = (faces, k) => Math.max(...faces.flatMap(f => f.pts.map(p => p[k]))) - Math.min(...faces.flatMap(f => f.pts.map(p => p[k])));
+  assert(!over.blocked && bomb && dist(at(over), at(bomb.compiled)) < 0.02, '67a: the corner lies where the page would have laid it');
+  const done = bomb.compiled.endState.faces;
+  assert(Math.abs(box(done, 'x') - 2) < 1e-6 && Math.abs(box(done, 'y') - 1) < 1e-6 && done.length === 8, `67a: a waterbomb base (${box(done, 'x')} x ${box(done, 'y')}, ${done.length})`);
+  // Of all the sheets at the middle of its rim the front one may go up alone: it opens the pocket behind it
+  const { faces } = bomb.compiled.endState, top = faces.filter(f => f.pts.some(p => Math.hypot(p.x, p.y + 1) < 1e-6)).sort((a, b) => b.layer - a.layer)[0];
+  const c = top.uvs.reduce((m, q) => [m[0] + q.u / top.uvs.length, m[1] + q.v / top.uvs.length], [0, 0]), tip = top.uvs[top.pts.findIndex(p => Math.hypot(p.x, p.y + 1) < 1e-6)];
+  const rim = fold([-2, -0.5], [2, -0.5], -1, [tip.u + (c[0] - tip.u) * 0.03, tip.v + (c[1] - tip.v) * 0.03]), all = compilePlanarStep(bomb.compiled.endState, rim), front = squashOf(bomb.compiled.endState, rim);
+  assert(!all.blocked && front?.step.front && front.compiled.endState.faces.filter(f => f.pts.some(p => p.y > -1e-6)).length > 0, '67b: the front sheet goes there alone');
+  assert(dist(spotOf(front.compiled.endState.faces, rim.heldUV), spotOf(all.endState.faces, rim.heldUV)) < 0.02 && !stackOrderBroken(front.compiled.endState.faces), '67b: with the corner where all of them would have laid it');
+  assert(Math.abs(box(front.compiled.endState.faces, 'x') - 2) < 1e-6 && Math.abs(box(all.endState.faces, 'y') - 0.5) < 1e-6, '67b: while the paper behind it stays');
+  const area = (q) => q.reduce((sum, { pts }) => sum + Math.abs(pts.reduce((a, p, i) => { const r = pts[(i + 1) % pts.length]; return a + (p.x * r.y - r.x * p.y) / 2; }, 0)), 0);
+  assert(Math.abs(area(front.compiled.endState.faces) - 4) < 1e-6 && JSON.stringify(compilePlanarStep(bomb.compiled.endState, front.step).endState.faces) === JSON.stringify(front.compiled.endState.faces), '67b: whole, and the same when folded again');
+  // Two flaps that end side by side in the hand: the front sheet of only one of them is not meant
+  const helmet = compilePlanarTimeline({ width: 2, height: 2 }, [{ type: 'rotate', angleDeg: 45 }, fold([-1.45, 0], [1.45, 0], 1, [0.985, 0.985], undefined, { layerScope: 'all' }),
+    fold([-1.7324, -1.7324], [0.3182, 0.3182], 1, [0.02, 0.99], [[1 / 3, 1 / 3]]), fold([-0.3182, 0.3182], [1.7324, -1.7324], 1, [0.9925, 0.01875], [[0.375, 0.25]])]).finalState;
+  const mids = helmet.faces.map(f => [f.uvs.reduce((m, q) => m + q.u, 0) / f.uvs.length, f.uvs.reduce((m, q) => m + q.v, 0) / f.uvs.length]);
+  const on = (i, side) => helmet.faces[i].layer > 0 && helmet.faces[i].pts.some(p => p.x * side > 0.1), ply = (i) => helmet.faces[i].layer > 1;
+  const mine = mids.findIndex((_, i) => on(i, 1) && ply(i)), end = helmet.faces[mine].uvs[helmet.faces[mine].pts.findIndex(p => p.y < -1.4)];
+  const lift = (also) => fold([-2, -0.7071], [2, -0.7071], -1, [end.u + (mids[mine][0] - end.u) * 0.03, end.v + (mids[mine][1] - end.v) * 0.03], mids.filter((_, i) => i !== mine && also(i)));
+  assert(squashOf(helmet, lift(i => on(i, 1))) && !compilePlanarStep(helmet, lift(i => on(i, 1) || on(i, -1))).blocked, '67c: one horn of the helmet may be opened, and both of them go up together');
+  assert(!squashOf(helmet, lift(i => on(i, 1) || on(i, -1))), '67c: who holds both is not asked about the front sheet of one');
+  console.log('  [OK] A pocket opens where the hand has put its corner');
+}
+
 console.log(`\nSUMMARY: ${passed} passed, ${failed} failed`);
 if (failed > 0) process.exit(1);

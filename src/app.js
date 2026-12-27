@@ -3863,7 +3863,7 @@ export function initOrigamiStudio() {
     const straight = (10 * Math.PI) / 180;
     const passed = legs.others.filter(b => Math.abs(way) < 1.75 && (way - b.parts) * b.side > straight);
     const next = passed.find(b => passed.every(o => (b.parts - o.parts) * b.side >= 0)) || null;
-    const isBoth = (b) => Math.abs(way - b.parts) <= straight && Math.sin(turned(press.x, press.y) - b.parts) * -b.side * pressed <= (withFinger() ? 15 : 5);
+    const isBoth = (b) => Math.abs(way - b.parts) <= straight && Math.sin(turned(press.x, press.y) - b.parts) * -b.side * pressed <= (withFinger() ? 15 : 9);
     const also = next ? [] : legs.others.filter(isBoth).flatMap(b => b.sheets);
     if (String(also) !== String(legs.also)) state.dragSheets = state.dragPlies = null;
     legs.also = also;
@@ -4493,8 +4493,11 @@ export function initOrigamiStudio() {
   function foldOnFromOpened(how, step, hint, deg, sx, sy, w, h) {
     const swing = state.dragHinge?.opening || state.dragUnfoldArc?.opening || {};
     if (swing.stuck) return false;
+    const { dragHinge: hg, dragUnfoldArc: arc } = state, lies = how === 'open' && (state.dragHingeActive ? hg.path.samples[0].p : arc?.pair?.unfolded);
+    const pull = lies ? pullToAskAbout(lies) : null; // (in case the hand leaves it at that)
     swing.stuck = !holdAnew([...state.freeSteps, step], hint, w, h);
     if (swing.stuck) return false;
+    state.dragReopened.pull = pull;
     if (how === 'away') {
       // Halfway up the flap keeps its angle for the moment and is then laid down by the hand
       state.dragReopened.left = true;
@@ -6582,6 +6585,7 @@ export function initOrigamiStudio() {
     // Laid by eye alone, where it lines up with nothing: that is the kind of fold one wants to touch up
     const byEye = isHandMode() && !slid && !state.dragByEdge && !state.dragSnapped && !state.dragAngleSnap && !state.dragLimited;
     paperAudio.stopRustle();
+    if (cancel && !slid) askWhatElse(state.dragReopened?.pull);
     const before = keepReopened();
     clearInteractiveDraft();
     updateFreeBanner();
@@ -9612,7 +9616,7 @@ export function initOrigamiStudio() {
   /** The plain fold along the same crease as a tip that was turned inside, around ... */
   function plainFoldOf(step) {
     if (!step?.way) return step;
-    const { way, was, foldDir, spread, onHinge, folds, ...fold } = step;
+    const { way, was, foldDir, spread, onHinge, front, folds, ...fold } = step;
     for (let p = was; p; p = p.was) if (!p.way && `${p.p1},${p.p2}` === `${fold.p1},${fold.p2}`) return p; // (with its full name)
     if (!folds) return namedFold({ ...fold, foldDir, type: foldDir }, foldDir);
     const both = folds.map(({ p1, p2, side, angleDeg, layerScope, targetLayer, seedPoint, heldUV, heldWith, pile }) => ({
@@ -10046,6 +10050,14 @@ export function initOrigamiStudio() {
           ${isPressed ? `<span class="ctx-sep"></span><button class="ctx-chip ctx-pressed" aria-disabled="true">${t('ctxPressCrease').replace('✦', '✓')}</button>` : ''}
           ${armedPre ? `${canSwing ? '<span class="ctx-sep"></span>' : ''}<button class="ctx-chip active-skill" data-ctx-reset-tool="1">${t('toolPrecreaseName')} ✕</button>` : ''}
         `;
+        // Too many for one row on a phone: the choice of sheets goes down to the others, if there is room
+        const row = bar.querySelector('.ctx-ways'), pile = row?.querySelector('[data-ctx-pile]'), line = pile?.nextElementSibling;
+        if (line && row.scrollWidth > row.clientWidth + 1) {
+          const { offsetHeight: before } = bar;
+          line.remove();
+          row.after(pile);
+          if (bar.offsetHeight > before + 4) row.prepend(pile, line);
+        }
       }
       bar.querySelectorAll('[data-ctx-way]').forEach(b => {
         const on = b.dataset.ctxWay === wayOfFold(state.freeSteps[state.freeSteps.length - 1]);
