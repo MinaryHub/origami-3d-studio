@@ -2615,6 +2615,13 @@ console.log('\n=== 33. Fold by Hand: Pinch, Align, Swing, Rub, Turn & Carry-Alon
     const s = trackHandSwing(deskScr, at(k).x + 2, at(k).y - 2, grip.x, grip.y, 1, 1, 26);
     assert(Math.abs(s.t - k / 36) < 0.05 && s.distPx < 26 && s.off < 42, `33b: one jump to ${k * 5} deg keeps hold of the flap`);
   }
+  // The same if it goes straight across the table, far below the arc
+  const bows = projectHandPath(swing, buildCamera(0, -0.75, 4.4), W, H), [shutAt, openAt] = [bows[36], bows[0]], sagOf = handPathSag(bows);
+  assert(sagOf > 40, '33b: seen from lower down the arc bows a good deal');
+  for (const k of [0.3, 0.5, 0.7, 0.9, 1]) {
+    const [x, y] = ['x', 'y'].map(c => shutAt[c] + (openAt[c] - shutAt[c]) * k), s = trackHandSwing(bows, x, y, shutAt.x, shutAt.y, 1, 1, 26);
+    assert(s.distPx < 26 * 2.1 + sagOf && s.off < 5 && Math.abs(swingUnderHand(bows, x, y, s.t) - Math.acos(2 * Math.min(1, k * 1.05) - 1) / Math.PI) < 0.12, `33b: one jump across the table, ${k} of the way, keeps hold of the flap`);
+  }
   const away = trackHandSwing(deskScr, grip.x + 20, grip.y + 160, grip.x, grip.y, 1, 1, 26);
   assert(away.off > 42 || away.distPx > 26 + handPathSag(deskScr), '33b: pulling off the arc makes a new fold instead');
 

@@ -8628,7 +8628,9 @@ export function initOrigamiStudio() {
   function landsInFlight(w, h) {
     const { dragStart: S, dragPointer: at, dragTaken: took } = state, reach = handGrabReach();
     if (!at || !took || state.dragInside || Math.hypot(took.dx, took.dy) > (state.dragByEdge ? reach.edge : reach.corner)) return false;
-    if (state.dragIsUnfold) return (state.dragHingeActive ? 1 - state.dragProgress : state.dragProgress) > 0.74;
+    if (state.dragReopened && !state.dragSlid && state.dragCancelZone) return true; // (it lies open, the hand flew on past that place)
+    // (a tip on its way over goes over; an edge is where a hand that turns the sheet may come down as well)
+    if (state.dragIsUnfold) return (state.dragHingeActive ? 1 - state.dragProgress : state.dragProgress) > (state.dragByEdge ? 0.74 : 0.5);
     if (Array.from({ length: 12 }, (_, i) => (i * Math.PI) / 6).every(a => isPointOnPaper(v3(S.x + 0.04 * Math.cos(a), S.y + 0.04 * Math.sin(a), 0)))) return false;
     state.dragPace = 0; // (let go, the paper finds its place)
     updateDirectDragFold(at.x, at.y, w, h);

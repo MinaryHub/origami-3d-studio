@@ -299,7 +299,8 @@ export function trackHandSwing(scr, x, y, startX, startY, prevT, homeT, reach) {
   let hit = closestOnHandPath(scr, x, y, prevT, 0.36);
   if (hit.distPx > reach) {
     const far = closestOnHandPath(scr, x, y, prevT, 1);
-    if (far.distPx < Math.min(reach, hit.distPx * 0.5)) hit = far;
+    // (across the table it stays well below the arc all the way)
+    if (far.distPx < hit.distPx * 0.7 && (far.distPx < Math.min(reach, hit.distPx * 0.5) || swingRouteGap(scr, x, y) < reach)) hit = far;
   }
   const at = (t) => {
     const f = Math.max(0, Math.min(1, t)) * (scr.length - 1), i = Math.min(scr.length - 2, Math.floor(f));
