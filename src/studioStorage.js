@@ -7,6 +7,7 @@ const DRAFT_KEY = 'origami3d_free_draft_v1';
 const GALLERY_KEY = 'origami3d_gallery_v1';
 const THEME_KEY = 'origami3d_theme_v1';
 const COACH_KEY = 'origami3d_coach_seen_v2';
+const PLACE_KEY = 'origami3d_place_v1';
 const MAX_GALLERY_ITEMS = 24;
 
 const MAX_TEX_DATA_URL_LEN = 260000;
@@ -86,6 +87,15 @@ export function loadDraftFromStorage() {
 
 export function clearDraftFromStorage() {
   try { window.localStorage.removeItem(DRAFT_KEY); } catch { /* ignore */ }
+}
+
+/** Where the studio was left: at the paper on the table ('free'), or looking at the models ('library'). */
+export function savePlace(mode) {
+  try { window.localStorage.setItem(PLACE_KEY, mode); } catch { /* ignore */ }
+}
+
+export function loadPlace() {
+  try { return window.localStorage.getItem(PLACE_KEY) || ''; } catch { return ''; }
 }
 
 export function loadGalleryWorks() {

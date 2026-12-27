@@ -15,7 +15,7 @@ import { UI_STRINGS, getInitialLang, saveLang, localizeModel } from './i18n.js';
 import { createPaperAudio } from './paperAudio.js';
 import { getPaperMaterial, createSpringState, stepDampedSpring, hasLanded, computeSpringbackDeg } from './paperPhysics.js';
 import {
-  saveDraftToStorage, loadDraftFromStorage, clearDraftFromStorage,
+  saveDraftToStorage, loadDraftFromStorage, clearDraftFromStorage, savePlace, loadPlace,
   loadGalleryWorks, saveWorkToGallery, deleteWorkFromGallery,
   buildPortableWorkPayload, encodeWorkShareHash, decodeWorkShareHash, parseWorkJsonText,
   getSavedThemePref, saveThemePref, hasSeenCoachmark, markCoachmarkSeen, undoDepth,
@@ -12793,8 +12793,16 @@ export function initOrigamiStudio() {
   renderPaperSwatches();
   syncCustomTexUI();
   if (!sharedFromUrl || !applyLoadedWorkData(sharedFromUrl, { switchToFree: true, notify: t('toastSharedLoaded', sharedFromUrl.title) })) {
-    selectLibraryModel('model-crane', true);
+    // Paper left on the table still lies there; who comes to look sees a crane fold itself
+    if (loadPlace() === 'free') {
+      switchMode('free');
+      Object.assign(state.camera, state.targetCamera);
+      state.targetCamera = null;
+    } else selectLibraryModel('model-crane', true);
   }
+  const rememberPlace = () => savePlace(state.mode);
+  window.addEventListener('pagehide', rememberPlace);
+  document.addEventListener('visibilitychange', () => { if (document.hidden) rememberPlace(); });
   // The step card grows with its text: the quick actions below it follow (mobile)
   if (typeof ResizeObserver !== 'undefined' && $('work-card')) {
     const card = $('work-card'), stage = card.closest('.canvas-stage');
