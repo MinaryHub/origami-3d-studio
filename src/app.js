@@ -31,7 +31,7 @@ import {
 } from './practiceMode.js';
 import {
   HAND_HOME_PITCH, findPaperEdgeGrab, restingEdgeGrab, coverTest, collectFlatPaperLines, computeHandAlignTargets, edgesMeetingAt, marksAcross, materialPointAt,
-  materialUVOnFace, sampleMaterialPath, projectHandPath, closestOnHandPath, handPathSag, resolveHingeRelease, trackStillness, asksWhereStill, standsAbove, staysUp, HAND_BACK_REST_MS, HAND_BACK_STOP_MS, HAND_BACK_STAND_MS, shareOfSwing, trackCarry, carriesOver,
+  materialUVOnFace, sampleMaterialPath, projectHandPath, closestOnHandPath, handPathSag, resolveHingeRelease, trackStillness, asksWhereStill, standsAbove, staysUp, HAND_STAND_MS, HAND_BACK_REST_MS, HAND_BACK_STOP_MS, HAND_BACK_STAND_MS, shareOfSwing, trackCarry, carriesOver,
   snapStandingAngle, snapDoubt, cleanPullTolerance, createCreaseRub, advanceCreaseRub, rubbedSpans, isRubMotion, resolveTurnRelease, flickOver,
   deskVisibility, paperOutlineAngles, settleSpin, landingsAhead, layOnTable, trackHandRest, middlesAlong, halvingSpots, halfBeside,
   handAngleBetween, askewOfSwing, widthAt, ridgeOnPaper, middleLineAlong, thirdLineAlong, cornerHalves, slantLandings, twinCreases, twinsOnSheet, sampleHandFrames, trackSpotPath, pickCarryCorner, wayOfCorner,
@@ -3369,7 +3369,7 @@ export function initOrigamiStudio() {
   function hingeAt(uv, compiled, maxDeg, startDeg, hint = null) {
     const path = sampleMaterialPath((k) => compiled.evaluate(0, { progress: k, bend: false }).faces, uv, 36);
     if (!path || path.travel < 0.12) return null;
-    return { path, compiled, hint, maxDeg, startDeg, t0: startDeg / maxDeg, t: startDeg / maxDeg, moveAt: 0, holdX: 0, holdY: 0 };
+    return { path, compiled, hint, maxDeg, startDeg, t0: startDeg / maxDeg, t: startDeg / maxDeg, still: { x: 0, y: 0, at: 0, trail: [] } };
   }
 
   /** The hinge of the fold just made. */
@@ -4003,10 +4003,8 @@ export function initOrigamiStudio() {
       const step = go && (hg.hint?.step || getLastEditableFoldStep()?.step);
       if (step && foldOnFromOpened(go, makeUnfoldStep(step, hg.hint), hg.hint || state.compiledPlanar.topUnfoldHint, deg, sx, sy, w, h)) return true;
     }
-    if (!state.dragHingeActive || Math.hypot(sx - hg.holdX, sy - hg.holdY) > 5) {
-      hg.holdX = sx; hg.holdY = sy; hg.moveAt = now;
-      state.dragHingeHeld = false;
-    }
+    hg.still = trackStillness(state.dragHingeActive ? hg.still : null, sx, sy, now, 5);
+    if (now - hg.still.at < HAND_STAND_MS) state.dragHingeHeld = false;
     state.dragHingeActive = true;
     hg.arcT = hit.t;
     hg.t = at;
@@ -4100,7 +4098,7 @@ export function initOrigamiStudio() {
       const stands = mayStandThere() && now - state.dragStill.at > HAND_BACK_STAND_MS;
       // (the end stays in its place while the finger trembles there)
       if (!stands && ((foldAt(sx, sy) && state.lastSnapId === back.id) || (Math.hypot(sx - back.x, sy - back.y) < (withFinger() ? 20 : 14) && foldAt(back.x, back.y)))) return true;
-      if (stands) Object.assign(hg, { holdX: sx, holdY: sy, moveAt: now - 1000, stoodUp: { x: sx, y: sy, deg: standingDeg() } });
+      if (stands) Object.assign(hg, { still: { x: sx, y: sy, at: now - HAND_STAND_MS, trail: [] }, stoodUp: { x: sx, y: sy, deg: standingDeg() } });
       Object.assign(state, back.was, { dragBack: null, dragBackOff: stands ? { x: sx, y: sy } : null });
       return false;
     }
@@ -5991,12 +5989,12 @@ export function initOrigamiStudio() {
       hg.seen = Math.abs((hg.seen ?? to) - to) <= most ? to : hg.seen + Math.sign(to - hg.seen) * most;
       // Holding the flap still for a moment leaves it standing at that angle, unless it is back
       // where the hand took it: a short flap stands steep there after the least little slip
-      if (now - hg.moveAt > 90) layWhereHandRests();
-      const deg = state.dragHinge.t * state.dragHinge.maxDeg;
+      if (now - hg.still.at > 90) layWhereHandRests();
+      const deg = hg.t * hg.maxDeg;
       const isAway = Math.hypot(lastDragSx - dragStartX, lastDragSy - dragStartY) > (withFinger() ? 9 : 7);
       // (unless it is to be folded back there: that is asked first)
-      const since = Math.max(state.dragHinge.moveAt, (mayFoldBack() && state.dragStill?.at) || 0);
-      if (!state.dragHingeHeld && isAway && staysUp(deg, isStanding(state.dragHinge)) && now - since > 320) {
+      const since = Math.max(hg.still.at, (mayFoldBack() && state.dragStill?.at) || 0);
+      if (!state.dragHingeHeld && isAway && staysUp(deg, isStanding(hg)) && now - since > HAND_STAND_MS) {
         state.dragHingeHeld = true;
         triggerHaptic(12);
         paperAudio.snapTick();
@@ -6178,7 +6176,7 @@ export function initOrigamiStudio() {
     const hg = state.dragHinge;
     if (handHurry() < 0.5) layWhereHandRests();
     const from = hg.seen ?? state.dragProgress;
-    const target = resolveHingeRelease({ deg: hg.t * hg.maxDeg, startDeg: hg.startDeg, held: state.dragHingeHeld, far: hg.carry?.far, maxDeg: hg.maxDeg, px: flapPx(hg) });
+    const target = resolveHingeRelease({ deg: hg.t * hg.maxDeg, startDeg: hg.startDeg, held: state.dragHingeHeld || !!hg.stoodUp, far: hg.carry?.far, maxDeg: hg.maxDeg, px: flapPx(hg) });
     const step = hg.hint?.step || getLastEditableFoldStep()?.step;
     paperAudio.stopRustle();
     keepReopened();

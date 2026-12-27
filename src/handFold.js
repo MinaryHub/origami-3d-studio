@@ -525,9 +525,23 @@ export const HAND_BACK_SURE_MS = 80;
 /** and after this long the flap shall stand. */
 export const HAND_BACK_STAND_MS = 1000;
 
-/** Since when has the hand been still, and where? It never is, quite: `slack` px do not count. */
+/** A flap held still on its crease stays up there after this long. */
+export const HAND_STAND_MS = 320;
+
+const HF_TRAIL_MS = 1.2 * HAND_BACK_STAND_MS;
+
+/**
+ * Since when has the hand been still, and where? It never is, quite: `slack` px do not count. If it goes further
+ * than that, it may still have been resting since a little later, when it had slowed down or drifted on.
+ */
 export function trackStillness(still, x, y, now, slack = 4) {
-  return still && Math.hypot(x - still.x, y - still.y) <= slack ? still : { x, y, at: now, asked: null };
+  const trail = still?.trail || [], on = { x, y, at: now };
+  const isNear = (p, q) => Math.hypot(p.x - q.x, p.y - q.y) <= slack;
+  trail.push(on);
+  if (now - trail[0].at > HF_TRAIL_MS) trail.shift();
+  if (still && isNear(still, on)) return still;
+  const first = trail.findIndex((p, i) => !trail.some((q, k) => k > i && !isNear(p, q)));
+  return { ...trail[first], asked: still?.asked || null, trail: trail.slice(first) };
 }
 
 /**

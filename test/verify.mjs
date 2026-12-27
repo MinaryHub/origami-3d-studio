@@ -24,7 +24,7 @@ import {
   pullsOffPaper, pullsTipAside, landingsAhead, snapDoubt, cleanPullTolerance, paperOutlineAngles, settleSpin,
   trackHandRest, thirdLineAlong, middlesAlong, cornerHalves, slantLandings, mirrorLines, halvingSpots, halfBeside, twinCreases, slideReach, swingUnderHand,
   layOnTable, twinsOnSheet, hingeOfArc, endUnderHand, withoutDrift, wayOfCorner, askewOfSwing, widthAt,
-  trackStillness, asksWhereStill, standsAbove, HAND_BACK_REST_MS, HAND_BACK_STAY_MS, HAND_BACK_STOP_MS, HAND_BACK_SURE_MS, HAND_BACK_STAND_MS,
+  trackStillness, asksWhereStill, standsAbove, HAND_BACK_REST_MS, HAND_BACK_STAY_MS, HAND_BACK_STOP_MS, HAND_BACK_SURE_MS, HAND_BACK_STAND_MS, HAND_STAND_MS,
 } from '../src/handFold.js';
 import { UI_STRINGS } from '../src/i18n.js';
 
@@ -4877,8 +4877,22 @@ console.log('\n=== 53. A Flap Folded Back Upon Itself ===');
   for (const [aside, ms, near] of [[true, 0, 0], [true, HAND_BACK_STOP_MS - 1, 0], [true, HAND_BACK_STOP_MS, 0.5], [true, HAND_BACK_STOP_MS + SURE, 1], [false, STAY - 1, 0], [false, STAY, 0.5], [false, 900, 1]]) {
     assert(asks([[0, 0, 0], [500, 90, 0], [500 + ms, 90, 0, true]], aside).join() === `0,0,${near}`, `53b: let go after ${ms} ms, ${aside ? 'aside' : 'on its way'}`);
   }
-  // (a flap on its old crease is left standing after 320 ms)
-  assert(REST < STAY && STAY + SURE < 320 && STAY + 700 < HAND_BACK_STAND_MS, '53b: there is time to let go before the flap stands');
+  assert(REST < STAY && STAY + SURE < HAND_STAND_MS && STAY + 700 < HAND_BACK_STAND_MS, '53b: there is time to let go before the flap stands');
+
+  // The hand slowed down a little beside the place where it waits, or drifts off while it does: that is no new start
+  const waits = (path) => path.reduce((still, [t, x, y = 0]) => trackStillness(still, x, y, t), null);
+  const came = [[0, 0], [16, 12], [32, 20], [48, 23.5]], after = Array.from({ length: 60 }, (_, i) => [64 + i * 16, 27 + (i % 2) * 0.4]);
+  assert(waits([...came, ...after]).at === 48 && waits([...came, ...after, [1040, 28]]).at === 64, `53d: slowing down is not waiting, being there is (${waits([...came, ...after, [1040, 28]]).at})`);
+  const drifts = Array.from({ length: 200 }, (_, i) => [i * 16, i * 0.08]);
+  assert(waits(drifts).at < 199 * 16 - 700, `53d: 5 px in a second is a hand that waits (${199 * 16 - waits(drifts).at} ms)`);
+  for (const speed of [30, 60, 120, 400]) {
+    const goes = Array.from({ length: 80 }, (_, i) => [i * 10, (i * speed) / 100]);
+    for (let n = 20; n <= 80; n += 7) assert((n - 1) * 10 - waits(goes.slice(0, n)).at <= (4 / speed) * 1000 + 1e-6, `53d: ${speed} px a second is a hand on its way`);
+  }
+  const elsewhere = [...drifts.slice(0, 40), [700, 60], [716, 61]], stays = waits(elsewhere);
+  assert(stays.at === 700 && stays.trail.length <= 42, `53d: somewhere else it starts anew (${stays.at})`);
+  const long = waits(Array.from({ length: 5000 }, (_, i) => [i * 8, Math.sin(i) * 1.5]));
+  assert(long.at === 0 && long.trail.length < 200, `53d: a hand that waits for long is only watched for a while (${long.at}, ${long.trail.length})`);
 
   // Held on there the flap stands, with its end above the place where it would lie folded back
   const p = (x, y = 0, z = 0) => ({ x, y, z }), near = (a, b) => Math.abs(a - b) < 1e-6;
