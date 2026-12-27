@@ -3456,6 +3456,7 @@ console.log('\n=== 39. An Unsteady Hand Is Understood, and the Sheet Lies the Wa
   const tol = cleanPullTolerance;
   assert(tol(60) > tol(200) && tol(20) === 14 && near(tol(5000), 7), '39b: a short pull may be askew by more than a long one');
   assert(tol(200, { edge: true }) > tol(200) && tol(200, { kept: true }) > tol(200), '39b: an edge, or a direction already found, holds a little firmer');
+  assert(tol(35, { edge: true }) > 30 && tol(35, { edge: true }) <= 38 && tol(60, { edge: true }) < 25 && tol(400, { edge: true }) < 11, '39b: a narrow hem stays parallel to its edge even when the hand slips sideways, a long pull may turn it');
 
   // 39c. A corner folds inwards. Pulled off the paper it only takes the sheet along
   const creaseAt = (S, X) => {

@@ -3041,19 +3041,24 @@ export function initOrigamiStudio() {
    */
   function snapCreaseDirection(dir, pulledPx, tip = null) {
     const step = Math.PI / 4;
-    const ang = Math.atan2(dir.y, dir.x) - state.dragRefAngle;
-    const k = Math.round(ang / step);
+    const ang = Math.atan2(dir.y, dir.x) - state.dragRefAngle, off = (n) => (Math.abs(ang - n * step) * 180) / Math.PI;
+    const kept = !!state.dragAngleSnap, sure = 1 - 0.5 * state.dragHurry;
+    let k = Math.round(ang / step);
     if (tip !== null) {
       const turn = Math.atan2(dir.y, dir.x) - tip - Math.PI / 2, aside = Math.abs(turn - Math.round(turn / Math.PI) * Math.PI);
       const room = Math.min(8, cleanPullTolerance(pulledPx, { kept: state.dragAngleSnap === 1 })) * (1 - 0.5 * state.dragHurry);
-      if (aside < Math.abs(ang - k * step) - 0.01 && (aside * 180) / Math.PI <= room) {
+      if ((aside * 180) / Math.PI <= Math.min(room, off(k) - 0.6)) {
         const to = v3(-Math.sin(tip), Math.cos(tip), 0);
         return { dir: dot(to, dir) < 0 ? scale(to, -1) : to, kind: 1, slack: room };
       }
     }
-    // An edge pulled roughly straight should fold straight; the hand is never that exact
-    const slack = cleanPullTolerance(pulledPx, { edge: state.dragByEdge && k % 4 === 0, kept: !!state.dragAngleSnap }) * (1 - 0.5 * state.dragHurry);
-    if (Math.abs(ang - k * step) * 180 / Math.PI > slack) return null;
+    // An edge pulled roughly straight should fold straight; the hand is never that exact, least of all on a short way
+    let slack = cleanPullTolerance(pulledPx, { kept }) * sure;
+    if (state.dragByEdge) {
+      const flat = Math.round(ang / Math.PI) * 4, room = cleanPullTolerance(pulledPx, { edge: true, kept }) * sure;
+      if (off(flat) <= room) [k, slack] = [flat, room];
+    }
+    if (off(k) > slack) return null;
     const a = state.dragRefAngle + k * step;
     const kind = (((k % 2) + 2) % 2) === 1 ? 45 : 90;
     return { dir: v3(Math.cos(a), Math.sin(a), 0), kind, slack };

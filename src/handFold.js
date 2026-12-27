@@ -1217,8 +1217,8 @@ export function snapDoubt(kind, px, tremor) {
  * out by the same few pixels on any way, which turns a short pull much more than a long one.
  */
 export function cleanPullTolerance(px, { edge = false, kept = false } = {}) {
-  const deg = Math.max(7, Math.min(14, Math.atan2(24, Math.max(1, px)) * HF_DEG));
-  return deg * (edge ? 1.45 : 1) + (kept ? 3 : 0);
+  const slip = Math.atan2(24, Math.max(1, px)) * HF_DEG, deg = Math.max(7, Math.min(14, slip));
+  return (edge ? Math.max(deg * 1.45, Math.min(38, slip)) : deg) + (kept ? 3 : 0); // (a narrow hem is hardly ever meant to be askew)
 }
 
 // ---------------------------------------------------------------------------
