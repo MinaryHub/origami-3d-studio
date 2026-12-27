@@ -5,7 +5,7 @@
 //           Mobile Bottom Sheet Drawer, Timeline Scrubber & Full-Process GIF
 // ============================================================================
 
-import { buildCamera, focalPixels, turnFlat, v3, add, sub, scale, dot, cross, norm, dist, polyNormal, polyCentroid, polyArea3D, screenToPlane, worldToCamera, projectPoint, splitPolygonByPlane } from './math3d.js';
+import { buildCamera, focalPixels, turnFlat, v3, add, sub, scale, dot, cross, norm, dist, polyNormal, polyCentroid, polyArea3D, screenToPlane, worldToCamera, projectPoint, splitPolygonByPlane, convexOutline } from './math3d.js';
 import { BEND_FACE_BUDGET, compilePlanarTimeline, compilePlanarStep, computeSnapPoints, computeAngleBisectorTargets, getScaleTicks, analyzeLineFoldSides, createInitialPaper, paperAreaBySide, findHeldFace, reachPinchedPaper, foldsAsFarAs, sheetsLiftedWith, twinGap, bodiesAtTip, bodiesBeside, tipAxis, wanderingCreases, sheetsBoundTo, seekFoldVariants, seekPairVariants, foldWithPile, isFlatPaper, analyzeGrabPoint, suggestGrabLayer, listSheetsAt, sheetAndCovers, sheetsOverlap, findUnfoldTargetForUV, uvPolyCentroid, withoutStep, foldedLast, stepsWithout, stepsWith, ridgesOfSheet, otherPlies, endOfBox } from './planarEngine.js';
 import { ORIGAMI_CATALOG, PAPER_PRESETS } from './kinematicModels.js';
 import { renderOrigami3D, sheetsOverlap2D, drawDragBadge, renderCreasePattern2D, computeLayerThick, isScreenPointOccluded, distToSegmentSq2D, pick3DCreaseAtPoint, PAPER_PATTERNS } from './renderer3d.js';
@@ -7142,7 +7142,11 @@ export function initOrigamiStudio() {
             }],
           ];
           // Offer only what real paper could end up in, and what comes out as even as it was
-          const opensWell = ({ blocked, endState }, key) => !blocked && (key !== 'pull3dShape' || isMirrored(endState.faces.flatMap(f => f.pts)));
+          const opensWell = ({ blocked, endState }, key) => {
+            if (blocked || key === 'pull3dBoat') return !blocked;
+            const pts = endState.faces.flatMap(f => f.pts), outline = convexOutline(pts, 1e-3);
+            return key === 'pull3dPocket' ? outline.length === 4 && isMirrored(outline) : isMirrored(pts);
+          };
           const pull = pulls.find(p => p && opensWell(compilePlanarStep(fs, p[1]), p[0]));
           if (pull) {
             const worldPt = v3(maxX + Math.max(0.22, (maxX - minX) * 0.20), (minY + maxY) * 0.5, 0.02);
@@ -7758,6 +7762,64 @@ export function initOrigamiStudio() {
     return flap.askew < 28 && Math.hypot(sx - at.x, sy - at.y) > handGrabReach().edge * 0.4 ? flap : null;
   }
 
+  /**
+   * Fingers that pull along the edge they took, or take a tip on which all the rest hangs, cannot mean that sheet.
+   * But where a corner of the paper inside ends, they reach in and draw that one out (the wings of a pinwheel, a
+   * frog's hind legs): then its pocket opens. So do those that came down right beside such a corner, on paper that
+   * is held fast there.
+   */
+  function cornerWithin({ grab, sx, sy }, x, y, w, h) {
+    const dx = x - sx, dy = y - sy, { finalState: base } = state.compiledPlanar, { faces } = base;
+    if (!grab.face || state.freeMirror || state.handFlapAction === 'crease' || !isFlatPaper(faces) || askewOpening(grab, dx, dy, w, h) < 45) return null;
+    const [from, to] = [[sx, sy], [x, y]].map(([a, b]) => screenToPlane(a, b, w, h, lastCam, v3(0, 0, 0), v3(0, 0, 1)));
+    const way = from && to ? norm(sub(to, from)) : null, viewSign = isViewingBackSide() ? -1 : 1, { radius } = computePaperBounds(faces);
+    if (!way) return null;
+    const goesOver = askewFrom(grab, dx, dy, w, h) < 55, near = (withFinger() ? (goesOver ? 18 : 26) : goesOver ? 9 : 16) / paperPixelScale(grab.pt, w, h);
+    const off = (p) => Math.hypot(p.x - grab.pt.x, p.y - grab.pt.y), { a, b } = grab.edge || {};
+    // (along the edge the finger seldom comes down right at that corner)
+    const ends = a ? faces.flatMap(f => f.pts).filter(p => off(p) < near && distToSegmentSq2D(p.x, p.y, a.x, a.y, b.x, b.y) < 1e-4) : [grab.pt];
+    if (!ends.length) return null;
+    const { x: atX, y: atY, z: atZ = 0 } = ends.reduce((m, p) => (off(p) < off(m) ? p : m)), spot = v3(atX, atY, atZ), isCovered = coverTest(faces, viewSign);
+    // The first bit of a pull is not very straight: which of the corners that end there has an edge, or its middle, along it?
+    const inside = listSheetsAt(faces, spot, viewSign).flatMap((u, n) => {
+      const { pts } = faces[u.face], i = n && u.corner ? pts.findIndex(p => Math.hypot(p.x - atX, p.y - atY) < 0.01) : -1;
+      if (i < 0 || isTipSeen(faces[u.face], spot, isCovered)) return [];
+      const [e1, e2] = [pts[(i + 1) % pts.length], pts[(i + pts.length - 1) % pts.length]].map(q => norm(v3(q.x - atX, q.y - atY, 0)));
+      const ways = [e1, e2, norm(add(e1, e2))].map((d, k) => ({ d: k > 1 ? way : d, off: (Math.acos(Math.max(-1, Math.min(1, dot(d, way)))) * 180) / Math.PI + (k > 1 ? 15 : 0) }));
+      const good = ways.filter(q => q.off < 42).sort((p, q) => p.off - q.off);
+      return good.length ? [{ u, n, ways: good.map(q => q.d), off: good[0].off }] : [];
+    }).sort((p, q) => Math.round((p.off - q.off) / 12) || p.n - q.n).slice(0, 4);
+    if (!inside.length) return null;
+    const held = goesOver || !a ? holdsFast(base, grab, way, radius) : null;
+    // (a whole pile is folded over from its rim, though)
+    if (held && !held.isTaut && !(held.isAll && (!goesOver || goesOnBehind(faces, grab.pt, way.x, way.y)))) return null;
+    let tries = 14; // (nobody waits for the paper in the hand)
+    const drawsOut = (u, d, reach, plies) => {
+      if (tries-- < 1) return false;
+      const { uv } = describeGrip(faces[u.face], spot) || {}, foot = add(spot, scale(d, reach / 2)), [p1, p2] = [-2, 2].map(k => add(foot, scale(v3(-d.y, d.x, 0), k)));
+      return !!uv && !compilePlanarStep(base, {
+        type: 'petal', pull: true, foldDir: viewSign > 0 ? 'valley' : 'mountain', p1: [p1.x, p1.y], p2: [p2.x, p2.y], side: 1, angleDeg: 180,
+        layerScope: viewSign > 0 ? 'bottom' : 'top', targetLayer: u.layer, heldUV: [uv.u, uv.v], heldWith: [], ...(plies > 1 ? { plies } : {}),
+      }).blocked;
+    };
+    // (a taut tip that opens a pocket itself is meant itself)
+    if (goesOver && !a && [1, 2].some(plies => drawsOut({ face: faces.indexOf(grab.face), layer: grab.layer }, way, radius * 0.6, plies))) return null;
+    // (paper that lies double there comes out double: both sheets of it if need be, before one from further below)
+    const found = inside.find(({ u, ways }) => ways.some(d => [1, 2].some(plies => [1.1, 0.6].some(k => drawsOut(u, d, radius * k, plies)))));
+    return found ? grabSheet({ pt: spot, snap: null }, found.u, found.n) : null;
+  }
+
+  /** Is this corner or edge kept from going that way by the paper it is joined to (`isTaut`), or goes only with nearly all of it (`isAll`)? */
+  function holdsFast(base, { pt, face, edge }, way, radius) {
+    const { faces } = base, { uv, layer } = describeGrip(face, pt, edge) || {}, isBack = isViewingBackSide(), q = radius * 0.2;
+    if (!uv) return {};
+    const foot = add(pt, scale(way, q)), [p1, p2] = [-2, 2].map(k => add(foot, scale(v3(-way.y, way.x, 0), k))), foldDir = isBack ? 'mountain' : 'valley';
+    const step = { type: foldDir, foldDir, p1: [p1.x, p1.y], p2: [p2.x, p2.y], side: 1, angleDeg: 180, layerScope: isBack ? 'bottom' : 'top', targetLayer: layer, heldUV: [uv.u, uv.v] };
+    const mates = sheetsLiftedWith(base, step, pt, scale(way, -1), q, { byEdge: !!edge }), areaOf = (list) => list.reduce((sum, f) => sum + polyArea3D(f.pts), 0);
+    const lifted = new Set([step.heldUV, ...mates].map(m => faces[findHeldFace(faces, m)]).filter(Boolean));
+    return { isAll: areaOf([...lifted]) > areaOf(faces) * 0.7, isTaut: !!reachPinchedPaper(base, { ...step, heldWith: mates }, pt, add(pt, scale(way, radius * 0.6))).limited };
+  }
+
   /** How far (deg) a pull is off the straight way from one spot to another, if that is far enough to tell. */
   function askewTo(from, to, dx, dy, w, h) {
     const [a, b] = [from, to].map(p => projectPoint(worldToCamera(p, lastCam), w, h));
@@ -7846,7 +7908,7 @@ export function initOrigamiStudio() {
     }
     if (nook?.askew < 90 && nook.askew + 10 < besideGrab(hp.sx, hp.sy, x, y, w, h)?.askew) Object.assign(hp, { grab: nook.grab, beside: nook });
     if (flap?.grab) hp.grab = flap.grab;
-    else if (!hp.grab.picked && !hp.chosen && !hp.beside && !useAll) hp.grab = flapInstead(hp, x, y, w, h) || hp.grab;
+    else if (!hp.grab.picked && !hp.chosen && !hp.beside && !useAll) hp.grab = flapInstead(hp, x, y, w, h) || cornerWithin(hp, x, y, w, h) || hp.grab;
     liftPaper(hp, useAll, e, x, y, w, h);
   }
 
@@ -10059,12 +10121,15 @@ export function initOrigamiStudio() {
         `;
         // Too many for one row on a phone: the choice of sheets goes down to the others, if there is room
         const row = bar.querySelector('.ctx-ways'), pile = row?.querySelector('[data-ctx-pile]'), line = pile?.nextElementSibling;
-        if (line && row.scrollWidth > row.clientWidth + 1) {
+        const isTooLong = () => !!row && row.scrollWidth > row.clientWidth + 1;
+        if (line && isTooLong()) {
           const { offsetHeight: before } = bar;
           line.remove();
           row.after(pile);
           if (bar.offsetHeight > before + 4) row.prepend(pile, line);
         }
+        // On the smallest phones the words do without their little pictures
+        if (isTooLong()) row.classList.add('is-tight');
       }
       bar.querySelectorAll('[data-ctx-way]').forEach(b => {
         const on = b.dataset.ctxWay === wayOfFold(state.freeSteps[state.freeSteps.length - 1]);

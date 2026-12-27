@@ -2696,6 +2696,8 @@ details.panel-fold > summary .fold-summary { margin-left: 0; }
   .ctx-ways .ctx-chip,
   .ctx-chip[data-ctx-pile] { padding: 4px 5px; gap: 3px; }
   .ctx-chip .way-svg { width: 13px; }
+  .ctx-ways.is-tight .ctx-chip { padding: 4px; }
+  .ctx-ways.is-tight .way-svg { display: none; }
   .ctx-slider {
     width: 56px;
   }

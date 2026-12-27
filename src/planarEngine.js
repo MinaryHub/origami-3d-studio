@@ -1249,13 +1249,14 @@ export function limitFoldReach(baseState, step, tip, n, reach) {
     if (leaning[j]) for (const { a, b } of runs) ridges.push({ i, a, b });
   }));
   const overdone = (B, q) => {
-    for (const i of strangers) if (B.has(i) && areaAt(i, q) > sliver) return true;
-    let moving = 0;
+    let moving = 0, along = 0, isMuch = false;
+    for (const i of strangers) if (B.has(i)) { along += areaAt(i, q); isMuch ||= areaAt(i, q) > sliver; }
     for (const i of B) {
       const area = areaAt(i, q);
       if (leaning[i] && area > 1e-5 && areas[i] - area > 1e-5) return true;
       moving += area;
     }
+    if (isMuch && along > moving * 0.1) return true; // (a little tip that hangs on a large flap goes over with it)
     const height = (p) => dot(sub(p, originAt(q)), n);
     for (const r of ridges) {
       if (!B.has(r.i)) continue;

@@ -5628,5 +5628,25 @@ console.log('\nTest Group 67: Opened and Squashed, the Corner Stays Where the Ha
   console.log('  [OK] A pocket opens where the hand has put its corner');
 }
 
+console.log('\nTest Group 68: A Little Tip That Hangs on a Large Flap Does Not Hold It Back');
+{
+  // A frog up to its front legs, one side folded to the middle: the other side takes the tip of a leg along, and still gets there
+  const fold = (p1, p2, side, layerScope, targetLayer, heldUV, heldWith, type = 'valley') => ({ type, foldDir: 'valley', p1, p2, side, angleDeg: 180, layerScope, heldUV, ...(heldWith ? { targetLayer, heldWith } : {}) });
+  const steps = [
+    fold([0, 1.45], [0, -1.45], 1, 'all', 0, [0.985, 0.5]), fold([-1.3, 0.5], [1.3, 0.5], 1, 'top', 0.5, [0.5075, 0.985], [[0.25, 0.5]]),
+    fold([-1, 1], [0.5, -0.5], 1, 'top', 1.5, [0.4925, 0.75375], [[0.25, 0.375], [0.75, 0.375], [0.75, 0.875]], 'insideReverse'),
+    fold([-1.5, -0.5], [0, 1], 1, 'top', 3.5, [0.005625, 0.75375], [[0.25, 0.4], [0.75, 0.4], [0.8125, 0.875]], 'insideReverse'),
+    fold([0.5, 1], [-1, -0.5], 1, 'top', 3.5, [0.4925, 0.9975], [[0.75, 11 / 12], [5 / 12, 5 / 6], [7 / 12, 5 / 6]]),
+    fold([0, -0.5], [-1.5, 1], 1, 'top', 1.5, [0.0065625, 0.9971875], [[1 / 12, 5 / 6], [0.78125, 0.90625], [11 / 12, 5 / 6]]),
+    fold([-0.25, 0.42], [-0.25, -1.65], 1, 'top', -4.5, [0.5075, 0.1972], [[0.25, 0.35], [5 / 12, 2 / 3], [7 / 12, 2 / 3]]),
+  ];
+  const { compiledSteps, finalState: frog } = compilePlanarTimeline({ width: 2, height: 2 }, steps);
+  assert(compiledSteps.every(c => !c.blocked), `68a: the frog can be folded (${compiledSteps.map(c => c.blocked || 'ok')})`);
+  const side = fold([-0.75, -2], [-0.75, 1.5], 1, 'top', -4.5, [0.994, 0.2], [[11 / 12, 2 / 3], [0.2, 0.375]]), from = v3(-1, -0.6, 0), to = v3(-0.5, -0.6, 0);
+  const got = reachPinchedPaper(frog, side, from, to);
+  assert(!got.limited && dist(got.to || to, to) < 1e-6, `68a: its side lies down exactly along the middle (${JSON.stringify(got)})`);
+  console.log('  [OK] A small tip goes over with the flap it hangs on');
+}
+
 console.log(`\nSUMMARY: ${passed} passed, ${failed} failed`);
 if (failed > 0) process.exit(1);
