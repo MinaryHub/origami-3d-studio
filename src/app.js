@@ -12,7 +12,8 @@ import { pocketsAtRest, mouthOpen, mouthOf, mouthPulled } from './pockets.js';
 import { ORIGAMI_CATALOG, PAPER_PRESETS } from './kinematicModels.js';
 import { renderOrigami3D, sheetsOverlap2D, drawDragBadge, renderCreasePattern2D, computeLayerThick, isScreenPointOccluded, distToSegmentSq2D, pick3DCreaseAtPoint, PAPER_PATTERNS } from './renderer3d.js';
 import { GifEncoder, createGifWorker } from './gifEncoder.js';
-import { analyzeCreasePatternKawasaki, hitTestCrease2D, parseFoldFileText } from './origamiAnalysis.js';
+import { checkFlatFoldable, hitTestCrease2D, parseFoldFileText } from './origamiAnalysis.js';
+import { creasePatternOf, countCreases } from './creasePattern.js';
 import { UI_STRINGS, getInitialLang, saveLang, localizeModel } from './i18n.js';
 import { createPaperAudio } from './paperAudio.js';
 import { getPaperMaterial, createSpringState, stepDampedSpring, hasLanded, computeSpringbackDeg } from './paperPhysics.js';
@@ -1233,7 +1234,7 @@ export function initOrigamiStudio() {
     });
   }
 
-  function evaluateAtPos(pos) {
+  function evaluateAtPos(pos, opts = {}) {
     const model = getActiveModel();
     const total = model.steps.length;
     if (total === 0) {
@@ -1249,7 +1250,7 @@ export function initOrigamiStudio() {
     }
     const frame = typeof model.evaluate === 'function'
       ? model.evaluate(stepIdx, t)
-      : (t === 1 && mouthFrame()) || state.compiledPlanar.evaluate(stepIdx, t, getPhysicsEvalOpts());
+      : (t === 1 && mouthFrame()) || state.compiledPlanar.evaluate(stepIdx, t, getPhysicsEvalOpts(opts));
     return { ...frame, stepIdx, t };
   }
 
@@ -9271,7 +9272,7 @@ export function initOrigamiStudio() {
       const nowMs = performance.now();
       if (nowMs - state.last3DCreaseHoverMs > 60) {
         state.last3DCreaseHoverMs = nowMs;
-        const hit = pick3DCreaseAtPoint(x, y, evaluateAtPos(state.playPos), lastCam, w, h, 11);
+        const seen = evaluateAtPos(state.playPos), hit = pick3DCreaseAtPoint(x, y, { ...seen, creases: creasePatternOf(seen) }, lastCam, w, h, 11);
         state.highlightedCrease = hit ? hit.crease : null;
       }
     }
@@ -11862,6 +11863,14 @@ export function initOrigamiStudio() {
     }
   }
 
+  /** The crease pattern beside the paper. While the paper moves, it is looked up only now and then. */
+  const patternShown = { at: -Infinity, faces: null, pattern: [] };
+  function patternNow(frame) {
+    const now = performance.now();
+    if (frame.faces !== patternShown.faces && now - patternShown.at > 90) Object.assign(patternShown, { at: now, faces: frame.faces, pattern: creasePatternOf(frame) });
+    return patternShown.pattern;
+  }
+
   function renderAll() {
     const { w, h } = resizeCanvas();
 
@@ -12044,7 +12053,7 @@ export function initOrigamiStudio() {
     const pSpecCur = state.mode === 'free' ? state.freePaper : (getActiveModel().paper || { width: 2, height: 2 });
     const pAspectCur = (pSpecCur?.width || 2) / (pSpecCur?.height || 2);
     const activeHLCrease = state.highlightedCrease || state.selectedCrease || null;
-    const activeKawasaki = state.showKawasaki ? analyzeCreasePatternKawasaki(frame.creases, pAspectCur) : null;
+    const activeKawasaki = state.showKawasaki ? checkFlatFoldable(patternNow(frame), pAspectCur) : null;
 
     lastCam = renderOrigami3D(ctx, w, h, frame, {
       camera: eyePose(w, h),
@@ -12078,7 +12087,7 @@ export function initOrigamiStudio() {
     if (state.dragFoldActive && state.dragTouch && state.dragPointer && !state.settle) drawTouchLoupe(w, h);
 
     if (state.showCP && !isMobileViewport() && $('cp-overlay').dataset.at !== 'none') {
-      renderCreasePattern2D(cpCtx, cpCanvas.width, frame.creases, state.isDark, pAspectCur, frame.faces, frame.cuts, {
+      renderCreasePattern2D(cpCtx, cpCanvas.width, patternNow(frame), state.isDark, pAspectCur, frame.faces, frame.cuts, {
         highlightedCrease: activeHLCrease,
         kawasaki: activeKawasaki,
       });
@@ -12314,9 +12323,9 @@ export function initOrigamiStudio() {
   function renderCreaseStatsAndCanvas(targetCanvas, targetStatsEl) {
     if (!targetCanvas) return;
     const frame = evaluateAtPos(state.playPos);
-    const creases = frame?.creases || [];
+    const creases = creasePatternOf(frame);
     const aspect = getActivePaperAspect();
-    const kawa = analyzeCreasePatternKawasaki(creases, aspect);
+    const kawa = checkFlatFoldable(creases, aspect);
     const activeHL = state.highlightedCrease || state.selectedCrease || null;
     const cctx = targetCanvas.getContext('2d');
     renderCreasePattern2D(cctx, targetCanvas.width, creases, state.isDark, aspect, frame.faces, frame.cuts, {
@@ -12324,12 +12333,8 @@ export function initOrigamiStudio() {
       kawasaki: state.showKawasaki ? kawa : null,
     });
     if (targetStatsEl) {
-      let vCount = 0, mCount = 0;
-      for (const c of creases) {
-        if (c.type === 'mountain') mCount++;
-        else vCount++;
-      }
-      targetStatsEl.textContent = t('cpStats', vCount, mCount);
+      const { valleys, mountains, flats } = countCreases(creases);
+      targetStatsEl.textContent = t('cpStats', valleys, mountains, flats);
     }
     if (targetCanvas === $('cp-modal-canvas')) {
       const statusEl = $('cp-kawasaki-status');
@@ -12359,7 +12364,7 @@ export function initOrigamiStudio() {
       if (jumpBtn) jumpBtn.style.display = 'none';
       return;
     }
-    const typeLbl = cr.type === 'mountain' ? t('cpMountain') : t('cpValley');
+    const typeLbl = t(cr.isFlat ? 'cpFlat' : cr.type === 'mountain' ? 'cpMountain' : 'cpValley');
     const hasStep = Number.isInteger(cr.stepIdx) && cr.stepIdx >= 0;
     const stepLbl = hasStep ? t('cpStepNum', cr.stepIdx + 1) : t('cpStepUnknown');
     txtEl.textContent = t('cpInspectorInfo', typeLbl, stepLbl);
@@ -12414,6 +12419,7 @@ export function initOrigamiStudio() {
       countLabel: (n) => t('worksStepsMeta', n, formatRatioLabel(pSpec)),
       valleyLabel: t('cpValley'),
       mountainLabel: t('cpMountain'),
+      flatLabel: t('cpFlat'),
       cpCellLabel: t('sheetCpCell'),
       finalCellLabel: t('sheetFinalCell'),
       doneLabel: t('sheetDone'),
@@ -12494,20 +12500,21 @@ export function initOrigamiStudio() {
     const model = getLocalizedActiveModel();
     const frame = evaluateAtPos(state.playPos);
     const pSpec = state.mode === 'free' ? state.freePaper : (getActiveModel().paper || { width: 2, height: 2 });
-    downloadCreasePatternSvg(frame.creases || [], {
+    downloadCreasePatternSvg(creasePatternOf(frame), {
       title: model.displayName,
       paperAspect: getActivePaperAspect(),
       faces: frame.faces,
       cuts: frame.cuts,
       valleyLabel: t('cpValley'),
       mountainLabel: t('cpMountain'),
+      flatLabel: t('cpFlat'),
       ratioLabel: formatRatioLabel(pSpec),
     });
   }
 
   function exportCurrentFoldFile() {
     const model = getLocalizedActiveModel();
-    const frame = evaluateAtPos(state.playPos);
+    const frame = evaluateAtPos(state.playPos, { physics: false, bend: false });
     const pSpec = state.mode === 'free' ? state.freePaper : (getActiveModel().paper || { width: 2, height: 2 });
     const appVer = $('app-version-badge')?.textContent?.replace(/^v/i, '') || '2.1.0';
     downloadFoldFile(frame, {
@@ -13715,7 +13722,7 @@ export function initOrigamiStudio() {
       const px = ((ev.clientX - rect.left) / rect.width) * targetCanvas.width;
       const py = ((ev.clientY - rect.top) / rect.height) * targetCanvas.height;
       const frame = evaluateAtPos(state.playPos);
-      return hitTestCrease2D(px, py, targetCanvas.width, frame?.creases || [], getActivePaperAspect(), isModal ? 12 : 9);
+      return hitTestCrease2D(px, py, targetCanvas.width, creasePatternOf(frame), getActivePaperAspect(), isModal ? 12 : 9);
     };
     targetCanvas.addEventListener('mousemove', (ev) => {
       const hit = hitFromEv(ev);

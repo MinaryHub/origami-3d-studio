@@ -3,6 +3,11 @@
 //                      Import/Export, & 2D Crease Pattern Hit-Testing
 // ============================================================================
 
+import { dot, v3 } from './math3d.js';
+import { creasePatternOf, frontOfSheet, netOfSheets } from './creasePattern.js';
+import { sheetsOverlap } from './planarEngine.js';
+import { isOnCutUV } from './renderer3d.js';
+
 /**
  * Segment-segment intersection in 2D metric space.
  * Returns { t, u, x, y } if segments intersect strictly or near endpoints.
@@ -29,6 +34,43 @@ function segIntersectParams2D(ax, ay, bx, by, cx, cy, dx, dy) {
 }
 
 /**
+ * Lines { x1, y1, x2, y2 } as a net: cut wherever two of them cross or touch, ends closer than `tol` are one point.
+ * Returns { points: [{ x, y }], edges: [{ a, b, seg, angle }] }.
+ */
+function splitWhereLinesCross(segs, tol = 0.008) {
+  const splits = segs.map(() => [0, 1]), points = [], edges = [];
+  const split = (i, t) => { if (t > 1e-3 && t < 1 - 1e-3) splits[i].push(t); };
+  segs.forEach((a, i) => segs.forEach((b, k) => {
+    if (k === i) return;
+    const hit = k > i && segIntersectParams2D(a.x1, a.y1, a.x2, a.y2, b.x1, b.y1, b.x2, b.y2);
+    if (hit) {
+      split(i, hit.t);
+      split(k, hit.u);
+    }
+    // (a line that ends on another one may stop a hair short of it)
+    const x = a.x2 - a.x1, y = a.y2 - a.y1, L = x * x + y * y;
+    for (const [px, py] of [[b.x1, b.y1], [b.x2, b.y2]]) {
+      if (Math.abs((px - a.x1) * y - (py - a.y1) * x) < 2e-3 * Math.sqrt(L)) split(i, ((px - a.x1) * x + (py - a.y1) * y) / L);
+    }
+  }));
+  const pointAt = (x, y) => {
+    const known = points.findIndex(p => Math.hypot(p.x - x, p.y - y) < tol);
+    return known >= 0 ? known : points.push({ x, y }) - 1;
+  };
+  segs.forEach((seg, i) => {
+    const at = (t) => ({ x: seg.x1 + (seg.x2 - seg.x1) * t, y: seg.y1 + (seg.y2 - seg.y1) * t });
+    const cuts = splits[i].sort((p, q) => p - q).filter((t, k, all) => !k || t - all[k - 1] > 1e-3);
+    for (let k = 1; k < cuts.length; k++) {
+      const p = at(cuts[k - 1]), q = at(cuts[k]);
+      if (Math.hypot(q.x - p.x, q.y - p.y) < 1e-3) continue;
+      const a = pointAt(p.x, p.y), b = pointAt(q.x, q.y);
+      if (a !== b) edges.push({ a, b, seg, angle: Math.atan2(q.y - p.y, q.x - p.x) });
+    }
+  });
+  return { points, edges };
+}
+
+/**
  * Analyze interior vertices of a 2D crease pattern using Kawasaki's Theorem
  * (sum of alternating sector angles == 180°) and Maekawa's Theorem (|M - V| == 2)
  * in true metric paper space (u scaled by paperAspect).
@@ -42,63 +84,18 @@ export function analyzeCreasePatternKawasaki(creases, paperAspect = 1) {
 
   // Convert creases into metric coordinates
   const segs = [];
-  for (let i = 0; i < safeCreases.length; i++) {
-    const c = safeCreases[i];
+  for (const c of safeCreases) {
     if (!c || ![c.u1, c.v1, c.u2, c.v2].every(Number.isFinite)) continue;
-    const x1 = c.u1 * aspect, y1 = c.v1;
-    const x2 = c.u2 * aspect, y2 = c.v2;
-    if (Math.hypot(x2 - x1, y2 - y1) < 1e-4) continue;
-    segs.push({
-      x1, y1, x2, y2,
-      type: c.type === 'mountain' ? 'mountain' : 'valley',
-      splits: [0, 1],
-    });
+    const seg = { x1: c.u1 * aspect, y1: c.v1, x2: c.u2 * aspect, y2: c.v2, type: c.type === 'mountain' ? 'mountain' : 'valley' };
+    if (Math.hypot(seg.x2 - seg.x1, seg.y2 - seg.y1) >= 1e-4) segs.push(seg);
   }
 
-  // Find all pairwise intersections so crossing creases produce interior vertices
-  for (let i = 0; i < segs.length; i++) {
-    const a = segs[i];
-    for (let j = i + 1; j < segs.length; j++) {
-      const b = segs[j];
-      const hit = segIntersectParams2D(a.x1, a.y1, a.x2, a.y2, b.x1, b.y1, b.x2, b.y2);
-      if (!hit) continue;
-      if (hit.t > 1e-3 && hit.t < 1 - 1e-3) a.splits.push(hit.t);
-      if (hit.u > 1e-3 && hit.u < 1 - 1e-3) b.splits.push(hit.u);
-    }
-  }
-
-  // Cluster vertices within tolerance
-  const tol = 0.008;
-  const vList = [];
-  const getVertId = (mx, my) => {
-    for (let i = 0; i < vList.length; i++) {
-      if (Math.hypot(vList[i].mx - mx, vList[i].my - my) < tol) return i;
-    }
-    vList.push({ mx, my, u: mx / aspect, v: my, edges: [] });
-    return vList.length - 1;
-  };
-
-  for (const s of segs) {
-    s.splits.sort((a, b) => a - b);
-    const uniq = [s.splits[0]];
-    for (let k = 1; k < s.splits.length; k++) {
-      if (s.splits[k] - uniq[uniq.length - 1] > 1e-3) uniq.push(s.splits[k]);
-    }
-    for (let k = 0; k < uniq.length - 1; k++) {
-      const t0 = uniq[k], t1 = uniq[k + 1];
-      const ax = s.x1 + (s.x2 - s.x1) * t0;
-      const ay = s.y1 + (s.y2 - s.y1) * t0;
-      const bx = s.x1 + (s.x2 - s.x1) * t1;
-      const by = s.y1 + (s.y2 - s.y1) * t1;
-      if (Math.hypot(bx - ax, by - ay) < 1e-3) continue;
-      const idA = getVertId(ax, ay);
-      const idB = getVertId(bx, by);
-      if (idA === idB) continue;
-      const angAB = Math.atan2(by - ay, bx - ax);
-      const angBA = Math.atan2(ay - by, ax - bx);
-      vList[idA].edges.push({ angle: angAB, type: s.type, to: idB });
-      vList[idB].edges.push({ angle: angBA, type: s.type, to: idA });
-    }
+  // Crossing creases meet in a corner as well
+  const { points, edges } = splitWhereLinesCross(segs);
+  const vList = points.map(({ x, y }) => ({ u: x / aspect, v: y, edges: [] }));
+  for (const { a, b, seg, angle } of edges) {
+    vList[a].edges.push({ angle, type: seg.type, to: b });
+    vList[b].edges.push({ angle: angle > 0 ? angle - Math.PI : angle + Math.PI, type: seg.type, to: a });
   }
 
   const vertices = [];
@@ -177,6 +174,12 @@ export function analyzeCreasePatternKawasaki(creases, paperAspect = 1) {
   };
 }
 
+/** The same check on a pattern of creasePatternOf(): what lies open again does not count, unless nothing is folded at all. */
+export function checkFlatFoldable(pattern, paperAspect = 1) {
+  const folded = pattern.filter(c => !c.isFlat);
+  return analyzeCreasePatternKawasaki(folded.length ? folded : pattern, paperAspect);
+}
+
 /**
  * Hit-test a 2D canvas coordinate (px, py) against rendered creases.
  * Returns { crease, index, distPx } or null.
@@ -217,9 +220,22 @@ export function hitTestCrease2D(px, py, size, creases, paperAspect = 1, maxDistP
   return best;
 }
 
+const LETTER = { valley: 'V', mountain: 'M' };
+
+/** Which of two sheets lies on the other, for each pair pressed together: [f, g, 1] = f lies on the front of g, -1 on its back. */
+function ordersOfSheets(sheets) {
+  const orders = [], upOf = (f) => f.up || v3(0, 0, 1);
+  sheets.forEach((f, i) => sheets.slice(i + 1).forEach((g, k) => {
+    if (!sheetsOverlap(f.pts, g.pts)) return;
+    const up = upOf(g), over = (dot(upOf(f), up) < 0 ? -f.layer : f.layer) - g.layer;
+    if (Math.abs(over) > 1e-4) orders.push([i, i + 1 + k, over * dot(frontOfSheet(g).n, up) > 0 ? 1 : -1]);
+  }));
+  return orders;
+}
+
 /**
- * Build a standard FOLD v1.1 JSON document with both the folded 3D mesh
- * and an unfolded 2D crease-pattern frame (+ optional origami3d:work metadata).
+ * Build a standard FOLD v1.1 JSON document: the folded paper and, as a second frame, its crease pattern seen from the
+ * front of the paper, both with the same corners, edges and sheets (+ optional origami3d:work metadata).
  */
 export function buildFoldFileObject(frameData, options = {}) {
   const {
@@ -229,82 +245,32 @@ export function buildFoldFileObject(frameData, options = {}) {
     appVersion = '2.1.0',
   } = options;
 
-  const faces = Array.isArray(frameData?.faces) ? frameData.faces : [];
-  const creases = Array.isArray(frameData?.creases) ? frameData.creases : [];
+  const faces = Array.isArray(frameData?.faces) ? frameData.faces : [], cuts = Array.isArray(frameData?.cuts) ? frameData.cuts : [];
   const aspect = Math.max(0.25, Math.min(4.0, (paper?.width || 2) / (paper?.height || 2)));
+  const round = (n) => Number((Number.isFinite(n) ? n : 0).toFixed(5)) || 0;
 
-  // 1. Folded 3D mesh
-  const vMap3 = new Map();
-  const verticesCoords3 = [];
-  const facesVertices3 = [];
-  const q3 = (n) => Math.round((Number.isFinite(n) ? n : 0) * 10000);
-  const addV3 = (p) => {
-    const key = `${q3(p.x)},${q3(p.y)},${q3(p.z)}`;
-    if (vMap3.has(key)) return vMap3.get(key);
-    const id = verticesCoords3.length;
-    verticesCoords3.push([
-      Number((p.x || 0).toFixed(5)),
-      Number((p.y || 0).toFixed(5)),
-      Number((p.z || 0).toFixed(5)),
-    ]);
-    vMap3.set(key, id);
-    return id;
+  const { corners, edges, rings, sheets } = netOfSheets(faces, cuts.length > 0);
+  const flatSpot = ({ u, v }) => [round(u * aspect), round(v)];
+  const net = {
+    edges_vertices: edges.map(e => [e.a, e.b]),
+    edges_assignment: edges.map(e => (e.faces.length < 2 ? 'B' : isOnCutUV(corners[e.a], corners[e.b], cuts) ? 'C' : LETTER[e.way] || 'F')),
+    edges_foldAngle: edges.map(e => round(e.bend)),
+    faces_vertices: rings,
   };
-  const edgeMap3 = new Map();
-  const edgesVertices3 = [];
-  const edgesAssignment3 = [];
-  const addE3 = (a, b, assign = 'U') => {
-    if (a === b) return;
-    const key = a < b ? `${a}|${b}` : `${b}|${a}`;
-    if (edgeMap3.has(key)) return;
-    edgeMap3.set(key, edgesVertices3.length);
-    edgesVertices3.push(a < b ? [a, b] : [b, a]);
-    edgesAssignment3.push(assign);
-  };
-  for (const f of faces) {
-    if (!f?.pts || f.pts.length < 3) continue;
-    const fv = f.pts.map(addV3);
-    facesVertices3.push(fv);
-    for (let i = 0; i < fv.length; i++) {
-      addE3(fv[i], fv[(i + 1) % fv.length], 'U');
-    }
-  }
+  const pattern = { frame_classes: ['creasePattern'], frame_attributes: ['2D'], vertices_coords: corners.map(flatSpot), ...net };
 
-  // 2. Unfolded 2D Crease Pattern frame
-  const cpVerts = [];
-  const cpVMap = new Map();
-  const addV2 = (u, v) => {
-    const cu = Math.max(0, Math.min(1, Number.isFinite(u) ? u : 0));
-    const cv = Math.max(0, Math.min(1, Number.isFinite(v) ? v : 0));
-    const key = `${Math.round(cu * 10000)},${Math.round(cv * 10000)}`;
-    if (cpVMap.has(key)) return cpVMap.get(key);
-    const id = cpVerts.length;
-    cpVerts.push([Number((cu * aspect).toFixed(5)), Number(cv.toFixed(5))]);
-    cpVMap.set(key, id);
-    return id;
-  };
-  const cpEdges = [];
-  const cpAssign = [];
-  const cpEdgeMap = new Map();
-  const addE2 = (a, b, assign) => {
-    if (a === b) return;
-    const key = a < b ? `${a}|${b}` : `${b}|${a}`;
-    if (cpEdgeMap.has(key)) return;
-    cpEdgeMap.set(key, cpEdges.length);
-    cpEdges.push(a < b ? [a, b] : [b, a]);
-    cpAssign.push(assign);
-  };
-  // Outer sheet boundary
-  const c0 = addV2(0, 0), c1 = addV2(1, 0), c2 = addV2(1, 1), c3 = addV2(0, 1);
-  addE2(c0, c1, 'B');
-  addE2(c1, c2, 'B');
-  addE2(c2, c3, 'B');
-  addE2(c3, c0, 'B');
-  for (const cr of creases) {
-    if (!cr || ![cr.u1, cr.v1, cr.u2, cr.v2].every(Number.isFinite)) continue;
-    const a = addV2(cr.u1, cr.v1);
-    const b = addV2(cr.u2, cr.v2);
-    addE2(a, b, cr.type === 'mountain' ? 'M' : 'V');
+  // Lines that are only drawn on the paper so far: where they cross the net there are corners as well
+  const drawn = creasePatternOf({ faces, creases: frameData?.creases || [] }).filter(c => c.imported);
+  if (drawn.length) {
+    const lines = [
+      ...edges.map((e, i) => ({ a: corners[e.a], b: corners[e.b], letter: net.edges_assignment[i] })),
+      ...drawn.map(c => ({ a: { u: c.u1, v: c.v1 }, b: { u: c.u2, v: c.v2 }, letter: c.isFlat ? 'F' : LETTER[c.type] })),
+    ].map(({ a, b, letter }) => ({ x1: a.u * aspect, y1: a.v, x2: b.u * aspect, y2: b.v, letter }));
+    const plan = splitWhereLinesCross(lines, 2e-3), letters = new Map(); // (what is folded or cut goes before what is drawn there)
+    for (const { a, b, seg } of plan.edges) if (!letters.has(`${Math.min(a, b)} ${Math.max(a, b)}`)) letters.set(`${Math.min(a, b)} ${Math.max(a, b)}`, seg.letter);
+    Object.assign(pattern, { vertices_coords: plan.points.map(({ x, y }) => [round(x), round(y)]), edges_vertices: [...letters.keys()].map(key => key.split(' ').map(Number)), edges_assignment: [...letters.values()] });
+    delete pattern.edges_foldAngle;
+    delete pattern.faces_vertices;
   }
 
   const out = {
@@ -315,19 +281,10 @@ export function buildFoldFileObject(frameData, options = {}) {
     file_classes: ['singleModel'],
     frame_classes: ['foldedForm'],
     frame_attributes: ['3D'],
-    vertices_coords: verticesCoords3,
-    edges_vertices: edgesVertices3,
-    edges_assignment: edgesAssignment3,
-    faces_vertices: facesVertices3,
-    file_frames: [
-      {
-        frame_classes: ['creasePattern'],
-        frame_attributes: ['2D'],
-        vertices_coords: cpVerts,
-        edges_vertices: cpEdges,
-        edges_assignment: cpAssign,
-      },
-    ],
+    vertices_coords: corners.map(({ p }) => [round(p.x), round(p.y), round(p.z)]),
+    ...net,
+    faceOrders: ordersOfSheets(sheets),
+    file_frames: [pattern],
   };
 
   if (workPayload && typeof workPayload === 'object') {
@@ -395,7 +352,7 @@ export function parseFoldFileText(text) {
     const pA = verts[pair[0]], pB = verts[pair[1]];
     if (!pA || !pB) continue;
     const asn = String(assigns[i] || 'U').toUpperCase();
-    if (asn === 'B' || asn === 'C') continue;
+    if (asn === 'B' || asn === 'C' || asn === 'J') continue;
     const u1 = Math.max(0, Math.min(1, (pA[0] - minX) / spanX));
     const v1 = Math.max(0, Math.min(1, (pA[1] - minY) / spanY));
     const u2 = Math.max(0, Math.min(1, (pB[0] - minX) / spanX));
@@ -407,6 +364,7 @@ export function parseFoldFileText(text) {
       u2: Number(u2.toFixed(5)),
       v2: Number(v2.toFixed(5)),
       type: asn === 'M' ? 'mountain' : 'valley',
+      ...(asn === 'F' ? { isFlat: true } : {}),
     });
   }
 

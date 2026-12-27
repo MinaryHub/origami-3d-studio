@@ -12,6 +12,7 @@ import {
 import { getPaperMaterial, applyCreaseMemoryRelief, solveInextensibleDeform } from './paperPhysics.js';
 import { blowUp, blowUpInPieces } from './bag.js';
 import { fourPockets, pocketsAtRest, mouthBetween } from './pockets.js';
+import { creasesAsBent } from './creasePattern.js';
 
 // Each face may carry `up`: the unit direction in which higher layer indices stack for
 // that face. It is +z for paper lying in the table plane and is rotated together with
@@ -4439,6 +4440,7 @@ function compilePlanarStepRaw(baseState, step) {
             u2: Math.max(0, Math.min(1, c.u2)),
             v2: Math.max(0, Math.min(1, c.v2)),
             type: c.type === 'mountain' ? 'mountain' : 'valley',
+            ...(c.isFlat ? { isFlat: true } : {}),
             imported: true,
           }))
       : [];
@@ -8139,6 +8141,17 @@ function creasedSheet({ faces, creases }, materialId) {
   return known.faces;
 }
 
+/** Which way a step bends the creases it makes, as the front of the paper sees it; folded and opened again, half-way through. */
+function waysCreased({ evaluate, endState }, from, step) {
+  if (step.type === 'creasePattern') return [];
+  const made = endState.creases.slice(from), ways = creasesAsBent(endState.faces, made);
+  for (const t of [0.5, 0.3, 0.7]) {
+    if (!ways.includes(null)) break;
+    creasesAsBent(evaluate(t, { bend: false }).faces, made).forEach((way, i) => { ways[i] ||= way; });
+  }
+  return ways;
+}
+
 /** A step with nothing to do. */
 function standsStill(state) {
   return {
@@ -8261,11 +8274,12 @@ export function compilePlanarTimeline(initialConfig, steps) {
         let compiled = compilePlanarStep(cur, own);
         const prevCreaseLen = cur.creases.length;
         if (compiled.endState && Array.isArray(compiled.endState.creases) && compiled.endState.creases.length > prevCreaseLen) {
-          const taggedEnd = compiled.endState.creases.map((c, idx) =>
-            (idx >= prevCreaseLen && c.stepIdx === undefined) ? { ...c, stepIdx: sIdx } : c
-          );
-          compiled.endState.creases = taggedEnd;
-          const origEval = compiled.evaluate;
+          const origEval = compiled.evaluate, fronts = waysCreased(compiled, prevCreaseLen, step);
+          const tag = (c, idx) => {
+            const front = fronts[idx - prevCreaseLen];
+            return idx >= prevCreaseLen && c.stepIdx === undefined ? { ...c, stepIdx: sIdx, ...(front ? { front } : {}) } : c;
+          };
+          compiled.endState.creases = compiled.endState.creases.map(tag);
           compiled = {
             ...compiled,
             evaluate: (t, opts) => {
@@ -8273,12 +8287,7 @@ export function compilePlanarTimeline(initialConfig, steps) {
               if (!res || !Array.isArray(res.creases) || res.creases.length <= prevCreaseLen) return res;
               const hasUntagged = res.creases.some((c, idx) => idx >= prevCreaseLen && c.stepIdx === undefined);
               if (!hasUntagged) return res;
-              return {
-                ...res,
-                creases: res.creases.map((c, idx) =>
-                  (idx >= prevCreaseLen && c.stepIdx === undefined) ? { ...c, stepIdx: sIdx } : c
-                ),
-              };
+              return { ...res, creases: res.creases.map(tag) };
             },
           };
         }

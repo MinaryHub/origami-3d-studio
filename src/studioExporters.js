@@ -5,6 +5,7 @@
 
 import { renderOrigami3D, renderCreasePattern2D, isBoundaryUVEdge, isOnCutUV } from './renderer3d.js';
 import { buildFoldFileObject } from './origamiAnalysis.js';
+import { creasePatternOf, countCreases } from './creasePattern.js';
 
 function escapeXml(str) {
   return String(str || '')
@@ -99,6 +100,7 @@ export function buildCreasePatternSvg(creases, options = {}) {
     cuts = null,
     valleyLabel = 'Valley',
     mountainLabel = 'Mountain',
+    flatLabel = 'Opened',
     ratioLabel = '1:1',
   } = options;
 
@@ -116,16 +118,13 @@ export function buildCreasePatternSvg(creases, options = {}) {
   const toY = (v) => (oy + (1 - v) * drawH).toFixed(2);
 
   const safeCreases = Array.isArray(creases) ? creases : [];
-  let valleyCount = 0;
-  let mountainCount = 0;
+  const { valleys, mountains, flats } = countCreases(safeCreases);
 
   const creaseSvgLines = safeCreases.map((c) => {
     const isM = c.type === 'mountain';
-    if (isM) mountainCount++;
-    else valleyCount++;
-    const color = isM ? '#dc2626' : '#2563eb';
-    const dash = isM ? '14 6 3 6' : '10 7';
-    return `    <line x1="${toX(c.u1)}" y1="${toY(c.v1)}" x2="${toX(c.u2)}" y2="${toY(c.v2)}" stroke="${color}" stroke-width="2.2" stroke-dasharray="${dash}" stroke-linecap="round" />`;
+    const look = c.isFlat ? 'stroke="#a8a29e" stroke-width="1.2"'
+      : `stroke="${isM ? '#dc2626' : '#2563eb'}" stroke-width="2.2" stroke-dasharray="${isM ? '14 6 3 6' : '10 7'}"`;
+    return `    <line x1="${toX(c.u1)}" y1="${toY(c.v1)}" x2="${toX(c.u2)}" y2="${toY(c.v2)}" ${look} stroke-linecap="round" />`;
   }).join('\n');
 
   const hasCuts = Array.isArray(cuts) && cuts.length > 0 && Array.isArray(faces) && faces.some(f => f.uvs && f.uvs.length >= 3);
@@ -181,9 +180,11 @@ export function buildCreasePatternSvg(creases, options = {}) {
     `  </g>`,
     cutLinesSvg,
     `  <line x1="${pad}" y1="${footerY - 6}" x2="${pad + 34}" y2="${footerY - 6}" stroke="#2563eb" stroke-width="2.6" stroke-dasharray="8 5" stroke-linecap="round" />`,
-    `  <text x="${pad + 44}" y="${footerY}" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="14" font-weight="600" fill="#2563eb">${escapeXml(valleyLabel)} (${valleyCount})</text>`,
-    `  <line x1="${pad + 210}" y1="${footerY - 6}" x2="${pad + 244}" y2="${footerY - 6}" stroke="#dc2626" stroke-width="2.6" stroke-dasharray="12 5 3 5" stroke-linecap="round" />`,
-    `  <text x="${pad + 254}" y="${footerY}" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="14" font-weight="600" fill="#dc2626">${escapeXml(mountainLabel)} (${mountainCount})</text>`,
+    `  <text x="${pad + 44}" y="${footerY}" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="14" font-weight="600" fill="#2563eb">${escapeXml(valleyLabel)} (${valleys})</text>`,
+    `  <line x1="${pad + 170}" y1="${footerY - 6}" x2="${pad + 204}" y2="${footerY - 6}" stroke="#dc2626" stroke-width="2.6" stroke-dasharray="12 5 3 5" stroke-linecap="round" />`,
+    `  <text x="${pad + 214}" y="${footerY}" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="14" font-weight="600" fill="#dc2626">${escapeXml(mountainLabel)} (${mountains})</text>`,
+    flats ? `  <line x1="${pad + 340}" y1="${footerY - 6}" x2="${pad + 374}" y2="${footerY - 6}" stroke="#a8a29e" stroke-width="1.6" stroke-linecap="round" />
+  <text x="${pad + 384}" y="${footerY}" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="14" font-weight="600" fill="#78716c">${escapeXml(flatLabel)} (${flats})</text>` : '',
     `  <text x="${svgW - pad}" y="${footerY}" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="12" fill="#a8a29e">Origami 3D Studio</text>`,
     `</svg>`,
   ].join('\n');
@@ -274,6 +275,7 @@ export function renderInstructionSheetCanvas(model, evaluateAtPos, options = {})
     countLabel = (n) => `${n} steps · 1:1`,
     valleyLabel = 'Valley',
     mountainLabel = 'Mountain',
+    flatLabel = 'Opened',
     cpCellLabel = 'Crease Pattern',
     finalCellLabel = 'Finished Model',
     doneLabel = 'DONE',
@@ -334,12 +336,7 @@ export function renderInstructionSheetCanvas(model, evaluateAtPos, options = {})
   const cpTempCtx = cpTemp.getContext('2d');
 
   const finalFrame = evaluateAtPos(steps.length);
-  const creases = finalFrame?.creases || [];
-  let vCount = 0, mCount = 0;
-  for (const c of creases) {
-    if (c.type === 'mountain') mCount++;
-    else vCount++;
-  }
+  const creases = creasePatternOf(finalFrame || {}), { valleys, mountains, flats } = countCreases(creases);
 
   for (let i = 0; i < totalCells; i++) {
     const col = i % cols;
@@ -375,7 +372,7 @@ export function renderInstructionSheetCanvas(model, evaluateAtPos, options = {})
       ctx.fillText(cpCellLabel, x + 12, y + imgH + 26);
       ctx.fillStyle = '#57534e';
       ctx.font = '500 11.5px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
-      ctx.fillText(`${valleyLabel} (${vCount}) · ${mountainLabel} (${mCount})`, x + 12, y + imgH + 46);
+      ctx.fillText([`${valleyLabel} (${valleys})`, `${mountainLabel} (${mountains})`, ...(flats ? [`${flatLabel} (${flats})`] : [])].join(' · '), x + 12, y + imgH + 46);
     } else if (i === totalCells - 1) {
       // Last cell: Finished Model
       renderOrigami3D(thumbCtx, thumbCanvas.width, thumbCanvas.height, finalFrame, {
@@ -443,7 +440,7 @@ export function renderInstructionSheetCanvas(model, evaluateAtPos, options = {})
   ctx.setLineDash([]);
   ctx.fillStyle = '#2563eb';
   ctx.font = '600 13px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
-  ctx.fillText(`${valleyLabel} (${vCount})`, padX + 42, fy - 1);
+  ctx.fillText(`${valleyLabel} (${valleys})`, padX + 42, fy - 1);
 
   ctx.beginPath();
   ctx.setLineDash([12, 5, 3, 5]);
@@ -454,7 +451,18 @@ export function renderInstructionSheetCanvas(model, evaluateAtPos, options = {})
   ctx.stroke();
   ctx.setLineDash([]);
   ctx.fillStyle = '#dc2626';
-  ctx.fillText(`${mountainLabel} (${mCount})`, padX + 232, fy - 1);
+  ctx.fillText(`${mountainLabel} (${mountains})`, padX + 232, fy - 1);
+
+  if (flats) {
+    ctx.beginPath();
+    ctx.strokeStyle = '#a8a29e';
+    ctx.lineWidth = 1.4;
+    ctx.moveTo(padX + 380, fy + 6);
+    ctx.lineTo(padX + 414, fy + 6);
+    ctx.stroke();
+    ctx.fillStyle = '#78716c';
+    ctx.fillText(`${flatLabel} (${flats})`, padX + 422, fy - 1);
+  }
 
   ctx.fillStyle = '#a8a29e';
   ctx.textAlign = 'right';

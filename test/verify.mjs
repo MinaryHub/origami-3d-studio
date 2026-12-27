@@ -5,7 +5,8 @@ import { compilePlanarTimeline, blowsUp, comesOutOver, sheetsGoneAlong, turnsPag
   bodiesAtTip, bodiesBeside, closeStackRules, foldVariants, ridgesOfSheet, wanderingCreases, tipAxis, otherPlies, endOfBox, repeatBehind, flapBehind } from '../src/planarEngine.js';
 import { localizeModel } from '../src/i18n.js';
 import { GifEncoder, buildGifWorkerSource } from '../src/gifEncoder.js';
-import { analyzeCreasePatternKawasaki, buildFoldFileObject, parseFoldFileText, hitTestCrease2D } from '../src/origamiAnalysis.js';
+import { analyzeCreasePatternKawasaki, checkFlatFoldable, buildFoldFileObject, parseFoldFileText, hitTestCrease2D } from '../src/origamiAnalysis.js';
+import { creasePatternOf, countCreases } from '../src/creasePattern.js';
 import { v3, add, scale, norm, dist, polyNormal, polyCentroid, polyArea3D, convexOutline, dot, sub, cross, rotationAbout, rotateAroundAxis, buildCamera, worldToCamera, projectPoint, screenToPlane, turnFlat } from '../src/math3d.js';
 import { encodeWorkShareHash, decodeWorkShareHash, parseWorkJsonText, undoDepth } from '../src/studioStorage.js';
 import { squeezeJs, squeezeCss } from '../tools/squeeze.js';
@@ -6185,6 +6186,82 @@ console.log('\nTest Group 72: A Hollow Model Is Blown Up Round');
   assert(mouthPulled(0.5, [0.3, 0], [0.4, 0]) === 0.8 && mouthPulled(0.5, [0.3, 0], [-0.4, 0]) === 0.2 && mouthPulled(-0.5, [0, -0.3], [0, -0.4]) === -0.8, '75e: open the side in the hand goes along');
   assert(mouthPulled(1, [0, 0.6], [0.5, 0]) === 0.4 && mouthPulled(1, [0, 1.5], [0.5, 0]) === -0.5 && mouthPulled(-1, [1.5, 0], [0, 0.5]) === 0.5 && mouthPulled(1, [9, 0], [0.5, 0]) === 1, '75e: a pull across shuts it and opens it the other way');
   console.log('  [OK] The paper fortune teller opens and plays');
+}
+
+console.log('\n=== 76. The crease pattern is the one of the folded paper ===');
+{
+  const sheet = { width: 2, height: 2 }, over = { type: 'flip', axis: 'y' }, open = { type: 'unfoldLast' }, made = (...steps) => compilePlanarTimeline(sheet, steps);
+  const fold = (type, p1, p2, side, layerScope = 'all') => ({ type, foldDir: type, p1, p2, side, angleDeg: 180, layerScope });
+  const said = (c) => (c.isFlat ? 'flat ' : '') + c.type, ways = (...steps) => creasePatternOf(made(...steps).finalState).map(said).join(', ');
+  const half = fold('valley', [-1, 0], [1, 0], 1), back = fold('mountain', [-1, 0], [1, 0], 1);
+
+  // One crease, whichever side of the paper is up while it is folded and afterwards
+  for (const [steps, way] of [[[half], 'valley'], [[back], 'mountain'], [[half, over], 'valley'], [[over, half], 'mountain'], [[over, back], 'valley'], [[over, half, over], 'mountain'],
+    [[half, open], 'flat valley'], [[over, half, open], 'flat mountain'], [[half, open, back], 'mountain'], [[back, open, half], 'valley'], [[half, open, over, half], 'mountain']]) {
+    assert(ways(...steps) === way, `76a: ${steps.map(q => q.type).join(' + ')} makes one line, ${way} (${ways(...steps)})`);
+  }
+  // Two sheets folded at once: the lower one is bent the other way, for it lies on its face
+  const quarter = creasePatternOf(made(half, fold('valley', [0, -1], [0, 1], 1)).finalState);
+  assert(quarter.map(said).sort().join() === 'mountain,valley,valley' || quarter.map(said).sort().join() === 'mountain,mountain,valley', `76a: folded in quarters the second line is half valley, half mountain (${quarter.map(said)})`);
+  const halfway = made(over, half).compiledSteps[1].evaluate(0.5, { progress: 0.5 });
+  assert(creasePatternOf(halfway).map(said).join() === 'mountain', '76a: while the paper is on its way as well');
+  assert(creasePatternOf(halfway) === creasePatternOf(halfway), '76a: the same picture is not looked at twice');
+
+  // Every model of the library, step by step: rules a sheet of paper keeps, read from the file others will open
+  let corners = 0, folded = 0;
+  for (const model of ORIGAMI_CATALOG) {
+    if (model.evaluate || !model.steps) continue;
+    const paper = model.paper || sheet, aspect = paper.width / paper.height, tl = compilePlanarTimeline(paper, model.steps);
+    for (let k = 1; k <= model.steps.length; k++) {
+      const state = tl.compiledSteps[k - 1].endState, file = JSON.parse(JSON.stringify(buildFoldFileObject(state, { paper }))), plan = file.file_frames[0], say = `76b: ${model.id}, step ${k}:`;
+      const V = plan.vertices_coords, P = file.vertices_coords, E = file.edges_vertices, letters = file.edges_assignment, sheets = file.faces_vertices, round = state.faces.some(f => f.ups);
+      assert(V.length === P.length && E.length === letters.length && E.length === file.edges_foldAngle.length && plan.edges_vertices.length === E.length, `${say} both frames have the same corners and edges`);
+      assert(V.length - E.length + sheets.length === 1, `${say} it is one sheet without a hole`);
+      const area = (ring) => ring.reduce((sum, a, i) => sum + V[a][0] * V[ring[(i + 1) % ring.length]][1] - V[ring[(i + 1) % ring.length]][0] * V[a][1], 0) / 2;
+      assert(sheets.every(ring => area(ring) > 0) && Math.abs(sheets.reduce((sum, ring) => sum + area(ring), 0) - aspect) < 1e-3, `${say} its pieces cover the paper, all the same way round`);
+      const beside = new Map();
+      sheets.forEach((ring, f) => ring.forEach((a, i) => { const b = ring[(i + 1) % ring.length], key = [Math.min(a, b), Math.max(a, b)].join(); beside.set(key, [...(beside.get(key) || []), f]); }));
+      assert(E.every((e, i) => beside.get(e.join())?.length === (letters[i] === 'B' ? 1 : 2)), `${say} each line lies between two pieces, or at the rim`);
+      if (!round) assert(E.every(([a, b]) => Math.abs(Math.hypot(...P[a].map((q, i) => q - P[b][i])) - Math.hypot(V[a][0] - V[b][0], V[a][1] - V[b][1]) * paper.height) < 5e-3), `${say} nothing is stretched`);
+      assert(letters.every((q, i) => ({ V: file.edges_foldAngle[i] > 0, M: file.edges_foldAngle[i] < 0, F: Math.abs(file.edges_foldAngle[i]) < 61, B: file.edges_foldAngle[i] === 0 })[q]), `${say} valleys are bent up, mountains down`);
+      if (state.faces.some(f => f.pts.some(q => Math.abs(q.z || 0) > 1e-3))) continue;
+      const lies = new Map(file.faceOrders.map(([f, g, way]) => [`${f} ${g}`, way]));
+      assert(E.every((e, i) => !'VM'.includes(letters[i]) || lies.get(beside.get(e.join()).sort((a, b) => a - b).join(' ')) === (letters[i] === 'V' ? 1 : -1)), `${say} in a valley front lies on front, in a mountain back on back`);
+      V.forEach(([x, y], c) => {
+        const at = E.flatMap(([a, b], i) => (a === c || b === c ? [{ letter: letters[i], to: V[a === c ? b : a] }] : []));
+        if (at.some(q => q.letter === 'B')) return;
+        const bent = at.filter(q => q.letter !== 'F').map(q => ({ ...q, way: Math.atan2(q.to[1] - y, q.to[0] - x) })).sort((a, b) => a.way - b.way), M = bent.filter(q => q.letter === 'M').length;
+        if (!bent.length) return;
+        const turns = bent.reduce((sum, q, i) => sum + (i % 2 ? -1 : 1) * ((i + 1 < bent.length ? bent[i + 1].way : bent[0].way + 2 * Math.PI) - q.way), 0);
+        assert(Math.abs(bent.length - 2 * M) === 2, `${say} ${M} mountains and ${bent.length - M} valleys at a corner (Maekawa)`);
+        assert(Math.abs(turns) < 0.05, `${say} every other angle makes half a turn (Kawasaki)`);
+        corners++;
+      });
+      const pattern = creasePatternOf(state), check = checkFlatFoldable(pattern, aspect), { valleys, mountains, flats } = countCreases(pattern);
+      if (valleys + mountains) assert(check.allValid && check.vertices.every(q => q.maekawaValid), `${say} the studio finds the same`);
+      assert(valleys + mountains + flats === pattern.length && pattern.every((c, i) => !i || !c.isFlat || pattern[i - 1].isFlat), `${say} what lies open is drawn first`);
+      const read = parseFoldFileText(JSON.stringify(file)).steps[0]?.creases || [], count = (q) => letters.filter(l => l === q).length;
+      assert(read.filter(c => c.isFlat).length === count('F') && read.filter(c => !c.isFlat && c.type === 'mountain').length === count('M') && read.filter(c => !c.isFlat && c.type === 'valley').length === count('V'), `${say} read again it is the same pattern`);
+      folded++;
+    }
+  }
+  assert(folded > 90 && corners > 200, `76b: ${corners} corners in ${folded} folded papers`);
+
+  // A pattern from elsewhere: lines drawn on the sheet, with corners where they cross, stay what they are until they are folded
+  const drawn = { type: 'creasePattern', creases: [{ u1: 0, v1: 0.5, u2: 1, v2: 0.5, type: 'mountain' }, { u1: 0.5, v1: 0, u2: 0.5, v2: 1, type: 'valley' }, { u1: 0, v1: 0.25, u2: 1, v2: 0.25, type: 'valley', isFlat: true }] };
+  assert(ways(drawn) === 'flat valley, mountain, valley', `76c: drawn lines are what the file says (${ways(drawn)})`);
+  const cross = buildFoldFileObject(made(drawn).finalState, { paper: sheet }), net = cross.file_frames[0], count = (q) => net.edges_assignment.filter(l => l === q).length;
+  assert(net.vertices_coords.length === 4 + 6 + 2 && count('B') === 10 && count('M') === 2 && count('V') === 3 && count('F') === 2 && !net.faces_vertices, `76c: they are cut where they cross (${net.vertices_coords.length} corners, ${net.edges_assignment.join('')})`);
+  assert(cross.faces_vertices.length === 1 && cross.edges_vertices.length === 4, '76c: the paper itself is not folded yet');
+  assert(creasePatternOf(made(drawn, half).finalState).some(c => c.type === 'valley' && !c.isFlat && c.v1 === c.v2), '76c: folded the other way the line is a valley');
+
+  // Cut paper: a slit is no crease
+  const slit = buildFoldFileObject(made(half, fold('valley', [0, -1], [0, 1], 1), { type: 'cut', p1: [-0.6, -0.5], p2: [-0.4, -0.5], cutMode: 'slit' }).finalState, { paper: sheet });
+  assert(slit.edges_vertices.length === slit.edges_assignment.length && slit.edges_assignment.every(q => 'BMVFC'.includes(q)), '76d: cut paper makes a file as well');
+
+  const svg = buildCreasePatternSvg(creasePatternOf(made(half, open, fold('valley', [0, -1], [0, 1], 1)).finalState), { valleyLabel: 'V', mountainLabel: 'M', flatLabel: 'O' });
+  assert(svg.includes('V (1)') && svg.includes('M (0)') && svg.includes('O (1)') && !buildCreasePatternSvg(quarter, { flatLabel: 'O' }).includes('O ('), '76e: lines that lie open are counted on their own, if there are any');
+  console.log(`  [OK] ${corners} corners of ${folded} folded papers: mountains, valleys and angles as paper has them`);
 }
 
 console.log(`\nSUMMARY: ${passed} passed, ${failed} failed`);

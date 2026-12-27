@@ -3270,9 +3270,9 @@ function drawPaper(ctx, width, height, cam, frameData, options) {
         if (!cr || !cr.imported) continue;
         const segs = projectCreaseUVTo3DSegments(cr, faces, layerThick);
         const isM = cr.type === 'mountain';
-        ctx.setLineDash(isM ? [8, 4, 2, 4] : [6, 5]);
-        ctx.strokeStyle = isM ? 'rgba(220, 38, 38, 0.72)' : 'rgba(37, 99, 235, 0.72)';
-        ctx.lineWidth = 1.6;
+        ctx.setLineDash(cr.isFlat ? [] : isM ? [8, 4, 2, 4] : [6, 5]);
+        ctx.strokeStyle = cr.isFlat ? 'rgba(120, 113, 108, 0.5)' : isM ? 'rgba(220, 38, 38, 0.72)' : 'rgba(37, 99, 235, 0.72)';
+        ctx.lineWidth = cr.isFlat ? 1 : 1.6;
         for (const seg of segs) {
           const c1 = worldToCamera(seg.p1, cam);
           const c2 = worldToCamera(seg.p2, cam);
@@ -3308,8 +3308,10 @@ function drawPaper(ctx, width, height, cam, frameData, options) {
       for (const cr of frameData.creases) {
         if (!cr || cr.imported) continue;
         const segs = projectCreaseUVTo3DSegments(cr, faces, layerThick);
-        const effMtn = viewSideZ >= 0 ? (cr.type === 'mountain') : (cr.type !== 'mountain');
         for (const seg of segs) {
+          // (a groove on the front of a sheet is a ridge on its back)
+          const item = paperItems[paintedAt.get(seg.face)];
+          const effMtn = cr.front && item ? (cr.front === 'mountain') === item.frontFacing : (cr.type === 'mountain') === (viewSideZ >= 0);
           const c1 = worldToCamera(seg.p1, cam);
           const c2 = worldToCamera(seg.p2, cam);
           if (c1.z <= 0.1 || c2.z <= 0.1) continue;
@@ -3373,7 +3375,7 @@ function paperNumbers({ faces = [], creases = [], cuts = [] }) {
     out.push(f.pts.length, f.layer || 0, up.x, up.y, up.z, uv?.u ?? -1, uv?.v ?? -1, (f.bothColored ? 1 : 0) + (f.bendStrip ? 2 : 0) + (f.smoothEdges ? 4 : 0));
     for (const p of f.pts) out.push(p.x, p.y, p.z || 0);
   }
-  for (const c of creases) out.push(c.u1, c.v1, c.u2, c.v2, c.type === 'mountain' ? 1 : 0, c.imported ? 1 : 0);
+  for (const c of creases) out.push(c.u1, c.v1, c.u2, c.v2, (c.front || c.type) === 'mountain' ? 1 : 0, (c.imported ? 1 : 0) + (c.isFlat ? 2 : 0));
   for (const c of cuts) out.push(c.u1, c.v1, c.u2, c.v2);
   return out;
 }
@@ -5083,7 +5085,8 @@ function roundRect(ctx, x, y, w, h, r) {
 
 /**
  * Render the 2D Crease Pattern (전개도) mini-canvas showing all Valley (blue)
- * and Mountain (red) crease lines mapped onto the paper's true aspect ratio.
+ * and Mountain (red) crease lines mapped onto the paper's true aspect ratio;
+ * creases that lie open again (`isFlat`) are thin grey lines.
  */
 export function renderCreasePattern2D(ctx, size, creases, isDark = false, paperAspect = 1, faces = null, cuts = null, options = {}) {
   const { highlightedCrease = null, kawasaki = null } = options || {};
@@ -5150,9 +5153,9 @@ export function renderCreasePattern2D(ctx, size, creases, isDark = false, paperA
         ctx.stroke();
       }
       ctx.beginPath();
-      ctx.setLineDash(isHL ? [] : (isM ? [5, 2.5, 1.5, 2.5] : [4, 3]));
-      ctx.strokeStyle = isHL ? '#f59e0b' : (isM ? '#dc2626' : '#2563eb');
-      ctx.lineWidth = isHL ? Math.max(2.6, size * 0.011) : 1.35;
+      ctx.setLineDash(isHL || c.isFlat ? [] : (isM ? [5, 2.5, 1.5, 2.5] : [4, 3]));
+      ctx.strokeStyle = isHL ? '#f59e0b' : c.isFlat ? (isDark ? 'rgba(255,255,255,0.28)' : 'rgba(120,100,80,0.38)') : (isM ? '#dc2626' : '#2563eb');
+      ctx.lineWidth = isHL ? Math.max(2.6, size * 0.011) : c.isFlat ? 0.9 : 1.35;
       ctx.moveTo(toX(c.u1), toY(c.v1));
       ctx.lineTo(toX(c.u2), toY(c.v2));
       ctx.stroke();
