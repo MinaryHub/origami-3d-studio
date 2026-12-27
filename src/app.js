@@ -1249,6 +1249,13 @@ export function initOrigamiStudio() {
     Object.assign(passing, { showAt, from, to, since: performance.now(), dur: dur * Math.abs(to - from) * 1000, of: { mode, selectedId, compiledPlanar } });
   }
 
+  /** The last fold lies otherwise now: the paper glides there, or is folded once more if it went over another way. */
+  function showOtherWay(isAnew) {
+    const n = state.playPos;
+    glide.kind = 'back';
+    if (isAnew && n > 0) letPass(evaluateAtPos, n - 0.75, n, 0.8);
+  }
+
   function passingFrame() {
     const { showAt, from, to, since, dur, of } = passing;
     if (!showAt) return null;
@@ -2048,7 +2055,7 @@ export function initOrigamiStudio() {
     state.playing = false;
     state.playPos = state.freeSteps.length;
     const made = playPos > n - 0.01 && compiledPlanar?.compiledSteps?.[n - 1];
-    if (gone.was) glide.kind = 'back';
+    if (gone.was) showOtherWay(gone.was.type !== gone.type || gone.was.way !== gone.way);
     else if (made && !made.blocked && gone.type !== 'precrease' && !gone.isPrecrease) letPass((p) => made.evaluate(p, getPhysicsEvalOpts()), 1, 0, 0.35);
     saveFreeDraft();
     syncUI();
@@ -9364,6 +9371,7 @@ export function initOrigamiStudio() {
     state.freeRedo = [];
     state.playing = false;
     state.playPos = state.freeSteps.length;
+    showOtherWay(step.type !== plain.type);
     saveFreeDraft();
     syncUI();
     if (toast) showToast(toast, 1800);
@@ -10769,19 +10777,19 @@ export function initOrigamiStudio() {
    * When the paper in the hand clicks into place or turns into another fold it gets there in a moment, not at
    * once: nothing jumps under the finger. Returns the frame to be shown instead of this one.
    */
-  const glide = { kind: '', spot: null, hand: null, shown: null, from: null, at: 0 };
+  const glide = { kind: '', spot: null, hand: null, shown: null, from: null, at: 0, dur: 0 };
   function glideThere(frame, w, h) {
     const { dragFoldActive: isHeld, dragHeldSpot: uv, dragPointer: hand, dragPlaced: made } = state, now = performance.now();
-    if (!isHeld && !state.settle && !glide.kind) {
-      Object.assign(glide, { shown: frame.faces, from: null });
+    if (!isHeld && !state.settle && !glide.kind && !glide.from) {
+      glide.shown = frame.faces;
       return frame;
     }
     const kind = !isHeld ? '' : state.settle ? glide.kind : state.dragCancelZone ? 'none' : state.dragHingeActive ? 'swing' : state.dragIsUnfold ? 'open'
       : `fold ${made?.pocket || ''} ${state.dragSheets?.length || 0}`;
     const at = isHeld && uv && lastCam ? materialPointAt(frame.faces, uv, 0.05) : null, spot = at && projectPoint(worldToCamera(at, lastCam), w, h);
     const leaps = spot && glide.spot && hand && glide.hand && Math.hypot(spot.x - glide.spot.x, spot.y - glide.spot.y) > 7 + 1.3 * Math.hypot(hand.x - glide.hand.x, hand.y - glide.hand.y);
-    if ((kind !== glide.kind || leaps) && glide.shown) Object.assign(glide, { from: glide.shown, at: now - 16 });
-    const k = glide.from ? (now - glide.at) / 90 : 1, isShort = k < 1 && glide.from.length * frame.faces.length < 60000;
+    if ((kind !== glide.kind || leaps) && glide.shown) Object.assign(glide, { from: glide.shown, at: now - 16, dur: glide.kind === 'back' ? 220 : 90 });
+    const k = glide.from ? (now - glide.at) / glide.dur : 1, isShort = k < 1 && glide.from.length * frame.faces.length < 60000;
     if (!isShort) glide.from = null;
     const faces = isShort ? shapeBetween(glide.from, frame.faces, 1 - (1 - k) ** 2) : frame.faces;
     Object.assign(glide, { kind, spot, hand: hand && { x: hand.x, y: hand.y }, shown: faces });
