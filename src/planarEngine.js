@@ -523,9 +523,9 @@ export function ridgesOfSheet(faces, heldUV) {
   return lines;
 }
 
-/** The sheets a step was pinched by: the held one, and those that were lifted along with it. */
+/** The sheets a step was pinched by: the held one, and those that were lifted along with it; or the whole pile there. */
 function pinchOf(step) {
-  return step.heldUV ? { uv: step.heldUV, also: step.heldWith || [], of: null, sheets: [], kin: [] } : null;
+  return step.heldUV ? { uv: step.heldUV, also: step.heldWith || [], isPile: !!step.pile, of: null, sheets: [], kin: [] } : null;
 }
 
 /** The faces a pinch holds, the one between the fingers first; none if that one is not to be found. */
@@ -563,6 +563,19 @@ function selectHeldPaper(faces, heldIdx, movingSide, planeOrigin, planeNormal, l
   return out;
 }
 
+/**
+ * The whole pile between the fingers: of all the paper beyond the crease what lies on the held sheet or hangs on it,
+ * and so on. An ear that the same line happens to cross somewhere else is not in the hand and stays where it is.
+ */
+function pileInHand(faces, held, movingSide, planeOrigin, planeNormal) {
+  const reaches = beyondCrease(faces, movingSide, planeOrigin, planeNormal), part = partsBeyond(faces, movingSide, planeOrigin, planeNormal);
+  const out = new Set(held.filter(reaches)), joints = jointsOf(faces);
+  const hangTogether = (i, j) => (joints[i].has(j) && movingHingeLength(joints[i].get(j), planeOrigin, planeNormal, movingSide) > 4e-3)
+    || (part(i) && part(j) && boxesMeet(part(i).box, part(j).box, 0.02) && piecesOverlap(part(i), part(j)));
+  for (const i of out) faces.forEach((_, j) => { if (!out.has(j) && reaches(j) && hangTogether(i, j)) out.add(j); });
+  return out;
+}
+
 /** The sheets in one plane with the held one; unless all are taken, for each of them those joined to it in the same layer. */
 function kinOf(faces, heldIdx, layerScope) {
   const facts = factsOf(faces), n = facts.n[heldIdx], c = facts.c[heldIdx], { layer } = faces[heldIdx];
@@ -581,6 +594,7 @@ function kinOf(faces, heldIdx, layerScope) {
 function selectLayerEligible(faces, movingSide, planeOrigin, planeNormal, layerScope, targetLayerOverride = null, seedPoint = null, pinch = null) {
   // The sheet between the fingers is known exactly: never guess it again from screen positions
   const pinched = pinchedFaces(faces, pinch);
+  if (pinched.length && pinch.isPile) return pileInHand(faces, pinched, movingSide, planeOrigin, planeNormal);
   if (pinched.length) {
     const reaches = beyondCrease(faces, movingSide, planeOrigin, planeNormal), { kin } = pinch;
     const pick = (idx) => selectHeldPaper(faces, idx, movingSide, planeOrigin, planeNormal, layerScope, reaches, kin[idx] ||= kinOf(faces, idx, layerScope));
@@ -1183,6 +1197,7 @@ export function limitFoldReach(baseState, step, tip, n, reach) {
   const own = step.heldUV ? held(lo) : null;
   const strangers = own ? [...set].filter(i => !own.has(i)) : [];
   const changed = (A, B, q) => {
+    if (step.pile) return false; // (all the paper there is in the hand: what the crease comes to goes along)
     for (const i of B) if (!A.has(i) && areaAt(i, q) > sliver) return true;
     for (const i of A) if (!B.has(i) && areaAt(i, q) > sliver) return true;
     return false;
@@ -2968,8 +2983,10 @@ function cutAlong(f, O, n) {
  * pocket: it swings about a fixed line h and creases once more at c, so that the ridge spreads
  * out flat. With b = angle(L, ridge), c lies exactly b away from h; that is what lets the four
  * creases around O close at every moment, so nothing stretches or tears on the way.
+ * With `onHinge`, T folds over L itself and the ridge comes to lie on L, open to both sides (the roof
+ * of a house): U then folds half way between them.
  */
-function openSquash(baseState, { p1, axis, inward, lift, angleDeg, seed, progressOf, guides, among = null }) {
+function openSquash(baseState, { p1, axis, inward, lift, angleDeg, seed, progressOf, guides, among = null, onHinge = false }) {
   const faces = baseState.faces;
   if (!isFlatPaper(faces)) return null;
   const sheet = flatSheets(faces);
@@ -3012,8 +3029,7 @@ function openSquash(baseState, { p1, axis, inward, lift, angleDeg, seed, progres
       const a = Math.atan2(dot(cross(R, d), Z_UP) * sweep, dot(R, d));
       return a < -1e-3 ? a + Math.PI * 2 : a;
     };
-    const l = angleOf(axis) < Math.PI ? axis : scale(axis, -1);
-    const b = angleOf(l);
+    let l = angleOf(axis) < Math.PI ? axis : scale(axis, -1), b = angleOf(l);
     let room = 0;
     faces.forEach((f, i) => {
       if (!inT(i)) return;
@@ -3029,9 +3045,10 @@ function openSquash(baseState, { p1, axis, inward, lift, angleDeg, seed, progres
     });
     room = Math.min(Math.PI, room);
     if (b < 0.09 || room - b < 0.09) continue;
-    const opens = [2 * b, room < Math.PI - 0.02 ? room : 0, b + (room - b) * 0.75, b + (room - b) * 0.5]
+    const opens = onHinge ? [b] : [2 * b, room < Math.PI - 0.02 ? room : 0, b + (room - b) * 0.75, b + (room - b) * 0.5]
       .filter(A => A > b + 0.05 && A < Math.PI - 0.2 && A < room + 1e-3)
       .map(A => (Math.abs(A - room) < 0.02 ? room : A));
+    if (onHinge) l = at(b /= 2);
     for (const A of opens) {
       const h = at(A), c0 = at(A - b);
       const pieces = [], creases = [], above = [];
@@ -3099,7 +3116,7 @@ function openSquash(baseState, { p1, axis, inward, lift, angleDeg, seed, progres
         return { faces: outFaces, guides, landed };
       };
       const done = finishTechnique(baseState, move, creases, { plans: [{ above }], settle: angleDeg >= 179 });
-      if (!done.blocked) return done;
+      if (!done.blocked) return Object.assign(done, { isAskew: A !== room && Math.abs(A - 2 * b) > 1e-6 }); // (creased somewhere)
       fallback = fallback || done;
     }
   }
@@ -3889,6 +3906,22 @@ function creaseMoved(faces, { at, inward, moving, pairs }, o, n) {
 const uvTurn = ({ uvs }) => Math.sign(uvs.reduce((sum, p, i) => { const q = uvs[(i + 1) % uvs.length]; return sum + p.u * q.v - q.u * p.v; }, 0));
 
 /**
+ * A fold of a tip in which several sheets end, made with all of them instead of only those in front, or the other
+ * way round, along the same crease. Null where that comes to the same.
+ */
+export function foldWithPile(baseState, step) {
+  const { targetLayer, seedPoint, was, pile, ...fold } = step;
+  if (!step.heldUV || step.planeNormal || (step.type !== 'valley' && step.type !== 'mountain') || !isFlatPaper(baseState.faces)) return null;
+  const other = pile ? { ...fold, layerScope: step.type === 'mountain' ? 'bottom' : 'top' } : { ...fold, layerScope: 'all', pile: true };
+  const lifted = (made) => {
+    const { blocked, evaluate } = compilePlanarStep(baseState, made);
+    return blocked ? 0 : poseOf(evaluate, 1).reduce((sum, f) => (f.moving ? sum + polyArea3D(f.pts) : sum), 0);
+  };
+  const [mine, its] = [step, other].map(lifted);
+  return its && Math.abs(mine - its) > Math.max(mine, its) * 0.08 ? other : null; // (a mere sliver more makes no difference)
+}
+
+/**
  * The crease of a fold just made, folded another way: the tip pushed in between the sheets of its flap
  * ('inside'), wrapped around them ('outside'), its pocket or pockets opened and pressed flat ('squash'), or the
  * flap slid into a pocket where it lands ('tuck'). Only ways that take the same sheets and that real
@@ -3928,7 +3961,11 @@ export function* seekFoldVariants(baseState, step) {
     }));
     yield attempt('inside', isClosed ? 'sink' : 'insideReverse');
     yield attempt('outside', 'outsideReverse');
-    if (own.size === 2) yield attempt('squash', 'squash');
+    if (own.size === 2) {
+      // Where the tip cannot open alike to both sides of where it lands, it opens over its own hinge
+      const there = attempt('squash', 'squash');
+      yield ((!there || there.compiled.isAskew) && attempt('squash', 'squash', undefined, { onHinge: true })) || there;
+    }
     if (own.size < 4 && !found.has('squash')) yield attempt('squash', 'squash', undefined, { spread: true });
   }
   // Slid into a pocket in one piece: every sheet turns the same way, and paper that lay still is under
@@ -4938,7 +4975,7 @@ function compilePlanarStepRaw(baseState, step) {
     if (step.heldUV) {
       return (step.spread ? openSleeve : openSquash)(baseState, {
         p1, axis, inward: scale(planeNormal, side), lift: step.foldDir === 'mountain' ? -1 : 1, angleDeg, seed: null, progressOf,
-        guides: [{ p1, p2, type: 'valley' }], among: sheetsOfFold(baseState.faces, step, side, p1, planeNormal),
+        guides: [{ p1, p2, type: 'valley' }], among: sheetsOfFold(baseState.faces, step, side, p1, planeNormal), onHinge: !!step.onHinge,
       }) || {
         evaluate: () => ({ faces: baseState.faces, creases: baseState.creases, guides: [] }),
         endState: clonePaperState(baseState), physicsNote: '', blocked: 'notSquash',
@@ -6190,7 +6227,8 @@ function compilePlanarStepRaw(baseState, step) {
     }
   }
 
-  const guides = [{ p1, p2, type: step.creaseType || foldType }];
+  const span = spanOnCrease(moveFaces, p1, axis, planeNormal);
+  const guides = [{ p1, p2, type: step.creaseType || foldType, ...(span ? { span } : {}) }];
   const bendPrep = hingeInfo
     ? prepareBendFrames(moveFaces, hingeInfo.origin, hingeInfo.axis, hingeInfo.rdir, hingeInfo.planeN)
     : prepareBendFrames(moveFaces, p1, axis, scale(planeNormal, side));
@@ -6354,7 +6392,21 @@ function compilePlanarStepRaw(baseState, step) {
     else if (!isFlatPaper(endState.faces) && coversStandingFlap(endState.faces) && !coversStandingFlap(baseState.faces)) blocked = 'collide';
   }
 
-  return { evaluate, endState, physicsNote: eligible.physicsNote || '', blocked, movingBase, staying: stayFaces.length };
+  return { evaluate, endState, physicsNote: eligible.physicsNote || '', blocked, movingBase, staying: stayFaces.length, span };
+}
+
+/** From where to where a crease runs over the paper that turns about it; other paper on the same line is not folded. */
+function spanOnCrease(moving, origin, axis, normal) {
+  let from = Infinity, to = -Infinity;
+  for (const { pts } of moving) {
+    for (const p of pts) {
+      const d = sub(p, origin);
+      if (Math.abs(dot(d, normal)) > 1e-4) continue;
+      from = Math.min(from, dot(d, axis));
+      to = Math.max(to, dot(d, axis));
+    }
+  }
+  return to - from > 1e-3 ? [from, to].map(at => add(origin, scale(axis, at))) : null;
 }
 
 // ---------------------------------------------------------------------------

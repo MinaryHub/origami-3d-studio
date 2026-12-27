@@ -855,11 +855,16 @@ export function placeBesidePaper(sheets, { w, h }, at, { left, right, top, botto
  * Topological plane-aware painter's sort (back-to-front).
  * Uses exact 2D SAT overlap filtering + parallel-layer priority + camera-space plane tests.
  */
-/** A crease is a line on paper: what of s1-s2 runs over the sheets drawn, and a little beyond. */
-export function lineOverSheets(s1, s2, sheets, beyond = 12) {
+/** A crease is a line on paper: what of s1-s2 runs over the sheets drawn, or over the `span` that is folded, and a little beyond. */
+export function lineOverSheets(s1, s2, sheets, beyond = 12, span = null) {
   const dx = s2.x - s1.x, dy = s2.y - s1.y, L = Math.hypot(dx, dy);
   let lo = 1, hi = 0;
-  for (const { scrPts } of sheets) {
+  for (const q of span || []) {
+    const k = ((q.x - s1.x) * dx + (q.y - s1.y) * dy) / (L * L || 1);
+    lo = Math.min(lo, k);
+    hi = Math.max(hi, k);
+  }
+  for (const { scrPts } of span ? [] : sheets) {
     scrPts.forEach((a, i) => {
       const b = scrPts[(i + 1) % scrPts.length], ex = b.x - a.x, ey = b.y - a.y, det = dx * ey - dy * ex;
       const across = ((a.x - s1.x) * dy - (a.y - s1.y) * dx) / det;
@@ -3352,13 +3357,14 @@ export function renderOrigami3D(ctx, width, height, frameData, options = {}) {
   }
 
   // 5. Active Fold Guide Lines (Yoshizawa-Randlett: blue dashed = valley, red dash-dot = mountain)
+  const spanOnScreen = ({ span }) => span?.map(p => projectPoint(worldToCamera(p, cam), width, height));
   if (showGuides && frameData?.guides && frameData.guides.length > 0) {
     ctx.save();
     for (const g of frameData.guides) {
       const cp1 = worldToCamera(g.p1, cam);
       const cp2 = worldToCamera(g.p2, cam);
       if (cp1.z <= 0.1 || cp2.z <= 0.1) continue;
-      const [s1, s2] = lineOverSheets(projectPoint(cp1, width, height), projectPoint(cp2, width, height), paperItems);
+      const [s1, s2] = lineOverSheets(projectPoint(cp1, width, height), projectPoint(cp2, width, height), paperItems, 12, spanOnScreen(g));
       if (g.type === 'cut') {
         ctx.beginPath();
         ctx.setLineDash([9, 4]);
@@ -4203,8 +4209,8 @@ function drawFreeStudioOverlay(ctx, width, height, cam, overlay, isDark, layerTh
       // Dashed fold crease line(s) along perpendicular bisector (+ optional mirror crease!)
       const drawCreasePair = (cr, alpha = 1) => {
         if (!cr) return;
-        const ends = [cr.p1, cr.p2].map(p => projectPoint(worldToCamera(p, cam), width, height));
-        const [c1, c2] = lineOverSheets(...ends, cam.paperItems || [], 18);
+        const [ends, span] = [[cr.p1, cr.p2], cr.span].map(line => line?.map(p => projectPoint(worldToCamera(p, cam), width, height)));
+        const [c1, c2] = lineOverSheets(...ends, cam.paperItems || [], 18, span);
         ctx.save();
         ctx.globalAlpha = alpha * 0.75;
         ctx.beginPath();

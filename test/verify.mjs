@@ -1,6 +1,6 @@
 import fs from 'fs';
 import { ORIGAMI_CATALOG } from '../src/kinematicModels.js';
-import { compilePlanarTimeline, compactLayers, computeSnapPoints, computeAngleBisectorTargets, getScaleTicks, analyzeLineFoldSides, compilePlanarStep, createInitialPaper, estimateBendRadius, bendTipOffset, paperAreaBySide, suggestGrabLayer, analyzeGrabPoint, findUnfoldTargetForUV,
+import { compilePlanarTimeline, compactLayers, computeSnapPoints, computeAngleBisectorTargets, getScaleTicks, analyzeLineFoldSides, compilePlanarStep, foldWithPile, createInitialPaper, estimateBendRadius, bendTipOffset, paperAreaBySide, suggestGrabLayer, analyzeGrabPoint, findUnfoldTargetForUV,
   findHeldFace, reachPinchedPaper, limitFoldReach, sheetsLiftedWith, sheetsBoundTo, paperPassesThroughItself, coversStandingFlap, stackOrderBroken, listSheetsAt, sheetAndCovers, withoutStep, foldedLast, stepsWithout, stepsWith, sheetsOverlap, isFlatPaper,
   bodiesAtTip, bodiesBeside, closeStackRules, foldVariants, ridgesOfSheet, wanderingCreases, tipAxis, otherPlies, endOfBox } from '../src/planarEngine.js';
 import { localizeModel } from '../src/i18n.js';
@@ -5293,6 +5293,58 @@ console.log('\n=== 60. What Lies in Front Is Seen in Front ===');
   const slim = drawn.filter(c => c[0]?.length === 4 && size(c[0]) > 1000 && c[0].some((q, k) => { const r = c[0][(k + 1) % 4]; return Math.hypot(q.x - r.x, q.y - r.y) < 2; }));
   assert(slim.length > 0 && slim.every(c => c.length > 1), `60d: a sheet with a cut tip is drawn the thorough way (${slim.map(c => c.length)})`);
   console.log(`  [OK] ${looked} spots of paper on its way show the sheet that is in front`);
+}
+
+console.log('\nTest Group 61: Only What the Hand Holds Is Folded');
+{
+  // A cat's head: the peak between the ears is two sheets, and the tips of the ears are higher up
+  const ear = [[0.238232545, 0.200325206], [-2.441018099, 1.31010716]];
+  const cat = compilePlanarTimeline({ width: 2, height: 2 }, [
+    { type: 'rotate', angleDeg: 45 },
+    { type: 'valley', p1: [1.45, 0], p2: [-1.45, 0], side: 1, angleDeg: 180, layerScope: 'all' },
+    { type: 'valley', p1: ear[0], p2: ear[1], side: 1, angleDeg: 180, layerScope: 'top', heldUV: [0.01, 0.98], heldWith: [[2 / 3, 2 / 3]] },
+    { type: 'valley', p1: [-ear[1][0], ear[1][1]], p2: [-ear[0][0], ear[0][1]], side: 1, angleDeg: 180, layerScope: 'top', heldUV: [0.983, 0.006], heldWith: [[0.8, 0.56]] },
+  ]).finalState;
+  const middleOf = ({ uvs }) => [uvs.reduce((m, q) => m + q.u, 0) / uvs.length, uvs.reduce((m, q) => m + q.v, 0) / uvs.length];
+  const peak = Math.max(...cat.faces.flatMap(f => f.pts.filter(p => Math.abs(p.x) < 1e-6).map(p => p.y))), isPeak = (p) => Math.hypot(p.x, p.y - peak) < 1e-6;
+  const atPeak = cat.faces.filter(f => f.pts.some(isPeak)).sort((a, b) => b.layer - a.layer), ears = Math.max(...cat.faces.flatMap(f => f.pts.map(p => p.y)));
+  assert(atPeak.length === 2 && ears > peak + 0.05, `61: a cat with two sheets in its peak and ears that reach higher (${atPeak.length}, ${peak.toFixed(3)}, ${ears.toFixed(3)})`);
+  const lineAt = (q) => ({ type: 'valley', foldDir: 'valley', p1: [-1.4, peak - q], p2: [1.4, peak - q], side: 1, angleDeg: 180 });
+  const c = middleOf(atPeak[0]), at = atPeak[0].uvs[atPeak[0].pts.findIndex(isPeak)];
+  const heldUV = [at.u + (c[0] - at.u) * 0.03, at.v + (c[1] - at.v) * 0.03];
+  const lifted = (step) => { const fold = compilePlanarStep(cat, step); return { fold, moved: fold.evaluate(1, { progress: 1, bend: false }).faces.filter(f => f.moving) }; };
+  const beside = (moved) => moved.filter(f => f.pts.some(p => Math.abs(p.x) > 0.5)).length;
+
+  const all = lifted({ ...lineAt(0.12), layerScope: 'all' }), pile = lifted({ ...lineAt(0.12), layerScope: 'all', heldUV, pile: true }), front = lifted({ ...lineAt(0.12), layerScope: 'top', heldUV });
+  assert([all, pile, front].every(({ fold }) => !fold.blocked), '61a: all three folds are possible');
+  assert(beside(all.moved) >= 2 && beside(pile.moved) === 0 && pile.moved.length === 2, `61a: the hand on the peak folds its two sheets and leaves the ears alone (${beside(all.moved)}, ${beside(pile.moved)}, ${pile.moved.length})`);
+  assert(front.moved.length === 1 && beside(front.moved) === 0, `61a: … or only the one in front (${front.moved.length})`);
+  const low = lifted({ ...lineAt(1.1), layerScope: 'all', heldUV, pile: true });
+  assert(!low.fold.blocked && beside(low.moved) >= 2, '61b: pulled down as far as the ears hang on it, they come along');
+
+  // The choice after the fold, there and back
+  const more = foldWithPile(cat, { ...lineAt(0.12), layerScope: 'top', heldUV, targetLayer: 0.5, seedPoint: [0.9, 0.9] }), less = foldWithPile(cat, more);
+  assert(more?.pile && more.layerScope === 'all' && !('targetLayer' in more) && lifted(more).moved.length === 2, '61c: the other sheet of the tip can be taken along afterwards');
+  assert(less && !less.pile && less.layerScope === 'top' && lifted(less).moved.length === 1, '61c: … and be left out again');
+  const flat = createInitialPaper(2, 2), alone = { type: 'valley', p1: [1.5, 0.5], p2: [0.5, 1.5], side: -1, angleDeg: 180, layerScope: 'all', heldUV: [0.99, 0.99], pile: true };
+  assert(!compilePlanarStep(flat, alone).blocked && foldWithPile(flat, alone) === null && foldWithPile(cat, { ...lineAt(0.12), layerScope: 'all' }) === null, '61c: no choice where there is one sheet, or nobody knows which one was held');
+
+  // The line is drawn where the paper is folded, not across the ears
+  const len = ({ span }) => Math.hypot(span[1].x - span[0].x, span[1].y - span[0].y);
+  assert(Math.abs(len(pile.fold) - 0.24) < 1e-3 && len(all.fold) > 1, `61d: the crease is as long as the paper that turns about it (${len(pile.fold).toFixed(3)}, ${len(all.fold).toFixed(3)})`);
+  const [a, b] = lineOverSheets({ x: 0, y: 50 }, { x: 400, y: 50 }, [{ scrPts: [{ x: 10, y: 0 }, { x: 390, y: 0 }, { x: 390, y: 99 }, { x: 10, y: 99 }] }], 12, [{ x: 150, y: 50 }, { x: 250, y: 50 }]);
+  assert(Math.abs(a.x - 138) < 1e-6 && Math.abs(b.x - 262) < 1e-6, `61d: … and drawn a little beyond that (${a.x}, ${b.x})`);
+
+  // The end of a doubled strip folded over: opened, it becomes the roof of a house, alike on both sides of its crease
+  const strip = compilePlanarTimeline({ width: 2, height: 2 }, [{ type: 'valley', p1: [-1.4, 0], p2: [1.4, 0], side: 1, angleDeg: 180, layerScope: 'all' }]).finalState;
+  const end = { type: 'valley', p1: [0.5, 0.5], p2: [0.5, -1.5], side: 1, angleDeg: 180, layerScope: 'top', heldUV: [0.99, 0.75], heldWith: [[0.625, 0.25]] };
+  const roof = foldVariants(strip, end).find(v => v.way === 'squash'), eaves = roof?.compiled.endState.faces.filter(f => f.pts.length === 3);
+  assert(roof && roof.step.onHinge && !compilePlanarStep(strip, roof.step).blocked, '61e: the flap can be opened over its own crease');
+  assert(eaves?.length === 2 && eaves.every(f => f.pts.some(p => Math.hypot(p.x - 0.5, p.y) < 1e-6) && f.pts.some(p => Math.hypot(p.x - 0.5, p.y + 0.5) < 1e-6)) && [0, 1].every(x => eaves.some(f => f.pts.some(p => Math.hypot(p.x - x, p.y + 0.5) < 1e-6))),
+    `61e: … and lies there as a roof with its ridge on the crease (${eaves?.map(f => f.pts.map(p => `${p.x.toFixed(2)},${p.y.toFixed(2)}`).join(' ')).join(' | ')})`);
+  const narrow = { ...end, p1: [0.25, 0.25], p2: [1.25, -0.75], heldUV: [0.99, 0.51], heldWith: [[0.99, 0.49]] }, there = foldVariants(strip, narrow).find(v => v.way === 'squash');
+  assert(there && !there.step.onHinge, '61e: where the tip opens alike around the place it was taken to, it still does');
+  console.log('  [OK] The pile between the fingers is folded, and nothing beside it');
 }
 
 console.log(`\nSUMMARY: ${passed} passed, ${failed} failed`);

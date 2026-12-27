@@ -6,7 +6,7 @@
 // ============================================================================
 
 import { buildCamera, focalPixels, turnFlat, v3, add, sub, scale, dot, cross, norm, dist, polyNormal, polyCentroid, polyArea3D, screenToPlane, worldToCamera, projectPoint, splitPolygonByPlane } from './math3d.js';
-import { BEND_FACE_BUDGET, compilePlanarTimeline, compilePlanarStep, computeSnapPoints, computeAngleBisectorTargets, getScaleTicks, analyzeLineFoldSides, createInitialPaper, paperAreaBySide, findHeldFace, reachPinchedPaper, foldsAsFarAs, sheetsLiftedWith, bodiesAtTip, bodiesBeside, tipAxis, wanderingCreases, sheetsBoundTo, seekFoldVariants, isFlatPaper, analyzeGrabPoint, suggestGrabLayer, listSheetsAt, sheetAndCovers, sheetsOverlap, findUnfoldTargetForUV, uvPolyCentroid, withoutStep, foldedLast, stepsWithout, stepsWith, ridgesOfSheet, otherPlies, endOfBox } from './planarEngine.js';
+import { BEND_FACE_BUDGET, compilePlanarTimeline, compilePlanarStep, computeSnapPoints, computeAngleBisectorTargets, getScaleTicks, analyzeLineFoldSides, createInitialPaper, paperAreaBySide, findHeldFace, reachPinchedPaper, foldsAsFarAs, sheetsLiftedWith, bodiesAtTip, bodiesBeside, tipAxis, wanderingCreases, sheetsBoundTo, seekFoldVariants, foldWithPile, isFlatPaper, analyzeGrabPoint, suggestGrabLayer, listSheetsAt, sheetAndCovers, sheetsOverlap, findUnfoldTargetForUV, uvPolyCentroid, withoutStep, foldedLast, stepsWithout, stepsWith, ridgesOfSheet, otherPlies, endOfBox } from './planarEngine.js';
 import { ORIGAMI_CATALOG, PAPER_PRESETS } from './kinematicModels.js';
 import { renderOrigami3D, sheetsOverlap2D, drawDragBadge, renderCreasePattern2D, computeLayerThick, isScreenPointOccluded, distToSegmentSq2D, pick3DCreaseAtPoint, PAPER_PATTERNS } from './renderer3d.js';
 import { GifEncoder, createGifWorker } from './gifEncoder.js';
@@ -96,7 +96,8 @@ export function initOrigamiStudio() {
     freeInteractMode: 'hand', // 'hand' | 'smart' (draw line) | 'line' | 'drag' | 'orbit' | 'cut'
     handFlapAction: 'swing', // pulling a folded flap: 'swing' it on its crease | 'crease' it anew
     freeAngle: 180,
-    freeLayerScope: 'all', // 'all' | 'top' | 'bottom'
+    freeLayerScope: 'all', // 'all' | 'top' | 'bottom' (for the tools; a hand takes the sheet in front, or all of them:)
+    handTakesPile: false,
     freePleatOffset: 0.25,
     freeMirror: false,
     lineScaleMode: 'tenth', // 'tenth' (10%) | 'third' (1/3·1/6) | 'eighth' (1/4·1/8)
@@ -1669,7 +1670,7 @@ export function initOrigamiStudio() {
   let creaseRubPending = null;
   let handPending = null; // finger is down on an edge / ridge but has not committed to a motion yet
   let fanWait = null; // the pointer rests on stacked paper: its handles spread out in a moment
-  let fanHintDue = false, fanHintShown = false, slideHintShown = false, wayHintShown = false, flickHintShown = false;
+  let fanHintDue = false, pileHintShown = false, fanHintShown = false, slideHintShown = false, wayHintShown = false, flickHintShown = false;
   const stepVeils = new WeakMap();
   let handTurn = null; // the sheet is being turned in the hands
   let handTrail = []; // where the hand has been since it came down a moment ago
@@ -3644,14 +3645,12 @@ export function initOrigamiStudio() {
     const sign = step.type === 'mountain' ? -1 : 1;
     if (sign !== (isViewingBackSide() ? -1 : 1)) return null;
     if (!stepVeils.has(compiled)) {
-      const faces = (i ? state.compiledPlanar.compiledSteps[i - 1].endState : state.compiledPlanar.initState).faces;
-      const held = findHeldFace(faces, step.heldUV);
-      const end = compiled.endState.faces;
-      const stays = (j) => faces[j].pts.every((p, v) => {
-        const q = materialPointAt(end, faces[j].uvs[v], 1e-3);
-        return q && Math.hypot(p.x - q.x, p.y - q.y) < 0.01;
+      // (what lies in front of the paper that moves, where it sets out from or where it goes)
+      const hiding = [0, 1].flatMap(progress => {
+        const { faces } = compiled.evaluate(progress, { progress, bend: false }), goes = faces.filter(f => f.moving);
+        return faces.filter(g => !g.moving && goes.some(f => ((g.layer || 0) - (f.layer || 0)) * sign > 0.05 && sheetsOverlap(f.pts, g.pts)));
       });
-      stepVeils.set(compiled, held < 0 ? null : sheetAndCovers(faces, held, sign).covers.filter(stays).map(j => faces[j].uvs));
+      stepVeils.set(compiled, hiding.map(f => f.uvs));
     }
     return stepVeils.get(compiled);
   }
@@ -5656,6 +5655,9 @@ export function initOrigamiStudio() {
     if (picked) effUiScope = 'top';
     const heldUV = isPlainFold && !mirror && state.dragPickedFaceUV && (tilt || effUiScope !== 'all')
       ? [state.dragPickedFaceUV.u, state.dragPickedFaceUV.v] : null;
+    // Whatever lies between the fingers goes along, but not what the same line crosses elsewhere
+    const uvInHand = state.dragPickedFaceUV, pile = isPlainFold && !mirror && !tilt && effUiScope === 'all' && uvInHand
+      && isHandMode() && (!slid || slid.step.pile) && isFlatPaper(faces) ? [uvInHand.u, uvInHand.v] : null;
     // A flap folded away from the viewer goes behind the whole model, unless paper lies right behind it
     const goesBehind = heldUV && !tilt && uiDir === 'mountain' && effUiScope === 'top' && isClearBehind(faces, fold);
     const worldScope = picked?.veil.length ? (worldDir === 'mountain' ? 'top' : 'bottom')
@@ -5702,6 +5704,9 @@ export function initOrigamiStudio() {
       if (heldUV) {
         built.step.heldUV = heldUV;
         if (state.dragSheets?.length) built.step.heldWith = state.dragSheets;
+      } else if (pile) {
+        const also = (state.dragLegs?.also || []).map(i => uvPolyCentroid(faces[i].uvs)).map(q => [q.u, q.v]);
+        Object.assign(built.step, { heldUV: pile, pile: true, ...(also.length ? { heldWith: also } : {}) });
       }
       if (tilt) built.step.planeNormal = [leftNormal.x, leftNormal.y, leftNormal.z];
       return { ...built, p1, p2, reach, landing: sub(S, scale(f.u, reach * 2)) };
@@ -5796,7 +5801,7 @@ export function initOrigamiStudio() {
 
     // Work it out again only when the hand asked for another crease (lift easing re-runs this every frame)
     const key = [worldTool, worldDir, worldScope, mirror, foldAngle, state.freePleatOffset,
-      state.dragPickedLayer ?? '', heldUV || '', seedPoint || '', ...[fold.foot.x, fold.foot.y, fold.foot.z || 0, fold.u.x, fold.u.y, fold.u.z || 0].map(v => v.toFixed(4))].join('|');
+      state.dragPickedLayer ?? '', heldUV || pile || '', seedPoint || '', ...[fold.foot.x, fold.foot.y, fold.foot.z || 0, fold.u.x, fold.u.y, fold.u.z || 0].map(v => v.toFixed(4))].join('|');
     // A crease that was to click into place turns out to be out of reach: another place close by may be
     // meant, or the paper follows the bare finger. That place is not tried again before the paper has moved on
     const isSnapped = !!(snapTarget || angSnap), isOut = () => {
@@ -6035,7 +6040,7 @@ export function initOrigamiStudio() {
     const placed = state.dragPlaced;
     if (slid && !slid.aside && placed.limited && placed.shortPx > 28 && !state.settle && foldsAnewInstead(sx, sy, w, h, placed.shortPx)) return;
     state.dragCurrent = placed.landing;
-    state.dragCrease = { p1: placed.p1, p2: placed.p2 };
+    state.dragCrease = { p1: placed.p1, p2: placed.p2, span: placed.mirrorCrease ? null : state.dragLiveCompiled.span };
     state.dragMirrorCrease = placed.mirrorCrease;
     state.dragLiveStep = placed.step;
     state.dragLimited = placed.limited;
@@ -6119,6 +6124,7 @@ export function initOrigamiStudio() {
   // ---------------------------------------------------------------------------
   function clipCreaseToPaper(cr, faces) {
     if (!cr || !faces || !faces.length) return null;
+    if (cr.span) return { p1: cr.span[0], p2: cr.span[1] };
     const N = 90;
     let first = -1, last = -1;
     for (let i = 0; i <= N; i++) {
@@ -6492,9 +6498,12 @@ export function initOrigamiStudio() {
             standsAs.set(state.freeSteps[state.freeSteps.length - 1], stands);
             updateFreeContextBar();
           }
-          if (added !== false && fanHintDue && !fanHintShown) {
-            fanHintShown = true;
-            showToast(t(withFinger() ? 'toastSheetPickTouch' : 'toastSheetPick'), 3600);
+          // (that there were more sheets is worth a word only if some stayed behind)
+          const last = state.freeSteps.length - 1, isStackSplit = () => !state.freeSteps[last].pile && !!foldWithPile(sheetBefore(last), state.freeSteps[last]);
+          if (added !== false && fanHintDue && !fanHintShown && isStackSplit()) {
+            showToast(t(!pileHintShown ? 'toastFrontFolded' : withFinger() ? 'toastSheetPickTouch' : 'toastSheetPick'), 3600);
+            fanHintShown = pileHintShown;
+            pileHintShown = true;
           } else if (added !== false && byEye && !slideHintShown) {
             slideHintShown = true;
             showToast(t('toastSlideHint'), 4200);
@@ -7844,11 +7853,12 @@ export function initOrigamiStudio() {
       const ridges = ridgesNear(getSpringyRidges(w, h), x, y, withFinger() ? 34 : 24);
       const chosen = preferPicked(grab);
       if (chosen && chosen !== 'all') grab = chosen;
+      const all = chosen ? chosen === 'all' : state.handTakesPile && !!grab?.face && isStackedGrabPoint(grab.pt, grab.snap) && !isOnePieceAt(grab.pt);
       if (grab || ridges.length) {
         gestureMode = 'hand-pending';
-        handPending = { grab, ridges: chosen ? [] : ridges, sx: x, sy: y, forceAll: chosen === 'all', chosen };
+        handPending = { grab, ridges: chosen ? [] : ridges, sx: x, sy: y, forceAll: all, chosen };
         if (grab?.face) lookAtFoldOf(grab);
-        if (grab && !chosen) maybeArmStackHold(e, x, y, grab.pt, grab.snap, true);
+        if (grab && !chosen && !all) maybeArmStackHold(e, x, y, grab.pt, grab.snap, true);
         canvas.style.cursor = grab ? 'grabbing' : 'pointer';
         return;
       }
@@ -9478,6 +9488,62 @@ export function initOrigamiStudio() {
     return null;
   }
 
+  const pilesKnown = new WeakMap(); // last step -> { base, other }
+
+  /**
+   * The fold just made with all the sheets at its tip, if only those in front came along, or the other way round.
+   * Null where there is no choice; worked out in a quiet moment, too.
+   */
+  function otherPileOfLast() {
+    const index = state.freeSteps.length - 1, step = state.freeSteps[index], cp = state.compiledPlanar;
+    if (!step?.heldUV || step.way || step.pull || shownSteps() !== index + 1 || cp?.compiledSteps.length !== index + 1) return null;
+    const base = sheetBefore(index), known = pilesKnown.get(step);
+    if (known && known.base === base) return known.other;
+    const now = { base, other: null };
+    pilesKnown.set(step, now);
+    const look = () => {
+      if (state.freeSteps[index] !== step || state.compiledPlanar !== cp) { pilesKnown.delete(step); return; }
+      if (activePointers.size) { setTimeout(look, 200); return; }
+      const other = foldWithPile(base, step);
+      if (!other) return;
+      now.other = renamedPile(other);
+      updateFreeContextBar();
+    };
+    setTimeout(look, 30);
+    return null;
+  }
+
+  /** "Valley Fold · Front sheet only · 45° Fold" becomes "Valley Fold · All together · 45° Fold", and back. */
+  function renamedPile(step) {
+    const named = { ...step };
+    for (const key of ['label', 'labelEn', 'labelKo']) {
+      if (!step[key]) continue;
+      const words = UI_STRINGS[/[가-힣]/.test(step[key]) ? 'ko' : 'en'], { autoFlapLabel: one, dragAllLayersLabel: all } = words;
+      const which = [one, all, ...Array.from({ length: 24 }, (_, i) => [words.sheetOnlyLabel(i + 1), words.sheetJoinedLabel(i + 1)]).flat()];
+      const [tool, ...more] = step[key].split(' · ').filter(part => !which.includes(part));
+      named[key] = [tool, step.pile ? all : one, ...more].join(' · ');
+    }
+    return named;
+  }
+
+  /** The other sheets that lie at the tip go along after all, or only the one in front does. */
+  function foldLastWithPile() {
+    const index = state.freeSteps.length - 1, before = state.freeSteps[index], other = otherPileOfLast();
+    if (!other) return;
+    clearUnpressedSpringback();
+    if (!changeLastStep(index, (step) => {
+      for (const key of Object.keys(step)) delete step[key];
+      Object.assign(step, JSON.parse(JSON.stringify(other)));
+    }, t(other.pile ? 'toastPileAll' : 'toastPileOne'))) return;
+    const { was: _, ...back } = before;
+    pilesKnown.set(state.freeSteps[index], { base: sheetBefore(index), other: back });
+    paperAudio.rustle(0.6);
+    triggerHaptic(10);
+    state.playPos = index + 0.22; // (seen from where the tip still stands up a little, as with the other ways)
+    state.playing = true;
+    syncUI();
+  }
+
   /** The tip that was just folded over goes in between its sheets instead, or around them ... */
   function foldLastAnotherWay(way) {
     const index = state.freeSteps.length - 1, list = waysOfLastFold(), to = list?.find(v => v.way === way)?.step;
@@ -9590,7 +9656,10 @@ export function initOrigamiStudio() {
         return;
       }
       step.layerScope = nextScope;
-      if (nextScope === 'all') delete step.targetLayer;
+      delete step.pile;
+      if (nextScope !== 'all') return;
+      delete step.targetLayer;
+      if (step.heldUV && !step.planeNormal) step.pile = true;
     }, t('toastStepScopeToggled', nextScope === 'all'));
   }
 
@@ -9624,6 +9693,7 @@ export function initOrigamiStudio() {
     petal: '<path d="M12 3 5 12l7 9 7-9z"/><path d="M5 12h14"/>',
     tuck: '<path d="M2 6h13M2 18h20"/><path d="M20 12H7m4-4-4 4 4 4"/>',
     stand: '<path d="M2 20h20M12 20V4"/><path d="m8 8 4-4 4 4"/>',
+    pile: '<path d="M2 18h13a6.5 6.5 0 0 0 0-13H8"/><path d="M2 14h13a2.5 2.5 0 0 0 0-5H8"/>',
   }).map(([k, d]) => [k, `<svg class="way-svg" viewBox="0 0 24 24" aria-hidden="true">${d}</svg>`]));
 
   let lastCtxBarSig = '';
@@ -9664,22 +9734,24 @@ export function initOrigamiStudio() {
     if (isHandMode()) {
       const canSwing = (state.compiledPlanar?.activeFoldCount || 0) > 0;
       const armedPre = state.freeTool === 'precrease';
-      const stands = standInsteadOfLast(), ways = waysOfLastFold() || (stands && [{ way: '' }]);
+      const stands = standInsteadOfLast(), ways = waysOfLastFold() || (stands && [{ way: '' }]), other = otherPileOfLast();
       if (!canSwing && !armedPre) {
         bar.style.display = 'none';
         syncPressCreaseButton();
         return;
       }
       bar.style.display = 'flex';
-      const sig = `hand:${state.lang}:${canSwing ? 1 : 0}:${hasSpringback ? 1 : 0}:${armedPre ? 1 : 0}:${ways ? ways.map(v => v.way).join('+') : ''}:${stands ? stands.deg : ''}`;
+      const sig = `hand:${state.lang}:${canSwing ? 1 : 0}:${hasSpringback ? 1 : 0}:${armedPre ? 1 : 0}:${ways ? ways.map(v => v.way).join('+') : ''}:${stands ? stands.deg : ''}:${other ? 1 : 0}`;
       if (sig !== lastCtxBarSig) {
         lastCtxBarSig = sig;
         const chips = (ways || []).map(({ way }) => `
             <button class="ctx-chip" data-ctx-way="${way}" title="${t('foldWayTitles')[way || 'plain']}">${FOLD_WAY_ICONS[way || 'plain']}${t('foldWayNames')[way || 'plain']}</button>`);
         if (stands) chips.splice(1, 0, `
             <button class="ctx-chip" data-ctx-stand="${stands.deg}" title="${t('standInsteadTitle')}">${FOLD_WAY_ICONS.stand}${t('handStandLabel', stands.deg)}</button>`);
+        if (other) chips.unshift(`
+            <button class="ctx-chip" data-ctx-pile="1" title="${t('pileTitle')}">${FOLD_WAY_ICONS.pile}${t('pileAll')}</button>${chips.length ? '<span class="ctx-sep"></span>' : ''}`);
         bar.innerHTML = `
-          ${ways ? `<span class="ctx-ways" role="group" aria-label="${t('foldWaysTitle')}"><span class="ctx-lbl">${t('foldWaysTitle')}</span>${chips.join('')}</span><span class="ctx-sep"></span>` : ''}
+          ${chips.length ? `<span class="ctx-ways" role="group" aria-label="${t('foldWaysTitle')}"><span class="ctx-lbl">${t('foldWaysTitle')}</span>${chips.join('')}</span><span class="ctx-sep"></span>` : ''}
           ${canSwing ? `
             <button class="ctx-chip" data-ctx-flap="swing" title="${t('handFlapSwingTitle')}">${t('handFlapSwing')}</button>
             <button class="ctx-chip" data-ctx-flap="crease" title="${t('handFlapCreaseTitle')}">${t('handFlapCrease')}</button>` : ''}
@@ -9689,6 +9761,11 @@ export function initOrigamiStudio() {
       }
       bar.querySelectorAll('[data-ctx-way]').forEach(b => {
         const on = b.dataset.ctxWay === wayOfFold(state.freeSteps[state.freeSteps.length - 1]);
+        b.classList.toggle('active', on);
+        b.setAttribute('aria-pressed', String(on));
+      });
+      bar.querySelectorAll('[data-ctx-pile]').forEach(b => {
+        const on = !!state.freeSteps[state.freeSteps.length - 1].pile;
         b.classList.toggle('active', on);
         b.setAttribute('aria-pressed', String(on));
       });
@@ -10171,10 +10248,12 @@ export function initOrigamiStudio() {
     }
     const qLayer = $('qbtn-layer');
     if (qLayer) {
-      const sc = state.freeLayerScope;
-      const showLayerBtn = state.mode === 'free' && (getCurrentMaxStackLayers() >= 2 || sc !== 'all');
+      // The hand takes the sheet in front unless told otherwise, a tool folds all of them
+      const inHand = isHandMode(), sc = inHand ? (state.handTakesPile ? 'all' : 'top') : state.freeLayerScope, usual = inHand ? 'top' : 'all';
+      const showLayerBtn = state.mode === 'free' && (getCurrentMaxStackLayers() >= 2 || sc !== usual);
       qLayer.style.display = showLayerBtn ? '' : 'none';
-      qLayer.classList.toggle('active-layer', sc !== 'all');
+      qLayer.classList.toggle('active-layer', sc !== usual);
+      qLayer.title = t(inHand ? 'quickPileTitle' : 'quickLayerTitle');
       const svg = qLayer.querySelector('.q-layer-svg');
       if (svg) {
         svg.innerHTML = sc === 'all'
@@ -10184,7 +10263,7 @@ export function initOrigamiStudio() {
             : '<path d="M12 5 3 10l9 5 9-5-9-5Z" opacity="0.35"/><path d="m3 15 9 5 9-5" fill="currentColor" fill-opacity="0.22"/>';
       }
       const lbl = $('qbtn-layer-lbl');
-      if (lbl) lbl.textContent = sc === 'all' ? t('quickLayerAll') : sc === 'top' ? t('quickLayerOne') : t('quickLayerBack');
+      if (lbl) lbl.textContent = t(inHand ? (sc === 'all' ? 'pileAll' : 'pileOne') : sc === 'all' ? 'quickLayerAll' : sc === 'top' ? 'quickLayerOne' : 'quickLayerBack');
     }
     if ($('qbtn-mirror')) {
       $('qbtn-mirror').classList.toggle('active-mirror', state.freeMirror);
@@ -12251,6 +12330,8 @@ export function initOrigamiStudio() {
       if (!chip) return;
       if (chip.dataset.ctxPressCrease) {
         pressUnpressedCrease();
+      } else if (chip.dataset.ctxPile) {
+        foldLastWithPile();
       } else if (chip.dataset.ctxWay !== undefined) {
         foldLastAnotherWay(chip.dataset.ctxWay);
       } else if (chip.dataset.ctxStand !== undefined) {
@@ -12315,6 +12396,14 @@ export function initOrigamiStudio() {
     }
   }
   function toggleSingleFlapScope() {
+    if (isHandMode()) {
+      state.handTakesPile = !state.handTakesPile;
+      closeSheetFan();
+      syncQuickRail();
+      updateFreeBanner();
+      showToast(t(state.handTakesPile ? 'toastHandPile' : 'toastHandFront'), 2600);
+      return;
+    }
     setLayerScope(state.freeLayerScope === 'all' ? 'top' : 'all', true);
   }
   $('layer-all').addEventListener('click', () => setLayerScope('all'));
