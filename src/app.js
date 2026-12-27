@@ -1245,14 +1245,16 @@ export function initOrigamiStudio() {
   const passing = { showAt: null };
   function letPass(showAt, from, to, dur) {
     if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
-    const { mode, selectedId, compiledPlanar } = state;
+    const { mode, selectedId, compiledPlanar, unpressedSpringback: spring } = state;
+    if (spring) glide.kind = 'back'; // (a springy fold stands up a little yet)
     Object.assign(passing, { showAt, from, to, since: performance.now(), dur: dur * Math.abs(to - from) * 1000, of: { mode, selectedId, compiledPlanar } });
   }
 
   /** The last fold lies otherwise now: the paper glides there, or is folded once more if it went over another way. */
   function showOtherWay(isAnew) {
-    const n = state.playPos;
-    glide.kind = 'back';
+    const n = state.playPos, now = performance.now();
+    if (now - glide.asked > 200) glide.kind = 'back'; // (while a slider is drawn the paper keeps up with it)
+    glide.asked = now;
     if (isAnew && n > 0) letPass(evaluateAtPos, n - 0.75, n, 0.8);
   }
 
@@ -2040,7 +2042,7 @@ export function initOrigamiStudio() {
       showToast(t(back.at === undefined ? 'toastNewSheetRestored' : 'toastLaterBack'), 1800);
       return;
     }
-    const { freeSteps: { length: n }, playPos, compiledPlanar } = state;
+    const { freeSteps: { length: n }, playPos, compiledPlanar, unpressedSpringback: spring } = state;
     if (n === 0) return;
     const gone = state.freeSteps.pop();
     state.freeRedo.push(gone);
@@ -2055,8 +2057,11 @@ export function initOrigamiStudio() {
     state.playing = false;
     state.playPos = state.freeSteps.length;
     const made = playPos > n - 0.01 && compiledPlanar?.compiledSteps?.[n - 1];
-    if (gone.was) showOtherWay(gone.was.type !== gone.type || gone.was.way !== gone.way);
-    else if (made && !made.blocked && gone.type !== 'precrease' && !gone.isPrecrease) letPass((p) => made.evaluate(p, getPhysicsEvalOpts()), 1, 0, 0.35);
+    if (gone.was) showOtherWay(gone.was.at === undefined && (gone.was.type !== gone.type || gone.was.way !== gone.way));
+    else if (made && !made.blocked && gone.type !== 'precrease' && !gone.isPrecrease) {
+      letPass((p) => made.evaluate(p, getPhysicsEvalOpts()), 1, 0, 0.35);
+      if (spring) glide.kind = 'back';
+    }
     saveFreeDraft();
     syncUI();
   }
@@ -10777,7 +10782,7 @@ export function initOrigamiStudio() {
    * When the paper in the hand clicks into place or turns into another fold it gets there in a moment, not at
    * once: nothing jumps under the finger. Returns the frame to be shown instead of this one.
    */
-  const glide = { kind: '', spot: null, hand: null, shown: null, from: null, at: 0, dur: 0 };
+  const glide = { kind: '', spot: null, hand: null, shown: null, from: null, at: 0, dur: 0, asked: 0 };
   function glideThere(frame, w, h) {
     const { dragFoldActive: isHeld, dragHeldSpot: uv, dragPointer: hand, dragPlaced: made } = state, now = performance.now();
     if (!isHeld && !state.settle && !glide.kind && !glide.from) {
