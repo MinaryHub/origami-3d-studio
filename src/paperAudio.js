@@ -13,6 +13,24 @@ export function createPaperAudio(isEnabled = () => true) {
   let rustleGain = null;
   let rustleFilter = null;
   let wokenAt = -Infinity;
+  let noise = null;
+
+  /** Slightly "crinkly" noise: white noise with sparse crackle impulses. Made beforehand it does not hold up the first touch. */
+  function getReady(len = 72000) {
+    if (noise?.length >= len) return noise;
+    noise = new Float32Array(len);
+    let seed = 1337;
+    const rnd = () => {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      return seed / 4294967296;
+    };
+    for (let i = 0; i < len; i++) {
+      let v = rnd() * 2 - 1;
+      if (rnd() < 0.0035) v *= 3.2;
+      noise[i] = v * 0.6;
+    }
+    return noise;
+  }
 
   function ensure() {
     if (!isEnabled()) return null;
@@ -27,18 +45,7 @@ export function createPaperAudio(isEnabled = () => true) {
         master.connect(ac.destination);
         const len = Math.floor(ac.sampleRate * 1.5);
         noiseBuf = ac.createBuffer(1, len, ac.sampleRate);
-        const data = noiseBuf.getChannelData(0);
-        // Slightly "crinkly" noise: white noise with sparse crackle impulses
-        let seed = 1337;
-        const rnd = () => {
-          seed = (seed * 1664525 + 1013904223) >>> 0;
-          return seed / 4294967296;
-        };
-        for (let i = 0; i < len; i++) {
-          let v = rnd() * 2 - 1;
-          if (rnd() < 0.0035) v *= 3.2;
-          data[i] = v * 0.6;
-        }
+        noiseBuf.getChannelData(0).set(getReady(len).subarray(0, len));
       }
       if (ac.state !== 'running') ac.resume()?.catch?.(() => {});
       return ac;
@@ -96,6 +103,8 @@ export function createPaperAudio(isEnabled = () => true) {
       wokenAt = performance.now();
       ensure();
     },
+    /** The part of the work that can be done before anything is to be heard. */
+    getReady() { getReady(); },
     /** Corner pinched & lifted off the table. */
     pickup() {
       burst({ dur: 0.09, freq: 2600, q: 0.7, gain: 0.045 });

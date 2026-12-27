@@ -12,7 +12,7 @@ import { squeezeJs, squeezeCss } from '../tools/squeeze.js';
 import { createPaperAudio } from '../src/paperAudio.js';
 import { buildCreasePatternSvg, renderInstructionSheetCanvas } from '../src/studioExporters.js';
 import { extractStepPracticeGuides, matchStrokeToPracticeGuides, extractPracticeCornerHint, matchCornerDragToPracticeGuides } from '../src/practiceMode.js';
-import { PAPER_PATTERNS, computeLayerThick, renderOrigami3D, pick3DCreaseAtPoint, sheetsOverlap2D, lineOverSheets, placeBesidePaper, isScreenPointOccluded } from '../src/renderer3d.js';
+import { PAPER_PATTERNS, computeLayerThick, renderOrigami3D, pick3DCreaseAtPoint, sheetsOverlap2D, lineOverSheets, placeBesidePaper, isScreenPointOccluded, markHiddenSheets } from '../src/renderer3d.js';
 import {
   PAPER_MATERIALS, getPaperMaterial, createSpringState, stepDampedSpring, hasLanded,
   computeSpringbackDeg, applyCreaseMemoryRelief, OrigamiXPBDSolver, solveInextensibleDeform,
@@ -5107,6 +5107,44 @@ console.log('\n=== 56. Paper Is Heard From the First Fold On ===');
     if (before === undefined) delete globalThis.window; else globalThis.window = before;
   }
   console.log('  [OK] Sound wakes with the first lifted finger');
+}
+
+console.log('\n=== 57. A Thick Stack Follows the Hand as Well ===');
+{
+  // Which flaps open is found out piece by piece beforehand, or all at once when asked: the same either way
+  let looked = 0;
+  for (const { id, paper, steps } of ORIGAMI_CATALOG.filter(m => m.steps?.length > 5).slice(0, 14)) {
+    for (const n of [Math.ceil(steps.length / 2), steps.length]) {
+      const fresh = () => compilePlanarTimeline(paper || { width: 2, height: 2 }, JSON.parse(JSON.stringify(steps.slice(0, n))));
+      const tell = (t) => JSON.stringify([t.unfoldHints, t.wholeUnfoldHints].map(l => l.map(({ foldId, subFoldIdx, isTop, isWholeStack, pairs, movingUVs, swing }) => [foldId, subFoldIdx, isTop, !!isWholeStack, pairs, movingUVs, swing?.deg])));
+      const asked = fresh(), prepared = fresh(), half = fresh();
+      let pieces = 1;
+      while (prepared.prepareHints()) pieces++;
+      for (let i = 0; i < pieces / 2; i++) half.prepareHints();
+      const all = tell(asked);
+      assert(all === tell(prepared) && all === tell(half), `57a: ${id} after ${n} steps opens in the same ways`);
+      assert(!prepared.prepareHints() && !asked.prepareHints(), '57a: and nothing is left to do');
+      looked += asked.unfoldHints.length;
+    }
+  }
+  assert(looked > 30, `57a: (${looked} ways to open looked at)`);
+
+  // The finished sheet is asked for in every picture, and is the same one until it is another paper
+  const once = compilePlanarTimeline({ width: 2, height: 2 }, [{ type: 'valley', p1: [-1.5, 0], p2: [1.5, 0], side: 1, angleDeg: 180 }]);
+  const lying = (materialId) => once.evaluate(0, 1, { physics: true, materialId }).faces, kept = lying('origami');
+  assert(lying('origami') === kept, '57b: a sheet at rest is worked out once');
+  const { faces, creases } = once.finalState, asIs = (materialId) => JSON.stringify(applyCreaseMemoryRelief(faces, creases, materialId));
+  for (const id of ['foil', 'washi', 'origami']) assert(JSON.stringify(lying(id)) === asIs(id), `57b: ${id}: as it would be worked out anew`);
+
+  // What lies behind another sheet altogether is no more than its plain colour
+  const box = (x0, y0, x1, y1, over = {}) => ({ scrPts: [{ x: x0, y: y0 }, { x: x1, y: y0 }, { x: x1, y: y1 }, { x: x0, y: y1 }], minX: x0, minY: y0, maxX: x1, maxY: y1, ...over });
+  const seen = (...seq) => { markHiddenSheets(seq); return seq.map(q => (q.isShadowMarker || q.isSpine ? '-' : q.isHidden ? 'h' : 's')).join(''); };
+  assert(seen(box(10, 10, 50, 50), box(0, 0, 100, 100), box(20, 20, 30, 30)) === 'hss', '57c: hidden by what is painted later, not by what lies behind');
+  assert(seen(box(10, 10, 50, 50), box(10, 10, 50, 50)) === 'hs' && seen(box(10, 10, 51, 50), box(10, 10, 50, 50)) === 'ss', '57c: a pixel that looks out is seen');
+  assert(seen(box(10, 10, 50, 50), { isShadowMarker: true }, box(0, 0, 100, 100, { isSpine: true })) === 's--', '57c: neither a shadow nor a ridge hides a sheet');
+  const slanting = { ...box(0, 0, 100, 100), scrPts: [{ x: 50, y: 0 }, { x: 100, y: 50 }, { x: 50, y: 100 }, { x: 0, y: 50 }] };
+  assert(seen(box(5, 5, 20, 20), box(35, 35, 65, 65), slanting) === 'shs', '57c: its corners count, not the box around it');
+  console.log(`  [OK] ${looked} ways to open are known before the hand comes`);
 }
 
 console.log(`\nSUMMARY: ${passed} passed, ${failed} failed`);

@@ -754,20 +754,60 @@ function screenSpans(items) {
  * do NOT create false DAG ordering cycles.
  */
 export function sheetsOverlap2D(A, B) {
+  if (A.scrPts.length < 3 || B.scrPts.length < 3) return false;
+  const a = A.outline ||= outlineOf(A.scrPts), b = B.outline ||= outlineOf(B.scrPts);
+  return !apartAcross(a.sides, b.corners) && !apartAcross(b.sides, a.corners);
+}
+
+/** A polygon as plain rows of numbers, which is what thousands of comparisons per picture ask for: x, y, … and nx, ny, min, max, … */
+function outlineOf(pts) {
+  const sides = sidesAcross(pts), corners = new Float64Array(pts.length * 2), across = new Float64Array(sides.length * 4);
+  pts.forEach((p, i) => { corners[2 * i] = p.x; corners[2 * i + 1] = p.y; });
+  sides.forEach((s, i) => { across[4 * i] = s.nx; across[4 * i + 1] = s.ny; across[4 * i + 2] = s.min; across[4 * i + 3] = s.max; });
+  return { corners, sides: across };
+}
+
+function apartAcross(sides, corners) {
   const eps = 0.35;
-  const apartAcross = (P, Q) => {
-    for (const { nx, ny, min, max } of P.sides || (P.sides = sidesAcross(P.scrPts))) {
-      let lo = Infinity, hi = -Infinity;
-      for (const p of Q.scrPts) {
-        const d = p.x * nx + p.y * ny;
-        if (d < lo) lo = d;
-        if (d > hi) hi = d;
-      }
-      if (max <= lo + eps || hi <= min + eps) return true;
+  for (let s = 0; s < sides.length; s += 4) {
+    const nx = sides[s], ny = sides[s + 1];
+    let lo = Infinity, hi = -Infinity;
+    for (let k = 0; k < corners.length; k += 2) {
+      const d = corners[k] * nx + corners[k + 1] * ny;
+      if (d < lo) lo = d;
+      if (d > hi) hi = d;
     }
-    return false;
-  };
-  return A.scrPts.length >= 3 && B.scrPts.length >= 3 && !apartAcross(A, B) && !apartAcross(B, A);
+    if (sides[s + 3] <= lo + eps || hi <= sides[s + 2] + eps) return true;
+  }
+  return false;
+}
+
+/**
+ * Which of the sheets, painted one after the other, end up hidden altogether behind a single later one? Those need
+ * no more than their plain colour (`isHidden`): at most the very rim of it is seen.
+ */
+export function markHiddenSheets(seq) {
+  const sheets = seq.filter(it => !it.isSpine && !it.isShadowMarker), slack = 0.3;
+  sheets.forEach((p, i) => {
+    p.isHidden = false;
+    for (let j = sheets.length - 1; j > i && !p.isHidden; j--) {
+      const q = sheets[j];
+      if (q.minX > p.minX + slack || q.maxX < p.maxX - slack || q.minY > p.minY + slack || q.maxY < p.maxY - slack) continue;
+      p.isHidden = liesWithin((p.outline ||= outlineOf(p.scrPts)).corners, (q.outline ||= outlineOf(q.scrPts)).sides, slack);
+    }
+  });
+}
+
+/** Do all these corners lie inside the polygon with these sides, or no more than `slack` beside it? */
+function liesWithin(corners, sides, slack) {
+  for (let s = 0; s < sides.length; s += 4) {
+    const nx = sides[s], ny = sides[s + 1], min = sides[s + 2] - slack, max = sides[s + 3] + slack;
+    for (let k = 0; k < corners.length; k += 2) {
+      const d = corners[k] * nx + corners[k + 1] * ny;
+      if (d < min || d > max) return false;
+    }
+  }
+  return sides.length > 0;
 }
 
 /**
@@ -824,34 +864,55 @@ export function lineOverSheets(s1, s2, sheets, beyond = 12) {
   return [at(Math.max(0, lo - beyond / L)), at(Math.min(1, hi + beyond / L))];
 }
 
-/** Convex polygon clip (Sutherland–Hodgman) in screen space; returns the overlap polygon. */
-function clipConvex2D(subject, clip) {
-  let out = subject;
+// Corners of the overlap found last: x, y, x, y … (one picture asks for thousands of them, so nothing is made for each)
+let clipped = new Float64Array(128), clipNext = new Float64Array(128);
+
+/** Convex polygon clip (Sutherland–Hodgman) in screen space: leaves the overlap in `clipped` and returns how many corners it has. */
+function clipCorners(subject, clip) {
+  let n = subject.length;
+  if (clipped.length < 4 * (n + clip.length)) [clipped, clipNext] = [new Float64Array(8 * (n + clip.length)), new Float64Array(8 * (n + clip.length))];
+  for (let k = 0; k < n; k++) { clipped[2 * k] = subject[k].x; clipped[2 * k + 1] = subject[k].y; }
   // orientation of the clip polygon
   let area2 = 0;
   for (let k = 0; k < clip.length; k++) { const a = clip[k], b = clip[(k + 1) % clip.length]; area2 += a.x * b.y - b.x * a.y; }
   const sgn = area2 >= 0 ? 1 : -1;
-  for (let k = 0; k < clip.length && out.length; k++) {
-    const a = clip[k], b = clip[(k + 1) % clip.length];
-    const inside = (p) => sgn * ((b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x)) >= 0;
-    const next = [];
-    for (let i = 0; i < out.length; i++) {
-      const P = out[i], Q = out[(i + 1) % out.length];
-      const pin = inside(P), qin = inside(Q);
-      if (pin) next.push(P);
+  for (let k = 0; k < clip.length && n; k++) {
+    const { x: ax, y: ay } = clip[k], b = clip[(k + 1) % clip.length], ex = b.x - ax, ey = b.y - ay;
+    let m = 0, px = clipped[0], py = clipped[1], pin = sgn * (ex * (py - ay) - ey * (px - ax)) >= 0;
+    const x0 = px, y0 = py, in0 = pin;
+    for (let i = 1; i <= n; i++) {
+      const qx = i < n ? clipped[2 * i] : x0, qy = i < n ? clipped[2 * i + 1] : y0;
+      const qin = i < n ? sgn * (ex * (qy - ay) - ey * (qx - ax)) >= 0 : in0;
+      if (pin) { clipNext[m++] = px; clipNext[m++] = py; }
       if (pin !== qin) {
-        const dx = Q.x - P.x, dy = Q.y - P.y;
-        const ex = b.x - a.x, ey = b.y - a.y;
-        const den = dx * ey - dy * ex;
+        const dx = qx - px, dy = qy - py, den = dx * ey - dy * ex;
         if (Math.abs(den) > 1e-12) {
-          const t = ((a.x - P.x) * ey - (a.y - P.y) * ex) / den;
-          next.push({ x: P.x + dx * t, y: P.y + dy * t });
+          const t = ((ax - px) * ey - (ay - py) * ex) / den;
+          clipNext[m++] = px + dx * t; clipNext[m++] = py + dy * t;
         }
       }
+      px = qx; py = qy; pin = qin;
     }
-    out = next;
+    n = m / 2;
+    [clipped, clipNext] = [clipNext, clipped];
   }
-  return out;
+  return n;
+}
+
+/** Middle of the overlap found last, `n` corners, and its size: [x, y, area]. */
+function middleOfClipped(n) {
+  let x = 0, y = 0, sum = 0;
+  for (let k = 0; k < n; k++) {
+    const i = 2 * k, j = 2 * ((k + 1) % n);
+    x += clipped[i]; y += clipped[i + 1];
+    sum = sum + clipped[i] * clipped[j + 1] - clipped[j] * clipped[i + 1];
+  }
+  return [x / n, y / n, Math.abs(sum) / 2];
+}
+
+/** The overlap of two convex polygons on screen. */
+function clipConvex2D(subject, clip) {
+  return Array.from({ length: clipCorners(subject, clip) }, (_, k) => ({ x: clipped[2 * k], y: clipped[2 * k + 1] }));
 }
 
 function sortFacesBackToFront(items, view = null) {
@@ -1020,11 +1081,9 @@ function sortFacesBackToFront(items, view = null) {
     // Both straddle each other's plane (they cross, or are skewed): decide by actual depth
     // along the view ray through the middle of their on-screen overlap.
     if (view) {
-      const ov = clipConvex2D(A.scrPts, B.scrPts);
-      if (ov.length >= 3) {
-        let cx = 0, cy = 0;
-        for (const q of ov) { cx += q.x; cy += q.y; }
-        cx /= ov.length; cy /= ov.length;
+      const corners = clipCorners(A.scrPts, B.scrPts);
+      if (corners >= 3) {
+        const [cx, cy] = middleOfClipped(corners);
         const fpx = (Math.min(view.width, view.height) * 0.5) / Math.tan((38 * Math.PI) / 360);
         const d = { x: (cx - view.width * 0.5) / fpx, y: (view.height * 0.5 - cy) / fpx, z: 1 };
         const depthOn = (it) => {
@@ -1216,7 +1275,7 @@ function repaintPatches(items, sheets, unmet, view) {
   const area = (pts) => Math.abs(pts.reduce((sum, a, k) => { const b = pts[(k + 1) % pts.length]; return sum + a.x * b.y - b.x * a.y; }, 0)) / 2;
   const focal = (Math.min(view.width, view.height) * 0.5) / Math.tan((38 * Math.PI) / 360);
   const depth = (it, x, y) => {
-    const den = dot(it.foldNormal, { x: (x - view.width * 0.5) / focal, y: (view.height * 0.5 - y) / focal, z: 1 });
+    const den = it.foldNormal.x * ((x - view.width * 0.5) / focal) + it.foldNormal.y * ((view.height * 0.5 - y) / focal) + it.foldNormal.z;
     return Math.abs(den) < 1e-9 ? it.camCenter.z : dot(it.foldNormal, it.foldPts[0]) / den;
   };
   const covers = (pts, part) => {
@@ -1238,26 +1297,31 @@ function repaintPatches(items, sheets, unmet, view) {
       const it = items[k];
       if (it.maxX < left0 || it.minX > right0 || it.maxY < top0 || it.minY > bottom0) continue;
       const part = clipConvex2D(region, it.scrPts);
-      if (part.length >= 3 && area(part) > 0.5) inside.push({ it, part, over: new Map() });
+      if (part.length >= 3 && area(part) > 0.5) inside.push({ it, part, hides: [], hidden: 0 });
     }
     if (inside.length > 60) continue;
     // Nearest last, judged where the two sheets meet inside the region
     const nearer = (p, q) => {
-      if (!p.over.has(q)) p.over.set(q, isNearer(p, q));
-      return p.over.get(q);
-    };
-    const isNearer = (p, q) => {
-      const common = clipConvex2D(p.part, q.part);
-      if (common.length < 3 || area(common) < 0.5) return 0;
-      const x = common.reduce((sum, c) => sum + c.x, 0) / common.length, y = common.reduce((sum, c) => sum + c.y, 0) / common.length;
+      const corners = clipCorners(p.part, q.part);
+      if (corners < 3) return 0;
+      const [x, y, size] = middleOfClipped(corners);
+      if (size < 0.5) return 0;
       const gap = depth(q.it, x, y) - depth(p.it, x, y);
       return Math.abs(gap) > 3.5e-4 ? gap : p.it.layerKey - q.it.layerKey;
     };
-    const order = [];
-    const left = inside.slice();
+    inside.forEach((p, k) => {
+      for (const q of inside.slice(k + 1)) {
+        const by = nearer(p, q), [near, far] = by > 0 ? [p, q] : [q, p];
+        if (by === 0) continue;
+        far.hides.push(near); // (no longer hidden by this one: `near` can come next)
+        near.hidden++;
+      }
+    });
+    const order = [], left = inside.slice();
     while (left.length) {
-      const k = Math.max(0, left.findIndex(p => left.every(q => q === p || nearer(p, q) <= 0)));
-      order.push(left.splice(k, 1)[0]);
+      const [next] = left.splice(Math.max(0, left.findIndex(p => p.hidden === 0)), 1);
+      for (const p of next.hides) p.hidden--;
+      order.push(next);
     }
     // Only what shows gets repainted, and only if it did not show already
     const right = showing(order), painted = showing(inside);
@@ -2631,6 +2695,7 @@ function drawPaper(ctx, width, height, cam, frameData, options) {
     ctx.restore();
   } else {
     const paintSheets = (drawSeq) => {
+      markHiddenSheets(drawSeq);
       let idx = 0;
       while (idx < drawSeq.length) {
         const first = drawSeq[idx];
@@ -2709,7 +2774,7 @@ function drawPaper(ctx, width, height, cam, frameData, options) {
           tracePoly(it.scrPts);
           const spanW = it.maxX - it.minX;
           const spanH = it.maxY - it.minY;
-          if (!it.isBendStrip && (spanW > 10 || spanH > 10)) {
+          if (!it.isBendStrip && !it.isHidden && (spanW > 10 || spanH > 10)) {
             const grad = ctx.createLinearGradient(it.minX, it.minY, it.maxX, it.maxY);
             grad.addColorStop(0, it.shaded.fillLight);
             grad.addColorStop(0.52, it.shaded.fill);
@@ -2723,6 +2788,7 @@ function drawPaper(ctx, width, height, cam, frameData, options) {
           ctx.strokeStyle = it.shaded.fill;
           ctx.lineWidth = it.isBendStrip ? 0.9 : 0.55;
           ctx.stroke();
+          if (it.isHidden) continue;
 
           const activeCustomTex = it.frontFacing ? customFrontTex : customBackTex;
           const activeCustomPat = it.frontFacing ? customFrontPat : customBackPat;
@@ -2786,7 +2852,7 @@ function drawPaper(ctx, width, height, cam, frameData, options) {
         // Pass 4b': Subtle micro-radius light roll-off along folded ridges only
         if (paperMaterial) {
           for (let r = idx; r < end; r++) {
-            drawPaperEdgeShading(drawSeq[r]);
+            if (!drawSeq[r].isHidden) drawPaperEdgeShading(drawSeq[r]);
           }
         }
 

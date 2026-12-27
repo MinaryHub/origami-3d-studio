@@ -1121,7 +1121,7 @@ export function initOrigamiStudio() {
   function tuneBendDetail(ms) {
     const d = bendDetail;
     if (!d.drawn) return;
-    d.slow = ms > 17 ? d.slow + 1 : 0;
+    d.slow = ms > 17 ? d.slow + (ms > 60 ? 2 : 1) : 0;
     d.quick = ms < 6 ? d.quick + 1 : 0;
     if (d.slow >= 2) Object.assign(d, { slow: 0, sheets: Math.max(40, Math.min(d.sheets, d.drawn) * Math.max(0.4, Math.min(0.8, 17 / ms))) });
     else if (d.quick >= 90) Object.assign(d, { quick: 0, sheets: Math.min(BEND_FACE_BUDGET, d.sheets * 1.3) });
@@ -10819,6 +10819,23 @@ export function initOrigamiStudio() {
 
   const paperAtRest = {}; // see drawPaperAtRest()
 
+  /**
+   * Which flaps open, and how, takes a moment to find out where many sheets lie on each other. It is worked
+   * out piece by piece while nobody touches the paper: then the paper comes along at once when it is lifted.
+   */
+  const ahead = { sheet: null, since: 0, isHeard: false };
+  function thinkAhead(now) {
+    const sheet = state.compiledPlanar;
+    const rests = !!sheet && state.mode === 'free' && isHandMode() && !activePointers.size && !isPaperInHand() && !state.playing && !state.settle;
+    if (!rests || sheet !== ahead.sheet) Object.assign(ahead, { sheet: rests ? sheet : null, since: now });
+    else if (now - ahead.since > 300) {
+      const began = performance.now();
+      if (!ahead.isHeard) paperAudio.getReady();
+      ahead.isHeard = true;
+      while (performance.now() - began < 5) if (!sheet.prepareHints()) { ahead.since = Infinity; break; }
+    }
+  }
+
   function renderAll() {
     const { w, h } = resizeCanvas();
 
@@ -11253,6 +11270,7 @@ export function initOrigamiStudio() {
       throw err;
     }
     tuneBendDetail(performance.now() - began);
+    thinkAhead(now);
   }
 
   // ---- UNIFIED EXPORT STUDIO (GIF · 3D PNG · PRINTABLE 2D SVG) ----
