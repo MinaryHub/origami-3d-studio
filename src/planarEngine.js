@@ -1892,11 +1892,8 @@ function bendFaceAroundHinge(face, frame, ang, r, segs, layer, up, raised) {
   const arcEnd = add(scale(u, r * sinA), scale(w, r * (1 - cosA)));
   const tailDir = add(scale(u, cosA), scale(w, sinA));
 
-  const mapPoint = (p) => {
-    const d = sub(p, H);
-    const a = dot(d, axis);
-    const s = dot(d, u);
-    const rest = sub(sub(d, scale(axis, a)), scale(u, s));
+  // Where the point `a` along the hinge and `s` away from it goes, `rest` above the sheet that is turned
+  const placeAt = (a, s, rest) => {
     let local, base;
     if (s <= 0) {
       local = 0;
@@ -1912,6 +1909,22 @@ function bendFaceAroundHinge(face, frame, ang, r, segs, layer, up, raised) {
       ? rotateAroundAxis(rest, v3(0, 0, 0), axis, sgn * local)
       : rest;
     return add(add(add(H, scale(axis, a)), base), restRot);
+  };
+  // Strips are flat: a corner in the middle of one lies on it like all others, so that sheets on top of
+  // each other stay parallel all the way round. `of(s)` = what is wanted at the two edges of the strip.
+  const step = L / segs;
+  const onStrip = (s, of) => {
+    if (s <= 0 || s >= L) return of(s);
+    const k = Math.min(segs - 1, Math.floor(s / step)), t = s / step - k;
+    if (t < 1e-6 || t > 1 - 1e-6) return of(s);
+    return add(scale(of(k * step), 1 - t), scale(of((k + 1) * step), t));
+  };
+  const mapPoint = (p) => {
+    const d = sub(p, H);
+    const a = dot(d, axis);
+    const s = dot(d, u);
+    const rest = sub(sub(d, scale(axis, a)), scale(u, s));
+    return onStrip(s, (at) => placeAt(a, at, rest));
   };
 
   // Slice the face into strips at s = L*k/segs (k = 1..segs) parallel to the hinge
@@ -1934,7 +1947,7 @@ function bendFaceAroundHinge(face, frame, ang, r, segs, layer, up, raised) {
     return false;
   };
 
-  const turnAt = (p) => sgn * Math.max(0, Math.min(absAng, dot(sub(p, H), u) / r));
+  const raisedAt = (p) => onStrip(dot(sub(p, H), u), (at) => raised(sgn * Math.max(0, Math.min(absAng, at / r))));
   return pieces.map(pc => {
     const n = pc.pts.length;
     const smoothEdges = new Array(n);
@@ -1945,7 +1958,7 @@ function bendFaceAroundHinge(face, frame, ang, r, segs, layer, up, raised) {
       pts: pc.pts.map(mapPoint),
       uvs: pc.uvs,
       ...(pc.strip && Math.abs(pc.turn) < Math.PI / 2 ? { layer: face.layer, up: rotateAroundAxis(upOf(face), ORIGIN, axis, pc.turn) } : { layer, up }),
-      raised: pc.pts.map(p => raised(turnAt(p))),
+      raised: pc.pts.map(raisedAt),
       smoothEdges,
       bendStrip: pc.strip,
       bent: true,

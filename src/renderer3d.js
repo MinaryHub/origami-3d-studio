@@ -925,6 +925,37 @@ function clipConvex2D(subject, clip) {
   return Array.from({ length: clipCorners(subject, clip) }, (_, k) => ({ x: clipped[2 * k], y: clipped[2 * k + 1] }));
 }
 
+/** Sheets that wait for each other all the way round and for nobody else: one such ring among those not yet `done`. */
+export function firstRing(nodes, next, done) {
+  const seen = new Map(), low = new Map(), open = [], isOpen = new Set();
+  let ring = [], count = 0;
+  for (const start of nodes) {
+    if (done[start] || seen.has(start)) continue;
+    const path = [[start, 0]];
+    while (path.length) {
+      const top = path[path.length - 1], v = top[0];
+      if (top[1] === 0) { seen.set(v, count); low.set(v, count++); open.push(v); isOpen.add(v); }
+      const nb = next[v];
+      let deeper = false;
+      while (top[1] < nb.length) {
+        const w = nb[top[1]++];
+        if (done[w]) continue;
+        if (!seen.has(w)) { path.push([w, 0]); deeper = true; break; }
+        if (isOpen.has(w)) low.set(v, Math.min(low.get(v), seen.get(w)));
+      }
+      if (deeper) continue;
+      path.pop();
+      if (path.length) { const up = path[path.length - 1][0]; low.set(up, Math.min(low.get(up), low.get(v))); }
+      if (low.get(v) === seen.get(v)) {
+        // (the group closed last is the one nothing else comes before)
+        ring = open.splice(open.indexOf(v));
+        for (const w of ring) isOpen.delete(w);
+      }
+    }
+  }
+  return ring;
+}
+
 function sortFacesBackToFront(items, view = null) {
   const n = items.length;
   if (n <= 1) return items;
@@ -1188,6 +1219,17 @@ function sortFacesBackToFront(items, view = null) {
     }
   }
 
+  const overlaps = new Map();
+  const overlapOf = (a, b) => {
+    const key = a * n + b;
+    let size = overlaps.get(key);
+    if (size === undefined) {
+      const corners = clipCorners(items[a].scrPts, items[b].scrPts);
+      overlaps.set(key, size = corners < 3 ? 0 : middleOfClipped(corners)[2]);
+    }
+    return size;
+  };
+
   // Kahn's topological sort: among ready nodes (indeg === 0), prefer lowest layerKey
   // so coplanar stacked paper layers stay contiguous for unified flap shadows,
   // while preserving avgZ descending order within the same layer. (Binary heap.)
@@ -1236,11 +1278,11 @@ function sortFacesBackToFront(items, view = null) {
         if (!visited[c]) { pick = c; break; }
       }
       if (pick === -1) {
-        // Cycle: break it at the node with the fewest unresolved predecessors
-        let bestDeg = Infinity;
-        for (const v of nodes) {
-          if (!visited[v] && indeg[v] < bestDeg) { bestDeg = indeg[v]; pick = v; }
-        }
+        // A ring: go on with the one that has the least of itself under others still to come
+        const ring = firstRing(nodes, adj, visited), under = new Map(ring.map(v => [v, 0]));
+        for (const v of ring) for (const nb of adj[v]) if (under.has(nb)) under.set(nb, under.get(nb) + 0.01 + overlapOf(v, nb));
+        let least = Infinity;
+        for (const [v, size] of under) if (size < least) { least = size; pick = v; }
       }
       visited[pick] = 1;
       order.push(pick);
@@ -1296,10 +1338,12 @@ function repaintPatches(items, sheets, unmet, view) {
     }));
   };
   const showing = (list) => list.filter((p, k) => !list.slice(k + 1).some(q => covers(q.it.scrPts, p.part)));
-  const patches = [];
-  for (const [a, b] of unmet.slice(0, 40)) {
-    const region = clipConvex2D(items[a].scrPts, items[b].scrPts);
-    if (region.length < 3 || area(region) < 4) continue;
+  const patches = [], spots = [];
+  for (const [a, b] of unmet) {
+    const region = clipConvex2D(items[a].scrPts, items[b].scrPts), size = region.length < 3 ? 0 : area(region);
+    if (size >= 4) spots.push({ region, size });
+  }
+  for (const { region } of spots.sort((a, b) => b.size - a.size).slice(0, 40)) {
     const left0 = Math.min(...region.map(c => c.x)), right0 = Math.max(...region.map(c => c.x));
     const top0 = Math.min(...region.map(c => c.y)), bottom0 = Math.max(...region.map(c => c.y));
     const inside = [];
@@ -2495,10 +2539,18 @@ function drawPaper(ctx, width, height, cam, frameData, options) {
   ctx.lineJoin = 'round';
   ctx.lineCap = 'round';
 
+  // Chromium's quick way to fill a convex shape loses the thread at a slim tip that is cut off by a few
+  // pixels, and the sheet is missing from the picture. One more point makes it take the thorough way.
+  const shortSide = 3 / (Math.abs(typeof ctx.getTransform === 'function' ? ctx.getTransform().a : 1) || 1);
   const tracePoly = (pts) => {
-    ctx.moveTo(pts[0].x, pts[0].y);
-    for (let k = 1; k < pts.length; k++) ctx.lineTo(pts[k].x, pts[k].y);
+    let last = pts[pts.length - 1], isCut = false;
+    pts.forEach((p, k) => {
+      if (k) ctx.lineTo(p.x, p.y); else ctx.moveTo(p.x, p.y);
+      isCut ||= Math.abs(p.x - last.x) < shortSide && Math.abs(p.y - last.y) < shortSide;
+      last = p;
+    });
     ctx.closePath();
+    if (isCut) { ctx.moveTo(last.x, last.y); ctx.closePath(); }
   };
 
   const paperPattern = (!showWireframe && !showXRay && paperTexture) ? getPaperPattern(ctx) : null;

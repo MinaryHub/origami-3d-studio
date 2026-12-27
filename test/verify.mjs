@@ -12,7 +12,7 @@ import { squeezeJs, squeezeCss } from '../tools/squeeze.js';
 import { createPaperAudio } from '../src/paperAudio.js';
 import { buildCreasePatternSvg, renderInstructionSheetCanvas } from '../src/studioExporters.js';
 import { extractStepPracticeGuides, matchStrokeToPracticeGuides, extractPracticeCornerHint, matchCornerDragToPracticeGuides } from '../src/practiceMode.js';
-import { PAPER_PATTERNS, computeLayerThick, renderOrigami3D, pick3DCreaseAtPoint, sheetsOverlap2D, lineOverSheets, placeBesidePaper, isScreenPointOccluded, markHiddenSheets } from '../src/renderer3d.js';
+import { PAPER_PATTERNS, computeLayerThick, renderOrigami3D, firstRing, pick3DCreaseAtPoint, sheetsOverlap2D, lineOverSheets, placeBesidePaper, isScreenPointOccluded, markHiddenSheets } from '../src/renderer3d.js';
 import {
   PAPER_MATERIALS, getPaperMaterial, createSpringState, stepDampedSpring, hasLanded,
   computeSpringbackDeg, applyCreaseMemoryRelief, OrigamiXPBDSolver, solveInextensibleDeform,
@@ -5213,6 +5213,86 @@ console.log('\n=== 59. An Edge Finds the Middle of the Paper ===');
   const uneven = sheet([{ type: 'valley', p1: [-1.5, -0.3], p2: [1.5, 0.9], side: 1, angleDeg: 180, layerScope: 'all' }]);
   assert(!mirrorLines(uneven.flatMap(f => f.pts)).length && !landingsOnMiddle({ x: 1, y: -1 }, [uneven]).length, '59c: uneven paper');
   console.log('  [OK] Ears stand on the middle line');
+}
+
+console.log('\n=== 60. What Lies in Front Is Seen in Front ===');
+{
+  // Spot by spot: is the sheet painted last the one that is really nearest? (sheets in one plane: the upper one)
+  const W = 393, H = 586, focal = (Math.min(W, H) * 0.5) / Math.tan((38 * Math.PI) / 360);
+  const seenAt = (it, X, Y) => {
+    let inside = false, near = false;
+    it.scrPts.forEach((a, k) => {
+      const b = it.scrPts[(k + 1) % it.scrPts.length], dx = b.x - a.x, dy = b.y - a.y, l2 = dx * dx + dy * dy;
+      const t = l2 ? Math.max(0, Math.min(1, ((X - a.x) * dx + (Y - a.y) * dy) / l2)) : 0;
+      if (Math.hypot(a.x + dx * t - X, a.y + dy * t - Y) < 1.5) near = true;
+      if ((a.y > Y) !== (b.y > Y) && X < a.x + (dx * (Y - a.y)) / dy) inside = !inside;
+    });
+    return near ? 'edge' : inside;
+  };
+  const wrongSpots = (frame, yaw) => {
+    const cam = renderOrigami3D(makeMockCtx(W, H), W, H, { ...frame, creases: [], guides: [] }, { camera: { yaw, pitch: HAND_HOME_PITCH, distance: 4.6, target: { x: 0, y: 0, z: 0 } }, desk: { half: 1.6, alpha: 1 } });
+    const sheets = cam.paperItems.filter(it => !it.isSpine), depth = (it, X, Y) => dot(it.foldNormal, it.foldPts[0]) / (it.foldNormal.x * ((X - W / 2) / focal) + it.foldNormal.y * ((H / 2 - Y) / focal) + it.foldNormal.z);
+    const span = (m, k) => sheets.reduce((v, it) => m(v, it[k]), sheets[0][k]);
+    let wrong = 0, looked = 0;
+    for (let Y = span(Math.min, 'minY') + 1.3; Y < span(Math.max, 'maxY'); Y += 7) for (let X = span(Math.min, 'minX') + 1.7; X < span(Math.max, 'maxX'); X += 7) {
+      const here = sheets.map(it => [it, seenAt(it, X, Y)]);
+      if (here.some(([, q]) => q === 'edge')) continue;
+      const on = here.filter(([, q]) => q).map(([it]) => it);
+      if (on.length < 2) continue;
+      looked++;
+      const top = on[on.length - 1], z = depth(top, X, Y);
+      if (on.some(it => (Math.abs(depth(it, X, Y) - z) < 1e-5 ? it.layerKey > top.layerKey + 1e-6 : depth(it, X, Y) < z - 0.02))) wrong++;
+    }
+    return [wrong, looked];
+  };
+  let seed = 11;
+  const rnd = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
+  let looked = 0, folds = 0;
+  for (const [id, n] of [['model-crane', 5], ['model-crane', 9], ['model-frog', 8], ['model-boat', 6]]) {
+    const { steps, paper } = ORIGAMI_CATALOG.find(m => m.id === id) || ORIGAMI_CATALOG.find(m => m.steps?.length > n);
+    const state = compilePlanarTimeline(paper || { width: 2, height: 2 }, JSON.parse(JSON.stringify(steps.slice(0, n)))).finalState, reach = Math.max(...state.faces.flatMap(f => f.pts).map(q => Math.hypot(q.x, q.y)));
+    for (let made = 0, tries = 0; made < 7 && tries < 40; tries++) {
+      const a = rnd() * Math.PI, d = (rnd() - 0.5) * reach, x = Math.cos(a), y = Math.sin(a), layerScope = rnd() < 0.5 ? 'all' : 'top', type = rnd() < 0.7 ? 'valley' : 'mountain';
+      let fold;
+      try { fold = compilePlanarStep(state, { type, p1: [x * d - y * 3, y * d + x * 3], p2: [x * d + y * 3, y * d - x * 3], side: rnd() < 0.5 ? 1 : -1, angleDeg: 180, layerScope }); } catch { continue; }
+      if (!fold?.evaluate || fold.blocked) continue;
+      made++; folds++;
+      const off = [0.35, 0.5, 0.6, 0.8].map(p => { const [wrong, all] = wrongSpots(fold.evaluate(p, { progress: p, bend: true, physics: true, materialId: 'origami' }), made % 2 ? 0 : 0.5); looked += all; return wrong; });
+      assert(off.every(q => !q), `60a: ${id} after ${n} steps, ${type} ${layerScope} ${a.toFixed(2)}/${d.toFixed(2)}: the right sheet on top (${off} spots wrong)`);
+    }
+  }
+  assert(looked > 1500 && folds > 20, `60a: (${looked} spots on ${folds} flaps looked at)`);
+
+  // The strips of a roll are flat, whatever the outline of a sheet: two sheets at the same place of the roll
+  // are parallel, be it that a corner of one lies in the middle of the strip
+  let pairs = 0, askew = 0;
+  const { steps: craneSteps } = ORIGAMI_CATALOG.find(m => m.id === 'model-crane');
+  const crane = compilePlanarTimeline({ width: 2, height: 2 }, JSON.parse(JSON.stringify(craneSteps.slice(0, 9)))).finalState;
+  for (const [a, d] of [[0.3, 0.2], [1.1, -0.15], [2.2, 0.35], [2.9, -0.3]]) {
+    const x = Math.cos(a), y = Math.sin(a), fold = compilePlanarStep(crane, { type: 'valley', p1: [x * d - y * 3, y * d + x * 3], p2: [x * d + y * 3, y * d - x * 3], side: 1, angleDeg: 180, layerScope: 'all' });
+    if (!fold?.evaluate || fold.blocked) continue;
+    for (const p of [0.4, 0.6, 0.9]) {
+      const across = fold.evaluate(p, { progress: p, bend: true }).faces.filter(f => f.bendStrip).map(f => polyNormal(f.pts)).filter(q => Math.abs(q.x) + Math.abs(q.y) + Math.abs(q.z) > 0.5);
+      across.forEach((u, i) => across.slice(i + 1).forEach(v => { const c = Math.abs(dot(u, v)); pairs++; if (c < 1 - 1e-7 && c > Math.cos(0.05)) askew++; }));
+    }
+  }
+  assert(pairs > 1000 && askew === 0, `60b: sheets at the same place of the roll are parallel (${askew} of ${pairs} pairs askew)`);
+
+  // Sheets that wait for each other all the way round: found with nobody else in front of them
+  const ringOf = (next, done = []) => firstRing(next.map((_, k) => k), next, next.map((_, k) => (done.includes(k) ? 1 : 0))).sort().join();
+  assert(ringOf([[1], [2], [0, 3], [4], [5], [3]]) === '0,1,2', '60c: the ring that others wait for comes first');
+  assert(ringOf([[1], [2], [0, 3], [4], [5], [3]], [0, 1, 2]) === '3,4,5' && ringOf([[1], [0], [0, 1]], [2]) === '0,1', '60c: … then the next one');
+
+  // A slim sheet whose tip is cut off is never handed over as one plain convex shape (Chromium may leave that out)
+  const drawn = [];
+  let path = [];
+  const pen = new Proxy(makeMockCtx(W, H), { get: (t, key) => (key === 'beginPath' ? () => { path = []; } : key === 'moveTo' ? (x, y) => path.push([{ x, y }]) : key === 'lineTo' ? (x, y) => path[path.length - 1].push({ x, y }) : key === 'fill' ? () => drawn.push(path.map(c => c.slice())) : t[key]), set: (t, key, v) => { t[key] = v; return true; } });
+  const tip = [{ x: 0, y: 0.9, z: 0 }, { x: 0.004, y: 0.9, z: 0 }, { x: 0.3, y: -0.6, z: 0 }, { x: -0.2, y: -0.7, z: 0 }], uvs = tip.map(q => ({ u: (q.x + 1) / 2, v: (q.y + 1) / 2 }));
+  renderOrigami3D(pen, W, H, { faces: [{ pts: tip, uvs, layer: 0 }], creases: [], guides: [] }, { camera: { yaw: 0, pitch: 0, distance: 4.6, target: { x: 0, y: 0, z: 0 } } });
+  const size = (c) => Math.abs(c.reduce((v, q, k) => { const r = c[(k + 1) % c.length]; return v + q.x * r.y - r.x * q.y; }, 0)) / 2;
+  const slim = drawn.filter(c => c[0]?.length === 4 && size(c[0]) > 1000 && c[0].some((q, k) => { const r = c[0][(k + 1) % 4]; return Math.hypot(q.x - r.x, q.y - r.y) < 2; }));
+  assert(slim.length > 0 && slim.every(c => c.length > 1), `60d: a sheet with a cut tip is drawn the thorough way (${slim.map(c => c.length)})`);
+  console.log(`  [OK] ${looked} spots of paper on its way show the sheet that is in front`);
 }
 
 console.log(`\nSUMMARY: ${passed} passed, ${failed} failed`);
