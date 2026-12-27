@@ -664,7 +664,7 @@ export const UI_STRINGS = {
       { title: 'Raise the End of a Box', desc: 'Stand the flaps on both sides up as walls, then pull the end between them inwards. Its corners fold in by themselves and it stands as a wall. A long end goes on over the rim and lines the box.' },
       { title: 'Rub the Ridge', desc: 'A fresh fold springs up a little. Slide a fingertip along its ridge to press it flat.' },
       { title: 'Turn & Flip the Paper', desc: 'Push the middle of the paper sideways to turn it over, or flick it sideways from anywhere. Drag around the sheet from beside it, or twist two fingers, to turn it on the desk. Models with standing flaps stay at the angle you turn them to.' },
-      { title: 'Look Closer', desc: 'Double-tap or double-click a spot to see it larger, and once more for the whole sheet. The mouse wheel and two fingers zoom as well, and two fingers slide the paper along.' },
+      { title: 'Look Closer', desc: 'Double-tap or double-click a spot to see it larger, and once more for the whole sheet. The mouse wheel and two fingers zoom as well, and two fingers slide the paper along. Seen closely, narrower strips can be folded.' },
     ],
     toolGuide: {
       fold: {
@@ -1401,7 +1401,7 @@ export const UI_STRINGS = {
       { title: '상자 벽 세우기', desc: '양옆 날개를 벽처럼 세운 다음 그 사이의 끝을 안쪽으로 당기세요. 귀퉁이가 저절로 접혀 들어가며 끝이 벽으로 섭니다. 끝이 길면 벽을 넘어 안쪽 바닥까지 감싸 접힙니다.' },
       { title: '능선 문지르기', desc: '갓 접은 곳은 살짝 들뜹니다. 능선을 손끝으로 문지르면 납작해집니다.' },
       { title: '종이 돌리기·뒤집기', desc: '종이 가운데를 옆으로 밀면 뒤집힙니다. 어디를 짚었든 옆으로 휙 튕겨도 뒤집힙니다. 종이 옆 빈 곳을 잡고 둘레를 따라 끌거나 두 손가락을 비틀면 책상 위에서 돌아갑니다. 세워 둔 날개가 있으면 뒤집다가 놓은 각도 그대로 멈춥니다.' },
-      { title: '가까이 보기', desc: '보고 싶은 곳을 두 번 톡 치거나 더블클릭하면 크게 보이고, 한 번 더 하면 종이 전체가 보입니다. 마우스 휠이나 두 손가락으로도 확대되고, 두 손가락으로 밀면 종이가 따라 움직입니다.' },
+      { title: '가까이 보기', desc: '보고 싶은 곳을 두 번 톡 치거나 더블클릭하면 크게 보이고, 한 번 더 하면 종이 전체가 보입니다. 마우스 휠이나 두 손가락으로도 확대되고, 두 손가락으로 밀면 종이가 따라 움직입니다. 크게 볼수록 더 가늘게 접을 수 있습니다.' },
     ],
     toolGuide: {
       fold: {
