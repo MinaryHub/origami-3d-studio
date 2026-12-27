@@ -865,6 +865,62 @@ export function collectFlatPaperLines(faces, { limit = 64, viewSign = 0 } = {}) 
   });
 }
 
+/**
+ * Lines alongside a pinched edge where sheets end, on top of one that goes on or hidden behind it: `off`, how far away
+ * they are, and `isPleat`, whether the sheets reach from there to the edge (or else they begin there).
+ */
+function endsAlong(faces, edge) {
+  const L = Math.hypot(edge.b.x - edge.a.x, edge.b.y - edge.a.y), ux = (edge.b.x - edge.a.x) / L, uy = (edge.b.y - edge.a.y) / L;
+  return collectFlatPaperLines(faces).flatMap((T) => {
+    const long = Math.hypot(T.b.x - T.a.x, T.b.y - T.a.y), off = ((T.a.x + T.b.x) / 2 - edge.a.x) * -uy + ((T.a.y + T.b.y) / 2 - edge.a.y) * ux, out = Math.sign(off) * 0.012;
+    if (Math.abs(off) < 0.04 || long < L * 0.4 || Math.abs((T.b.x - T.a.x) * uy - (T.b.y - T.a.y) * ux) > 0.026 * long) return [];
+    // What lies on the near side of it, and on the far side
+    const sides = [0.2, 0.5, 0.8].map((k) => {
+      const x = T.a.x + (T.b.x - T.a.x) * k, y = T.a.y + (T.b.y - T.a.y) * k;
+      return [-out, out].map(d => faces.filter(f => hfPointInPoly(x - uy * d, y + ux * d, f.pts)));
+    });
+    const steps = sides.map(([near, far]) => (far.length ? Math.sign(near.length - far.length) : 0));
+    return steps[0] && steps.every(q => q === steps[0]) ? [{ a: T.a, b: T.b, off, isPleat: steps[0] > 0, sides }] : [];
+  });
+}
+
+/**
+ * Lines alongside a pinched edge where the `sheet` in the hand (a list of faces) runs on over the end of others hidden
+ * behind it: that step is felt through the paper, and one folds along it. A 'pleat' has been folded under before, up to
+ * there, and the next one becomes just as wide; otherwise the sheets behind begin there, to be wrapped ('wrap').
+ */
+export function endsBehind(faces, sheet, edge, viewSign) {
+  const L = Math.hypot(edge.b.x - edge.a.x, edge.b.y - edge.a.y), ends = endsAlong(faces, edge).filter(({ sides }) => sides.every(q => q.every(list => list.some(f => sheet.includes(f)))));
+  if (!ends.length) return [];
+  const seen = collectFlatPaperLines(faces, { viewSign }).filter(({ a, b }) => Math.hypot(b.x - a.x, b.y - a.y) > L * 0.4);
+  return ends.filter(T => !seen.some(o => isSameLine(o, T))).map(({ a, b, off, isPleat }) => ({ a, b, interior: true, off, kind: isPleat ? 'pleat' : 'wrap' }));
+}
+
+/** Do two lines (nearly) lie on each other? */
+const isSameLine = (o, T) => {
+  const l = Math.hypot(T.b.x - T.a.x, T.b.y - T.a.y);
+  return [o.a, o.b].every(p => Math.abs((p.x - T.a.x) * (T.b.y - T.a.y) - (p.y - T.a.y) * (T.b.x - T.a.x)) < 0.02 * l);
+};
+
+/** Tells whether a line is the end of a pleat that reaches up from one of these edges: to fold there makes the next one as wide. */
+export function pleatEnds(faces, edges) {
+  const ends = edges.flatMap(edge => endsAlong(faces, edge)).filter(T => T.isPleat);
+  return (line) => ends.some(T => isSameLine(line, T));
+}
+
+/**
+ * Has the paper been pleated along this edge? Then all that ends there besides the `sheet` in the hand lies within one
+ * strip behind it (see endsBehind), and who folds the next strip has every layer of it between the fingers.
+ */
+export function isPleatedAlong(faces, sheet, edge, viewSign) {
+  const width = Math.max(0, ...endsBehind(faces, sheet, edge, viewSign).filter(T => T.kind === 'pleat').map(T => Math.abs(T.off)));
+  if (!width) return false;
+  const L = Math.hypot(edge.b.x - edge.a.x, edge.b.y - edge.a.y), offOf = (p) => ((p.x - edge.a.x) * (edge.a.y - edge.b.y) + (p.y - edge.a.y) * (edge.b.x - edge.a.x)) / L;
+  const side = sheet.some(f => f.pts.some(p => offOf(p) > 0.02)) ? 1 : -1, reach = faces.filter(f => !sheet.includes(f)).map(f => f.pts.map(p => offOf(p) * side));
+  const ending = reach.filter(list => Math.abs(Math.min(...list)) < 0.02);
+  return ending.length > 1 && ending.every(list => Math.max(...list) < width + 0.02);
+}
+
 /** The middle line of the sheet running alongside a pinched edge (for gate folds judged by eye). */
 export function middleLineAlong(edge, center, reach) {
   const L = Math.hypot(edge.b.x - edge.a.x, edge.b.y - edge.a.y) || 1;
@@ -926,6 +982,7 @@ export function marksAcross(sheet, S) {
  * Where should the pinched spot S land so the paper lines up exactly?
  *  - 'edge': the pinched edge lands on another edge / crease (crease = their bisector)
  *  - 'scar': the paper folds along a crease that is already there
+ *  - 'pleat', 'wrap': it folds along the end of the sheets behind it (see endsBehind)
  *  - 'center': the pinched edge lands on the invisible middle line of the sheet
  *  - 'third': it lands so that a third of the sheet is folded over
  *  - 'half': it lands on the invisible line halving a square corner
@@ -956,7 +1013,8 @@ export function computeHandAlignTargets(S, grabEdges, lines, marks = []) {
     };
     const along = (S.x - T.a.x) * ux + (S.y - T.a.y) * uy;
     const foot = { x: T.a.x + ux * along, y: T.a.y + uy * along };
-    if (T.interior) push('scar', 2 * foot.x - S.x, 2 * foot.y - S.y, T);
+    if (T.interior) push(T.kind || 'scar', 2 * foot.x - S.x, 2 * foot.y - S.y, T);
+    if (T.kind === 'pleat' || T.kind === 'wrap') continue; // (nobody lines paper up with what is hidden)
 
     for (const L of grabEdges || []) {
       const lx = L.b.x - L.a.x, ly = L.b.y - L.a.y;
@@ -1269,7 +1327,7 @@ export function layOnTable(faces, idx, at) {
 }
 
 /** What a hand is likely to aim at: a corner or an edge at once, a quarter mark nobody sees hardly ever. */
-const HAND_SNAP_DOUBT = { vertex: 0, scar: 0.1, twin: 0.15, edge: 0.2, center: 0.35, half: 0.35, tip: 0.5, marks: 0.7, intersect: 0.9, midpoint: 1.1, third: 1.2, slant: 1.8, clean: 2.2, faint: 2.2, quarter: 3.2, tenth: 3.5, face: 3.7 };
+const HAND_SNAP_DOUBT = { vertex: 0, scar: 0.1, twin: 0.15, edge: 0.2, pleat: 0.3, center: 0.35, half: 0.35, tip: 0.5, wrap: 0.6, marks: 0.7, intersect: 0.9, midpoint: 1.1, third: 1.2, slant: 1.8, clean: 2.2, faint: 2.2, quarter: 3.2, tenth: 3.5, face: 3.7 };
 
 /**
  * The places a hand on its way is likely to be headed for, the likeliest first. `S`: the spot held,

@@ -34,7 +34,7 @@ import {
   extractPracticeCornerHint, matchCornerDragToPracticeGuides,
 } from './practiceMode.js';
 import {
-  HAND_HOME_PITCH, findPaperEdgeGrab, restingEdgeGrab, coverTest, showsBeside, paperAngleAt, goesOnBehind, collectFlatPaperLines, computeHandAlignTargets, edgesMeetingAt, marksAcross, materialPointAt,
+  HAND_HOME_PITCH, findPaperEdgeGrab, restingEdgeGrab, coverTest, showsBeside, paperAngleAt, goesOnBehind, collectFlatPaperLines, endsBehind, pleatEnds, isPleatedAlong, computeHandAlignTargets, edgesMeetingAt, marksAcross, materialPointAt,
   materialUVOnFace, mirroredSpot, shapeBetween, sampleMaterialPath, projectHandPath, closestOnHandPath, handPathSag, resolveHingeRelease, trackStillness, asksWhereStill, standsAbove, staysUp, HAND_STAND_MS, HAND_BACK_REST_MS, HAND_BACK_STOP_MS, HAND_BACK_STAND_MS, shareOfSwing, trackCarry, carriesOver,
   snapStandingAngle, snapDoubt, cleanPullTolerance, createCreaseRub, advanceCreaseRub, rubbedSpans, isRubMotion, resolveTurnRelease, flickOver, pushOver,
   deskVisibility, paperOutlineAngles, settleSpin, landingsAhead, layOnTable, trackHandRest, middlesAlong, halvingSpots, landingsOnMiddle, halfBeside,
@@ -3839,25 +3839,40 @@ export function initOrigamiStudio() {
     return idx < 0 ? [] : sheetAndCovers(faces, idx).sheet.map(i => faces[i]);
   }
 
+  /** Where the sheet in the hand runs on over the end of others behind it, alongside one of these edges. */
+  function feltAlong(faces, face, edges) {
+    const sheet = face ? flapOf(faces, face) : [], viewSign = isViewingBackSide() ? -1 : 1;
+    return sheet.length ? edges.flatMap(edge => endsBehind(faces, sheet, edge, viewSign)) : [];
+  }
+
   function findLinedUp(faces, { pt, face, edge }) {
     const lines = collectFlatPaperLines(faces, { viewSign: isViewingBackSide() ? -1 : 1 });
+    // (the end of the last pleat is no crease, though one folds along it)
+    const named = (places, edges) => {
+      const isEnd = places.some(q => q.kind === 'scar') ? pleatEnds(faces, edges) : null;
+      return isEnd ? places.map(q => (q.kind === 'scar' && isEnd(q.line) ? { ...q, name: 'pleat' } : q)) : places;
+    };
     if (edge) {
       const { center, radius } = computePaperBounds(faces), isPlain = !state.compiledPlanar.activeFoldCount;
       if (state.freeMirror || isPlain) {
-        lines.push(middleLineAlong(edge, center, radius * 0.7));
+        lines.push(middleLineAlong(edge, center, radius * 0.7), ...(isPlain ? [] : feltAlong(faces, face, [edge])));
         if (!state.freeMirror) lines.push(thirdLineAlong(edge, center, radius * 0.7));
-        return computeHandAlignTargets(pt, [{ a: edge.a, b: edge.b }], lines);
+        const all = named(computeHandAlignTargets(pt, [{ a: edge.a, b: edge.b }], lines), [edge]), pleats = all.filter(q => (q.name || q.kind) === 'pleat');
+        // (one goes on pleating as before, also where that is nearly the middle)
+        return all.filter(q => q.kind !== 'center' || !pleats.some(o => Math.hypot(o.x - q.x, o.y - q.y) < 0.1));
       }
+      lines.push(...feltAlong(faces, face, [edge]));
       // Folded paper has a middle, too, as a whole and flap by flap, unless there is a line to see right beside it
       lines.push(...middlesAlong(edge, [faces, face ? flapOf(faces, face) : []], radius * 0.7));
       const all = computeHandAlignTargets(pt, [{ a: edge.a, b: edge.b }], lines), u = norm(sub(edge.b, edge.a));
-      const seen = all.filter(o => o.kind !== 'center' && Math.abs((o.x - pt.x) * u.x + (o.y - pt.y) * u.y) < 0.02), toSeen = (q) => Math.min(Infinity, ...seen.map(o => Math.hypot(o.x - q.x, o.y - q.y)));
-      return all.filter(q => q.kind !== 'center' || toSeen(q) >= 0.1).map(q => (q.kind === 'center' && toSeen(q) < 0.3 ? { ...q, doubt: 2.5 } : q));
+      const isFelt = (q) => q.kind === 'pleat' || q.kind === 'wrap', over = all.filter(o => o.kind !== 'center' && Math.abs((o.x - pt.x) * u.x + (o.y - pt.y) * u.y) < 0.02);
+      const near = (q, list) => Math.min(Infinity, ...list.map(o => Math.hypot(o.x - q.x, o.y - q.y))), seen = over.filter(q => !isFelt(q)), sure = over.filter(q => !isFelt(q) || near(q, seen) >= 0.1);
+      return named(all.filter(q => (q.kind === 'center' ? near(q, sure) >= 0.1 : !isFelt(q) || sure.includes(q))).map(q => (q.kind === 'center' && near(q, sure) < 0.3 ? { ...q, doubt: 2.5 } : q)), [edge]);
     }
     // The sheet in the hand comes first, then the other sheets whose edges run into the same corner
     const sheet = face ? flapOf(faces, face) : [];
     const held = edgesMeetingAt(sheet, pt);
-    lines.push(...cornerHalves(sheet, pt, held));
+    lines.push(...cornerHalves(sheet, pt, held), ...feltAlong(faces, face, held).filter(T => T.kind === 'pleat'));
     for (const f of [...sheet, ...faces]) {
       f.pts.forEach((a, i) => {
         const b = f.pts[(i + 1) % f.pts.length];
@@ -3869,7 +3884,7 @@ export function initOrigamiStudio() {
     }
     // (a line that is only imagined does not count close to one that can be seen)
     const all = computeHandAlignTargets(pt, held, lines, marksAcross(sheet, pt)), seen = all.filter(q => q.kind === 'edge' || q.kind === 'scar');
-    const places = all.filter(q => q.kind !== 'half' || !seen.some(o => Math.hypot(o.x - q.x, o.y - q.y) < 0.16));
+    const places = named(all.filter(q => (q.kind !== 'half' && q.kind !== 'pleat') || !seen.some(o => Math.hypot(o.x - q.x, o.y - q.y) < (q.kind === 'half' ? 0.16 : 0.1))), held);
     const slants = slantLandings(pt, state.dragRefAngle, lines).filter(q => !places.some(o => Math.hypot(o.x - q.x, o.y - q.y) < 0.02));
     return [...places, ...slants];
   }
@@ -5484,8 +5499,8 @@ export function initOrigamiStudio() {
     const MINOR_SNAPS = new Set(['quarter', 'intersect', 'midpoint', 'tenth', 'face']);
     const heldAt = state.dragPickedFaceUV ? findHeldFace(faces, [state.dragPickedFaceUV.u, state.dragPickedFaceUV.v]) : -1;
     const tip = state.dragByEdge || heldAt < 0 ? null : tipAxis(faces, [heldAt, ...(state.dragLegs?.also || [])], S);
-    const alignKinds = { scar: 'alignScar', center: 'center', marks: 'alignMarks', twin: 'twin', third: 'third', half: 'half', slant: 'slant' };
-    const snapIdOf = (kind, x, y) => `${kind}:${x.toFixed(2)},${y.toFixed(2)}`;
+    const alignKinds = { scar: 'alignScar', pleat: 'pleat', wrap: 'wrap', center: 'center', marks: 'alignMarks', twin: 'twin', third: 'third', half: 'half', slant: 'slant' };
+    const snapIdOf = (kind, x, y) => `${kind}:${x.toFixed(2)},${y.toFixed(2)}`, kindOf = (tg) => alignKinds[tg.name || tg.kind] || 'alignEdge';
     const toScr = (p) => projectPoint(worldToCamera(p, lastCam), w, h);
     const home = toScr(S);
     const tremor = withFinger() ? 9 : 7;
@@ -5533,7 +5548,7 @@ export function initOrigamiStudio() {
       const clean = ang?.kind === 1 ? null : ang, aside = ang ? sub(X, lockToDir(X, ang.dir)) : null;
       const byAngle = ang ? snapDoubt(clean ? 'clean' : 'tip', Math.hypot(aside.x, aside.y) * landScale, tremor) : Infinity, straight = clean ? Infinity : byAngle;
       const turnsTip = (q) => !(Math.abs(dot(creaseFromTip(S, v3(q.x, q.y, 0))?.dir || ang.dir, ang.dir)) > Math.cos((1.2 * Math.PI) / 180));
-      const idOf = (tg) => snapIdOf(alignKinds[tg.kind] || 'alignEdge', tg.x, tg.y);
+      const idOf = (tg) => snapIdOf(kindOf(tg), tg.x, tg.y);
       const align = findAlignTarget(px, py, w, h, snapRadius, tremor, clean, aside ? Math.hypot(aside.x, aside.y) * landScale : 0, tg => idOf(tg) === state.lastSnapId,
         (tg, doubt) => !without.includes(idOf(tg)) && isNudge(creaseFromTip(S, v3(tg.x, tg.y, 0)), false, idOf(tg), turnRoom * (tg.isTwin ? 1.5 : 1))
           && !(straight < doubt && turnsTip(tg)));
@@ -5547,11 +5562,11 @@ export function initOrigamiStudio() {
         if (doubt < aim.doubt && !(straight < doubt && turnsTip(sp))) Object.assign(aim, { doubt, target: sp });
       }
       if (align && align.doubt < aim.doubt) {
-        Object.assign(aim, { doubt: align.doubt, target: { kind: alignKinds[align.tg.kind] || 'alignEdge', x: align.tg.x, y: align.tg.y }, line: align.tg.line });
+        Object.assign(aim, { doubt: align.doubt, target: { kind: kindOf(align.tg), x: align.tg.x, y: align.tg.y }, line: align.tg.line });
       }
       const even = aim.target && halfBeside(S, aim.target, state.dragAlignTargets);
-      if (even && !without.includes(snapIdOf(alignKinds[even.kind] || 'alignEdge', even.x, even.y))) {
-        const q = toScr(v3(even.x, even.y, 0)), kind = alignKinds[even.kind] || 'alignEdge';
+      if (even && !without.includes(snapIdOf(kindOf(even), even.x, even.y))) {
+        const q = toScr(v3(even.x, even.y, 0)), kind = kindOf(even);
         const grip = state.dragPressPt ? toScr(state.dragPressPt) : home, beside = Math.hypot(grip.x - home.x, grip.y - home.y);
         if (Math.hypot(px - q.x, py - q.y) < (withFinger() ? 26 : 20) + Math.min(10, beside) && isNudge(creaseFromTip(S, v3(even.x, even.y, 0)), false, snapIdOf(kind, even.x, even.y))) {
           Object.assign(aim, { target: { kind, x: even.x, y: even.y }, line: even.line });
@@ -5782,6 +5797,8 @@ export function initOrigamiStudio() {
       alignEdge: 'snapAlignEdge',
       alignScar: 'snapAlignScar',
       alignMarks: 'snapAlignMarks',
+      pleat: 'snapPleat',
+      wrap: 'snapWrap',
       twin: 'snapTwin',
       half: 'snapHalf',
       slant: 'snapSlant',
@@ -5797,7 +5814,7 @@ export function initOrigamiStudio() {
     let ending = null; // "all sheets" in the middle of the paper: the other ones that end in the spot, too
     const scopeWord = () => {
       if (state.dragPicked && state.dragScopeMode !== 'all') return null; // (named separately below)
-      if (state.dragKeep?.length) return null; // Several sheets opened together are folded on together
+      if (state.dragKeep?.length || state.dragPile === 'pleat') return null; // Several sheets opened together are folded on together, and pleats, too
       const isAll = !!ending || state.dragScopeMode === 'all' || state.dragPile;
       if (isAll ? ending?.length === 0 : holdsAllThere()) return null; // No sheet is left behind: nothing to say about layers
       if (toolLayerScope() !== 'all') return null;
@@ -8453,12 +8470,24 @@ export function initOrigamiStudio() {
     liftPaper(hp, useAll, e, x, y, w, h);
   }
 
+  /** Does this pull fold the next strip of pleated paper? All that lies pleated there is between the fingers then. */
+  function goesOnPleating({ grab, sx, sy }, x, y, w, h) {
+    const { faces } = state.compiledPlanar.finalState;
+    if (!isHandMode() || !grab?.face || grab.picked || grab.inside || toolLayerScope() !== 'all' || !isFlatPaper(faces)) return false;
+    const [from, to] = [[sx, sy], [x, y]].map(([a, b]) => screenToPlane(a, b, w, h, lastCam, v3(0, 0, 0), v3(0, 0, 1))), sheet = flapOf(faces, grab.face);
+    if (!from || !to) return false;
+    const way = norm(sub(to, from)), edges = (grab.edge ? [grab.edge] : edgesMeetingAt(sheet, grab.pt)).filter(({ a, b }) => Math.abs(dot(norm(sub(b, a)), way)) < 0.42);
+    // (folded away from the viewer they are looked at from behind)
+    const isAway = getEffectiveFoldDir() === 'mountain', viewSign = isViewingBackSide() !== isAway ? -1 : 1, last = edges.length && isAway ? listSheetsAt(faces, grab.pt, viewSign)[0] : null;
+    return edges.some(edge => isPleatedAlong(faces, last ? flapOf(faces, faces[last.face]) : sheet, edge, viewSign));
+  }
+
   /** The hand has the paper and sets off with it. */
   function liftPaper(hp, useAll, e, x, y, w, h) {
     const stack = hp.grab.picked || hp.grab.inside || useAll || hp.pile ? null : stackUnder(hp.grab);
     closeSheetFan();
     startDirectDragFold(hp.grab.pt, hp.grab.snap, hp.sx, hp.sy, w, h, e, useAll);
-    state.dragPile = !!hp.pile;
+    state.dragPile = !!hp.pile || (!useAll && goesOnPleating(hp, x, y, w, h) && 'pleat');
     armHandGrip(hp.grab);
     const beside = hp.item || hp.beside;
     if (beside) {

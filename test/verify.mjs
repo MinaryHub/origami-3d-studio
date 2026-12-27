@@ -24,7 +24,7 @@ import {
 import {
   materialPointAt, materialUVOnFace, mirroredSpot, shapeBetween, sampleMaterialPath, sampleHandFrames, trackSpotPath, pickCarryCorner,
   carriedFraction, projectHandPath, closestOnHandPath, trackHandSwing, handPathSag, findPaperEdgeGrab, restingEdgeGrab, collectFlatPaperLines,
-  middleLineAlong, computeHandAlignTargets, snapStandingAngle, staysUp, resolveHingeRelease, createCreaseRub,
+  endsBehind, pleatEnds, isPleatedAlong, middleLineAlong, computeHandAlignTargets, snapStandingAngle, staysUp, resolveHingeRelease, createCreaseRub,
   advanceCreaseRub, rubbedSpans, ridgeOnPaper, isRubMotion, HAND_HOME_PITCH, resolveTurnRelease, flickOver, deskVisibility,
   swingRouteGap, trackFlapOpening, HAND_OPEN_REST_MS, trackCarry, carriesOver, shareOfSwing, liesAlike, readFlapPull, coverTest, edgesMeetingAt, marksAcross,
   pullsOffPaper, pullsTipAside, takesHingeAlong, isWithinPile, landingsAhead, snapDoubt, cleanPullTolerance, paperOutlineAngles, settleSpin,
@@ -6345,6 +6345,52 @@ console.log('\n=== 77. Pleated paper is pulled open: ridges, a folding screen, a
   console.log('  [OK] Pleats open without a strip being bent');
 
   function half(type) { return fold(type, [-3, 0], [3, 0], -1); }
+}
+
+console.log('\n=== 78. Pleating by hand: the next strip becomes as wide as the last one, and every layer of them comes along ===');
+{
+  const over = { type: 'flip', axis: 'y' }, made = (steps) => compilePlanarTimeline({ width: 2, height: 2 }, steps).finalState.faces;
+  const fold = (at, more = {}) => ({ type: 'valley', foldDir: 'valley', p1: [-3, at], p2: [3, at], side: -1, angleDeg: 180, layerScope: 'all', ...more });
+  /** The lowest edge of the paper, with the sheet that ends there nearest to the viewer (or farthest from them: -1). */
+  const lowest = (faces, viewSign) => {
+    const at = faces.flatMap(f => f.pts), low = Math.min(...at.map(p => p.y)), [from, to] = [Math.min, Math.max].map(m => m(...at.map(p => p.x)));
+    const sheet = sheetAndCovers(faces, listSheetsAt(faces, v3(0.1, low, 0), viewSign)[0].face).sheet.map(i => faces[i]);
+    return { edge: { a: v3(from, low, 0), b: v3(to, low, 0) }, sheet, pt: v3(0.1, low, 0) };
+  };
+  const felt = (faces, viewSign = 1) => { const { edge, sheet } = lowest(faces, viewSign); return endsBehind(faces, sheet, edge, viewSign); };
+  const isPleated = (faces, viewSign = 1) => { const { edge, sheet } = lowest(faces, viewSign); return isPleatedAlong(faces, sheet, edge, viewSign); };
+  for (const n of [5, 8]) {
+    const width = 2 / n, steps = [];
+    for (let k = 1; k < n - 1; k++) {
+      steps.push(fold(-1 + width * k));
+      const lying = made(steps), say = `78a: ${n} strips, ${k} folded`;
+      steps.push(over);
+      const faces = made(steps), ends = felt(faces), { edge, pt } = lowest(faces, 1);
+      assert(ends.length === 1 && ends[0].kind === 'pleat' && Math.abs(Math.abs(ends[0].off) - width) < 1e-6, `${say}: one feels where they end (${ends.map(q => `${q.kind} ${q.off.toFixed(3)}`)})`);
+      const [there, ...more] = computeHandAlignTargets(pt, [edge], ends);
+      assert(there?.kind === 'pleat' && !more.length && Math.abs(there.y - pt.y - 2 * width) < 1e-6 && Math.abs(there.x - pt.x) < 1e-6, `${say}: laid up to there the next one is as wide`);
+      assert(isPleated(faces) === k > 1, `${say}: ${k > 1 ? 'all the strips are' : 'the only one is'} in the hand ${k > 1 ? 'together' : 'anyway'}`);
+      // The other way round, before the paper is turned over: folded behind it
+      assert(!felt(lying).length && !isPleated(lying) && felt(lying, -1).length === 1 && isPleated(lying, -1) === k > 1, `${say}: folded away from the viewer they are found from behind`);
+      const top = lowest(lying, 1), isEnd = pleatEnds(lying, [top.edge]);
+      assert(isEnd({ a: v3(-1, top.pt.y + width, 0), b: v3(1, top.pt.y + width, 0) }) && !isEnd({ a: v3(-1, top.pt.y + width * 1.5, 0), b: v3(1, top.pt.y + width * 1.5, 0) }), `${say}: and seen from the front that line is the end of a pleat`);
+    }
+  }
+
+  // Sheets that begin farther up are wrapped; a crease that only lies open, or an edge one sees, is not felt
+  const half = [fold(0.4, { side: 1 }), over], wrapped = felt(made(half));
+  assert(wrapped.length === 1 && wrapped[0].kind === 'wrap' && Math.abs(Math.abs(wrapped[0].off) - 0.8) < 1e-6 && !isPleated(made(half)), `78b: the sheet behind begins there (${wrapped.map(q => `${q.kind} ${q.off.toFixed(3)}`)})`);
+  assert(!felt(made(half.slice(0, 1))).length, '78b: from this side one sees it');
+  assert(!felt(made([fold(-0.5), { type: 'unfoldLast' }])).length, '78b: an old crease has nothing behind it');
+
+  // Paper that lies double goes on twice behind the strips: then it is for the hand to say how many sheets it takes
+  assert(!isPleated(made([fold(0, { side: 1 }), over, fold(-0.75), over, fold(-0.5), over])), '78c: a second sheet that goes on is no strip');
+
+  // A place that is felt is less sure than one that is seen, but meant sooner than the middle of the paper
+  const doubt = (kind) => snapDoubt(kind, 6, 9);
+  assert(doubt('scar') < doubt('pleat') && doubt('pleat') < doubt('center') && doubt('center') < doubt('wrap'), '78d: what one feels, sees and guesses');
+  assert(['en', 'ko'].every(lang => UI_STRINGS[lang].snapPleat && UI_STRINGS[lang].snapWrap), '78d: both have a name');
+  console.log('  [OK] The hand feels where the strips behind end');
 }
 
 console.log(`\nSUMMARY: ${passed} passed, ${failed} failed`);
