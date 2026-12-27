@@ -3502,7 +3502,7 @@ export function initOrigamiStudio() {
     };
     // Free to press: over the paper's stage, with room for a finger before the next button begins
     const room = r + (finger ? 16 : 4);
-    const beside = [[room, 0], [-room, 0], [0, room], [0, -room]];
+    const beside = [0, 1, 2, 3, 4, 5, 6, 7].map(i => [room * Math.cos((i * Math.PI) / 4), room * Math.sin((i * Math.PI) / 4)]);
     // (the handle on the paper that opens its pocket, too)
     const pull = lastCam.pullHandleRect;
     const isOnPull = (it) => !!pull && Math.abs(at.x + it.dx - pull.x - pull.w / 2) < pull.w / 2 + r && Math.abs(at.y + it.dy - pull.y - pull.h / 2) < pull.h / 2 + r;
@@ -3522,9 +3522,13 @@ export function initOrigamiStudio() {
     } else {
       const all = [...shown.map(u => ({ n: u.n })), { n: 'all' }];
       if (isThick) all.splice(-2, 0, { n: 'more' });
+      // Outwards, or turned as little as it takes to keep clear of every button
       const outward = groups[0].dir + Math.PI;
-      const turns = [0, 0.7, -0.7, 1.4, -1.4, 2.2, -2.2, Math.PI];
-      items = turns.map(t => spread(all, outward + t)).reduce((m, q) => (free(q) > free(m) ? q : m));
+      let most = -1;
+      for (let i = 0; i < 18 && most < all.length; i++) {
+        const fan = spread(all, outward + (i % 2 ? 0.35 : -0.35) * Math.ceil(i / 2)), n = free(fan);
+        if (n > most) [items, most] = [fan, n];
+      }
     }
     const had = state.sheetFan;
     state.sheetFan = {
