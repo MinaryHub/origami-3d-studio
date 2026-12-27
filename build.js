@@ -14,6 +14,7 @@ const moduleOrder = [
   'src/math3d.js',
   'src/handFold.js',
   'src/paperPhysics.js',
+  'src/bag.js',
   'src/gifEncoder.js',
   'src/planarEngine.js',
   'src/origamiAnalysis.js',

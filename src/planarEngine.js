@@ -10,6 +10,7 @@ import {
   convexOutline, easeInOutCubic,
 } from './math3d.js';
 import { getPaperMaterial, applyCreaseMemoryRelief, solveInextensibleDeform } from './paperPhysics.js';
+import { blowUp, blowUpInPieces } from './bag.js';
 
 // Each face may carry `up`: the unit direction in which higher layer indices stack for
 // that face. It is +z for paper lying in the table plane and is rotated together with
@@ -24,6 +25,11 @@ function rotUp(f, axis, ang) {
   return { x: r.x / l, y: r.y / l, z: r.z / l };
 }
 function negUp(u) { return { x: -u.x, y: -u.y, z: -u.z }; }
+/** Paper that is blown up goes on being round when it is turned: `ups` is which way is up at each corner, `lit` how it is turned to the light. */
+const roundAs = (f, turn, isOver = false) => (!f.ups ? {} : {
+  ups: f.ups.map(turn), smoothEdges: f.smoothEdges, ...(f.lit ? { lit: f.lit.map(turn) } : {}), ...(f.bulge ? { bulge: isOver ? -f.bulge : f.bulge } : {}),
+  ...(f.buried ? { buried: isOver ? { above: f.buried.below, below: f.buried.above } : f.buried } : {}),
+});
 
 /** The normal of a plane, pointing the same way for every sheet in it */
 const planeUp = (n) => (n.z < -1e-9 || (n.z <= 1e-9 && (n.y < -1e-9 || (n.y <= 1e-9 && n.x < 0))) ? scale(n, -1) : n);
@@ -88,6 +94,7 @@ export function clonePaperState(state) {
       layer: f.layer,
       ...(f.up ? { up: { ...f.up } } : {}),
       ...(f.creepShift ? { creepShift: { ...f.creepShift } } : {}),
+      ...roundAs(f, u => ({ ...u })),
     })),
     creases: state.creases.map(c => ({ ...c })),
     cuts: (state.cuts || []).map(c => ({ ...c })),
@@ -154,7 +161,8 @@ function silhouettesOverlap(a, b, eps = 1e-3) {
  * cleanly so global stack height reflects true physical overlap rather than fold count.
  */
 export function compactLayers(faces) {
-  if (!Array.isArray(faces) || faces.length === 0) return faces;
+  // (round paper is drawn in many pieces: those of one sheet must stay on one level)
+  if (!Array.isArray(faces) || faces.length === 0 || faces.some(f => f.ups)) return faces;
   const backwards = countedBackwards(faces);
   const turn = () => faces.forEach((f, i) => { if (backwards?.[i]) f.layer = 0 - f.layer; });
   turn();
@@ -1763,6 +1771,11 @@ function balloonCube(state) {
   }
   const guides = [1, -1].map(end => ({ p1: at(-H, end * H), p2: at(H, end * H), type: 'mountain' }));
   return { facesAt, creases, guides };
+}
+
+/** Is there room inside a folded model to blow it up? Worked out piece by piece: every `yield` is a place to stop at. */
+export function* blowsUp(state) {
+  return !!balloonCube(state) || !!(yield* blowUpInPieces(state.faces, jointsOf));
 }
 
 /**
@@ -4359,6 +4372,7 @@ function compilePlanarStepRaw(baseState, step) {
           layer: e > 0.5 ? -f.layer : f.layer,
           up: e > 0.5 ? negUp(ru) : ru,
           ...(rc ? { creepShift: rc } : {}),
+          ...roundAs(f, u => rotateAroundAxis(e > 0.5 ? negUp(u) : u, origin, axis, ang), e > 0.5),
         };
       });
       return {
@@ -4380,6 +4394,7 @@ function compilePlanarStepRaw(baseState, step) {
         layer: -f.layer,
         up: negUp(rotUp(f, axis, Math.PI)),
         ...(rc ? { creepShift: rc } : {}),
+        ...roundAs(f, u => rotateAroundAxis(negUp(u), origin, axis, Math.PI), true),
       };
     });
     compactLayers(endState.faces);
@@ -4401,6 +4416,7 @@ function compilePlanarStepRaw(baseState, step) {
           layer: f.layer,
           up: rotUp(f, axis, ang),
           ...(rc ? { creepShift: rc } : {}),
+          ...roundAs(f, u => rotateAroundAxis(u, origin, axis, ang)),
         };
       });
       return { faces, creases: baseState.creases, guides: [] };
@@ -4414,6 +4430,7 @@ function compilePlanarStepRaw(baseState, step) {
         layer: f.layer,
         up: rotUp(f, axis, totalRad),
         ...(rc ? { creepShift: rc } : {}),
+        ...roundAs(f, u => rotateAroundAxis(u, origin, axis, totalRad)),
       };
     });
     return { evaluate, endState };
@@ -6187,14 +6204,16 @@ function compilePlanarStepRaw(baseState, step) {
     }
 
     const mode = step.mode === 'inflate' ? 'inflate' : 'boatHull';
-    const balloon = mode === 'inflate' ? balloonCube(baseState) : null;
+    // The water bomb becomes a cube; what else has room inside gets round (`bag`: older folds did not know that yet)
+    const balloon = mode === 'inflate' ? balloonCube(baseState) || (step.bag && blowUp(baseState.faces, jointsOf)) : null;
     if (balloon) {
-      const evaluate = (t, opts) => ({
-        faces: balloon.facesAt(progressOf(t, opts)), creases: baseState.creases, guides: balloon.guides,
-      });
+      const evaluate = (t, opts) => {
+        const e = progressOf(t, opts); // (flat again it is the sheet it was, not one cut into the pieces it bends in)
+        return { faces: e > 1e-4 ? balloon.facesAt(e) : baseState.faces, creases: baseState.creases, guides: balloon.guides || [] };
+      };
       const endState = clonePaperState(baseState);
       endState.faces = balloon.facesAt(1).map(({ moving, ...f }) => f);
-      endState.creases = [...baseState.creases, ...balloon.creases];
+      endState.creases = [...baseState.creases, ...(balloon.creases || [])];
       return { evaluate, endState, physicsNote: '', blocked: '' };
     }
     const cx = (minX + maxX) * 0.5;
@@ -7016,6 +7035,8 @@ function aheadOf(part, { room, along }) {
 }
 
 export function compilePlanarStep(baseState, step) {
+  // What is blown up can only be turned to be looked at: flat again, it can be folded on
+  if (step.type !== 'flip' && step.type !== 'rotate' && baseState.faces.some(f => f.ups)) return { ...standsStill(baseState), physicsNote: '', blocked: 'round' };
   if (step.type === 'cut') return compileCutStep(baseState, step);
   const raw = compilePlanarStepRaw(baseState, step);
   const cuts = baseState.cuts || [];
@@ -7054,14 +7075,15 @@ function applyRigidOpsToFrame(frame, ops) {
   }
   return {
     faces: frame.faces.map(f => {
-      const u = applyRigidOpsToPoint(upOf(f), ops);
+      // Rotated stacking direction; flips also negate the layer index, so negate it back
+      const turned = (q) => { const u = applyRigidOpsToPoint(q, ops); return flipSign < 0 ? negUp(u) : u; };
       return {
         ...f,
         pts: f.pts.map(p => applyRigidOpsToPoint(p, ops)),
         uvs: f.uvs,
         layer: f.layer * flipSign,
-        // Rotated stacking direction; flips also negate the layer index, so negate it back
-        up: flipSign < 0 ? negUp(u) : u,
+        up: turned(upOf(f)),
+        ...roundAs(f, turned, flipSign < 0),
       };
     }),
     creases: frame.creases,

@@ -1,6 +1,6 @@
 import fs from 'fs';
 import { ORIGAMI_CATALOG } from '../src/kinematicModels.js';
-import { compilePlanarTimeline, comesOutOver, sheetsGoneAlong, turnsPage, bodyBehind, sheetsEndingAt, tipOfGrip, compactLayers, computeSnapPoints, computeAngleBisectorTargets, getScaleTicks, analyzeLineFoldSides, compilePlanarStep, foldWithPile, seekPairVariants, createInitialPaper, estimateBendRadius, bendTipOffset, paperAreaBySide, suggestGrabLayer, analyzeGrabPoint, findUnfoldTargetForUV,
+import { compilePlanarTimeline, blowsUp, comesOutOver, sheetsGoneAlong, turnsPage, bodyBehind, sheetsEndingAt, tipOfGrip, compactLayers, computeSnapPoints, computeAngleBisectorTargets, getScaleTicks, analyzeLineFoldSides, compilePlanarStep, foldWithPile, seekPairVariants, createInitialPaper, estimateBendRadius, bendTipOffset, paperAreaBySide, suggestGrabLayer, analyzeGrabPoint, findUnfoldTargetForUV,
   findHeldFace, reachPinchedPaper, limitFoldReach, sheetsLiftedWith, twinGap, sheetsBoundTo, paperPassesThroughItself, coversStandingFlap, stackOrderBroken, listSheetsAt, sheetAndCovers, withoutStep, foldedLast, stepsWithout, stepsWith, sheetsOverlap, isFlatPaper,
   bodiesAtTip, bodiesBeside, closeStackRules, foldVariants, ridgesOfSheet, wanderingCreases, tipAxis, otherPlies, endOfBox } from '../src/planarEngine.js';
 import { localizeModel } from '../src/i18n.js';
@@ -11,6 +11,7 @@ import { encodeWorkShareHash, decodeWorkShareHash, parseWorkJsonText, undoDepth 
 import { squeezeJs, squeezeCss } from '../tools/squeeze.js';
 import { createPaperAudio } from '../src/paperAudio.js';
 import { buildCreasePatternSvg, renderInstructionSheetCanvas } from '../src/studioExporters.js';
+import { evenness } from '../src/bag.js';
 import { extractStepPracticeGuides, matchStrokeToPracticeGuides, extractPracticeCornerHint, matchCornerDragToPracticeGuides } from '../src/practiceMode.js';
 import { PAPER_PATTERNS, computeLayerThick, renderOrigami3D, firstRing, pick3DCreaseAtPoint, sheetsOverlap2D, lineOverSheets, placeBesidePaper, isScreenPointOccluded, markHiddenSheets } from '../src/renderer3d.js';
 import {
@@ -5785,6 +5786,75 @@ console.log('\nTest Group 71: What Goes Up With the Flap Is in the Hand');
   assert(!pages({ type: 'valley', foldDir: 'valley', p1: [0, 1], p2: [0, -2], side: 1, angleDeg: 180, layerScope: 'all' }), '71c: with all the paper it is folded in half');
   assert(!turnsPage(paper, { type: 'valley', foldDir: 'valley', p1: [0, 1], p2: [0, -2], side: 1, angleDeg: 180, layerScope: 'all' }), '71c: a plain sheet has no pages');
   console.log('  [OK] Paper that goes up with the flap in the hand is held, too: the crease comes out straight');
+}
+
+console.log('\nTest Group 72: A Hollow Model Is Blown Up Round');
+{
+  const cup = ORIGAMI_CATALOG.find(q => q.id === 'model-cup'), { finalState: flat } = compilePlanarTimeline(cup.paper, cup.steps);
+  const blow = { type: 'shape3d', mode: 'inflate', bag: true }, whole = (g) => { for (;;) { const { done, value } = g.next(); if (done) return value; } };
+  const at = (made, t) => made.evaluate(t, { progress: t, bend: false }).faces, near = (a, b, eps = 1e-6) => dist(a, b) < eps;
+  const cross3 = (p) => p.slice(1, -1).reduce((m, a, i) => add(m, cross(sub(a, p[0]), sub(p[i + 2], p[0]))), v3(0, 0, 0)), areaOf = (faces) => faces.reduce((m, f) => m + Math.hypot(...Object.values(cross3(f.pts))) / 2, 0);
+  const made = compilePlanarStep(flat, blow), round = made.endState;
+  assert(whole(blowsUp(flat)) === true && !made.blocked, `72a: there is room in a paper cup (${made.blocked || 'ok'})`);
+  const heights = round.faces.flatMap(f => f.pts.map(p => p.z)), lo = Math.min(...heights), hi = Math.max(...heights);
+  assert(hi > 0.15 && Math.abs(lo + hi) < 0.02 && round.faces.every(f => f.ups?.length === f.pts.length), `72a: it stands as far out in front as behind (${lo.toFixed(3)} … ${hi.toFixed(3)})`);
+  assert(at(made, 0).length === flat.faces.length && at(made, 0).every((f, i) => f.pts.every((p, k) => near(p, flat.faces[i].pts[k]))), '72a: before it is pulled it is the flat cup');
+  for (const t of [0.25, 0.6, 1]) {
+    const faces = at(made, t), spots = new Map();
+    let gap = 0;
+    for (const f of faces) f.uvs.forEach((q, i) => {
+      const key = `${q.u.toFixed(5)},${q.v.toFixed(5)}`;
+      if (spots.has(key)) gap = Math.max(gap, dist(spots.get(key), f.pts[i])); else spots.set(key, f.pts[i]);
+    });
+    assert(gap < 1e-4, `72b: one sheet without a tear at ${t} (${gap})`);
+    assert(comesOutOver(flat.faces, faces) < 0.01, `72b: and no inner sheet comes out through the outer one at ${t}`);
+    const grown = areaOf(faces) / areaOf(flat.faces);
+    assert(Math.abs(grown - 1) < 0.02, `72b: paper does not stretch (${grown.toFixed(4)} at ${t})`);
+  }
+  // Saved work blown up the old way keeps the way it had, and what has no room inside is not offered
+  assert(compilePlanarStep(flat, { type: 'shape3d', mode: 'inflate' }).blocked === 'collide', '72c: an old step means what it always meant');
+  const { finalState: half } = compilePlanarTimeline({ width: 2, height: 2 }, [{ type: 'valley', foldDir: 'valley', p1: [-2, 0], p2: [2, 0], side: 1, angleDeg: 180, layerScope: 'all' }]);
+  assert(whole(blowsUp(half)) === false && !compilePlanarStep(half, blow).endState.faces.some(f => f.ups), '72c: a sheet folded in half is no bag');
+
+  // Turned over it stays round, flap by flap; nothing is folded on it; opened again it is the flat cup
+  const over = compilePlanarStep(round, { type: 'flip', axis: 'y' }).endState;
+  assert(over.faces.length === round.faces.length && over.faces.every((f, i) => f.ups && f.bulge === (round.faces[i].bulge && -round.faces[i].bulge)), '72d: turned over the front half is the back half');
+  assert(over.faces.every((f, i) => { const a = f.buried, b = round.faces[i].buried; return !a === !b && (!a || (a.above === b.below && a.below === b.above)); }), '72d: and what lay hidden from above is hidden from below');
+  const fold = { type: 'valley', foldDir: 'valley', p1: [-2, 0], p2: [2, 0], side: 1, angleDeg: 180, layerScope: 'all' }, refused = compilePlanarStep(round, fold);
+  assert(refused.blocked === 'round' && refused.endState.faces.length === round.faces.length, `72d: round paper is not folded (${refused.blocked})`);
+  assert(UI_STRINGS.en.toastBlockedRound && UI_STRINGS.ko.toastBlockedRound, '72d: and it is said why, in both languages');
+  const back = compilePlanarTimeline(cup.paper, [...cup.steps, blow, { type: 'unfoldLast' }]).finalState;
+  assert(back.faces.length === flat.faces.length && back.faces.every((f, i) => !f.ups && f.layer === flat.faces[i].layer && f.pts.every((p, k) => near(p, flat.faces[i].pts[k]))), `72d: opened again it is flat as before (${back.faces.length} faces)`);
+  const layers = round.faces.map(f => f.layer);
+  assert(compactLayers(round.faces) === round.faces && round.faces.every((f, i) => f.layer === layers[i]), '72d: its sheets are not counted anew');
+
+  // Offered for finished work, which is even on both sides; not for a sheet with one corner turned in
+  const { finalState: ear } = compilePlanarTimeline({ width: 2, height: 2 }, [fold, { type: 'valley', foldDir: 'valley', p1: [2, -2], p2: [-1, 1], side: -1, angleDeg: 180, layerScope: 'all' }]);
+  assert(evenness(flat.faces).upright > 0.93 && evenness(ear.faces).best < 0.93, `72e: a cup is even, a turned-in corner is not (${evenness(flat.faces).upright.toFixed(2)}, ${evenness(ear.faces).best.toFixed(2)})`);
+
+  // Painted half by half: first what is seen from inside, then sheet upon sheet
+  for (const faces of [round.faces, over.faces]) {
+    for (const [yaw, pitch] of [[0, -0.4], [0.7, -0.9], [-1.2, -0.6]]) {
+      const { paperItems } = renderOrigami3D(makeMockCtx(), 900, 650, { faces, creases: [], guides: [] }, { camera: { yaw, pitch, distance: 4.4, target: v3(0, 0, 0) } });
+      const wrong = paperItems.filter((it, k) => paperItems.slice(0, k).some(was => was.shell === it.shell && (was.isInner === it.isInner ? it.layerKey < was.layerKey - 1e-3 : it.isInner) && sheetsOverlap2D(it, was)));
+      assert(paperItems.length > 100 && wrong.length === 0, `72f: painted in its order from ${yaw}, ${pitch} (${wrong.length} of ${paperItems.length} not)`);
+    }
+  }
+  console.log('  [OK] Air goes in between the sheets, and the paper stays whole');
+}
+{
+  // The printed sheet of steps: long names go on in a second line, and only what does not fit there ends in "…"
+  const texts = [], before = globalThis.document;
+  globalThis.document = { createElement: () => { const c = { width: 0, height: 0 }; c.getContext = () => { const x = makeMockCtx(); x.canvas = c; x.fillText = (text, px, py) => texts.push({ text: String(text), y: py }); return x; }; return c; } };
+  const names = ['Valley Fold · Front sheet only · On the crease · To the corner', ...Array(7).fill('Flip')], notes = ['Bring the tip down to the line in the middle and press the ridge with a finger'];
+  try {
+    renderInstructionSheetCanvas({ name: 'x', displaySteps: names.map((displayLabel, i) => ({ displayLabel, displayDesc: notes[i] })) }, () => ({ faces: createInitialPaper(2, 2).faces, creases: [], guides: [] }), {});
+  } finally {
+    if (before === undefined) delete globalThis.document; else globalThis.document = before;
+  }
+  const shown = texts.map(({ text }) => text.replace(/\u00a0/g, ' ')), first = shown.findIndex(q => q.includes('Valley Fold'));
+  assert(shown[first]?.endsWith('Front sheet only') && shown[first + 1] === 'On the crease · To the corner', `72g: a step's name is broken between its parts (${JSON.stringify(shown.slice(first, first + 3))})`);
+  assert(shown.some(q => q.endsWith('Flip')) && shown.every(q => !/ ·$|^· /.test(q)), '72g: no line begins or ends with a dot');
 }
 
 console.log(`\nSUMMARY: ${passed} passed, ${failed} failed`);

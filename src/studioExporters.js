@@ -237,31 +237,25 @@ export function downloadVideoBlob(blob, title, mimeType = '') {
   triggerBlobDownload(blob, fname);
 }
 
+/** Text that goes on in the next line where one is full; what does not fit into the last ends in "…". Tells how many lines it took. */
 function drawWrappedSheetText(ctx, text, x, y, maxWidth, lineHeight, maxLines = 2) {
-  const raw = String(text || '').trim();
-  if (!raw) return;
-  const words = raw.split(/\s+/);
   const lines = [];
   let line = '';
-  for (let i = 0; i < words.length; i++) {
-    const test = line ? `${line} ${words[i]}` : words[i];
-    if (ctx.measureText(test).width > maxWidth && line) {
-      lines.push(line);
-      line = words[i];
-      if (lines.length === maxLines - 1) break;
+  for (const word of String(text || '').trim().split(/[^\S\u00a0]+/).filter(Boolean)) {
+    const test = line ? `${line} ${word}` : word;
+    if (line && lines.length < maxLines - 1 && ctx.measureText(test).width > maxWidth) {
+      lines.push(line.replace(/ ·$/, ''));
+      line = word === '·' ? '' : word;
     } else {
       line = test;
     }
   }
   if (line) lines.push(line);
-  if (lines.length > maxLines) lines.length = maxLines;
-  for (let i = 0; i < lines.length; i++) {
-    let str = lines[i];
-    while (str.length > 3 && ctx.measureText(str).width > maxWidth) {
-      str = `${str.slice(0, -2)}…`;
-    }
+  lines.forEach((str, i) => {
+    while (str.length > 3 && ctx.measureText(str).width > maxWidth) str = `${str.slice(0, -2)}…`;
     ctx.fillText(str, x, y + i * lineHeight);
-  }
+  });
+  return lines.length;
 }
 
 /**
@@ -423,12 +417,13 @@ export function renderInstructionSheetCanvas(model, evaluateAtPos, options = {})
       ctx.fillText(`${stepLabelPrefix} ${sIdx + 1}`, x + 12, y + imgH + 8);
       ctx.fillStyle = '#1c1917';
       ctx.font = '700 12.5px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
-      ctx.fillText(String(stepMeta?.displayLabel || stepMeta?.displayTech || '').slice(0, 32), x + 12, y + imgH + 24);
+      const label = String(stepMeta?.displayLabel || stepMeta?.displayTech || '').split(' · ').map(part => part.replace(/ /g, '\u00a0')).join(' · ');
+      const labelLines = drawWrappedSheetText(ctx, label, x + 12, y + imgH + 24, cellW - 24, 15);
       const desc = stepMeta?.displayNote || stepMeta?.displayDesc || '';
       if (desc) {
         ctx.fillStyle = '#57534e';
         ctx.font = '400 11px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
-        drawWrappedSheetText(ctx, desc, x + 12, y + imgH + 42, cellW - 24, 14, 2);
+        drawWrappedSheetText(ctx, desc, x + 12, y + imgH + 27 + 15 * labelLines, cellW - 24, 14, labelLines > 1 ? 1 : 2);
       }
     }
   }

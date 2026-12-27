@@ -6,7 +6,8 @@
 // ============================================================================
 
 import { buildCamera, focalPixels, turnFlat, v3, add, sub, scale, dot, cross, norm, dist, polyNormal, polyCentroid, polyArea3D, screenToPlane, worldToCamera, projectPoint, splitPolygonByPlane, convexOutline } from './math3d.js';
-import { BEND_FACE_BUDGET, compilePlanarTimeline, compilePlanarStep, computeSnapPoints, computeAngleBisectorTargets, getScaleTicks, analyzeLineFoldSides, createInitialPaper, paperAreaBySide, findHeldFace, reachPinchedPaper, foldsAsFarAs, sheetsLiftedWith, bodyBehind, sheetsEndingAt, twinGap, bodiesAtTip, bodiesBeside, tipAxis, wanderingCreases, sheetsBoundTo, sheetsGoneAlong, turnsPage, seekFoldVariants, seekPairVariants, foldWithPile, isFlatPaper, analyzeGrabPoint, suggestGrabLayer, listSheetsAt, sheetAndCovers, sheetsOverlap, findUnfoldTargetForUV, uvPolyCentroid, withoutStep, foldedLast, stepsWithout, stepsWith, ridgesOfSheet, otherPlies, endOfBox } from './planarEngine.js';
+import { BEND_FACE_BUDGET, compilePlanarTimeline, compilePlanarStep, computeSnapPoints, computeAngleBisectorTargets, getScaleTicks, analyzeLineFoldSides, createInitialPaper, paperAreaBySide, findHeldFace, reachPinchedPaper, foldsAsFarAs, sheetsLiftedWith, bodyBehind, sheetsEndingAt, twinGap, bodiesAtTip, bodiesBeside, tipAxis, wanderingCreases, sheetsBoundTo, sheetsGoneAlong, turnsPage, seekFoldVariants, seekPairVariants, foldWithPile, isFlatPaper, analyzeGrabPoint, suggestGrabLayer, listSheetsAt, sheetAndCovers, sheetsOverlap, findUnfoldTargetForUV, uvPolyCentroid, blowsUp, withoutStep, foldedLast, stepsWithout, stepsWith, ridgesOfSheet, otherPlies, endOfBox } from './planarEngine.js';
+import { evenness } from './bag.js';
 import { ORIGAMI_CATALOG, PAPER_PRESETS } from './kinematicModels.js';
 import { renderOrigami3D, sheetsOverlap2D, drawDragBadge, renderCreasePattern2D, computeLayerThick, isScreenPointOccluded, distToSegmentSq2D, pick3DCreaseAtPoint, PAPER_PATTERNS } from './renderer3d.js';
 import { GifEncoder, createGifWorker } from './gifEncoder.js';
@@ -1097,7 +1098,7 @@ export function initOrigamiStudio() {
   /** The paper after these steps, and the points on it that a hand or a line can aim at. */
   function compileSheet(paper, steps) {
     const compiledPlanar = compilePlanarTimeline(paper || { width: 2, height: 2 }, steps);
-    const aims = (opts) => (state.mode === 'free' ? computeSnapPoints(compiledPlanar.finalState, opts) : []);
+    const aims = (opts) => (state.mode === 'free' && !isBlownUp(compiledPlanar) ? computeSnapPoints(compiledPlanar.finalState, opts) : []);
     return { compiledPlanar, snapPoints: aims(), lineSnapPoints: aims({ dense: true, scaleMode: state.lineScaleMode }) };
   }
 
@@ -1925,6 +1926,7 @@ export function initOrigamiStudio() {
       notPocket: 'toastBlockedNotPocket',
       notFlap: 'toastBlockedNotFlap',
       notBoat: 'toastBlockedNotBoat',
+      round: 'toastBlockedRound',
     }[reason] || 'toastBlockedCollide';
   }
 
@@ -2668,11 +2670,7 @@ export function initOrigamiStudio() {
       return;
     }
     if (macroId === 'inflate') {
-      addFreeStep({
-        type: 'shape3d', mode: 'inflate',
-        label: '3D Inflate', labelEn: '3D Inflate', labelKo: '입체 부풀리기',
-        techniqueEn: '3D Inflate', techniqueKo: '입체 부풀리기',
-      });
+      addFreeStep({ ...BLOW_UP });
       return;
     }
     if (macroId === 'physicsPull') {
@@ -3411,9 +3409,20 @@ export function initOrigamiStudio() {
     return [0.1, 0.5, 0.9].some(k => !isCovered(pts[i].x + a.x * (1 - k) + b.x * k, pts[i].y + a.y * (1 - k) + b.y * k, layer || 0));
   }
 
+  /** The step that blew the paper up or pulled it into a solid shape: then the hand turns it to look at it, and does not fold it any more. */
+  function shapingStep() {
+    const last = state.freeSteps[state.freeSteps.length - 1 - [...state.freeSteps].reverse().findIndex(s => s.type !== 'flip' && s.type !== 'rotate')];
+    return last?.type === 'shape3d' || last?.mode === 'pullApart' ? last : null;
+  }
+
+  /** Round paper is not folded with any tool (see `compilePlanarStep`), only looked at from all sides. */
+  function isBlownUp(sheet = state.compiledPlanar) {
+    return !!sheet?.finalState.faces[0]?.ups;
+  }
+
   /** What would a pinch at this screen point pick up? Corner first, then the nearest edge, of no sheet that is one of `reach.but`. */
   function findHandGrab(sx, sy, w, h, reach = null) {
-    if (!lastCam || !state.compiledPlanar) return null;
+    if (!lastCam || !state.compiledPlanar || shapingStep()) return null;
     reach ||= handGrabReach();
     const faces = state.compiledPlanar.finalState.faces;
     const viewSign = isViewingBackSide() ? -1 : 1;
@@ -7181,7 +7190,93 @@ export function initOrigamiStudio() {
     return corners.every(p => corners.some(q => Math.hypot(a + b - p.x - q.x, p.y - q.y, (p.z || 0) - (q.z || 0)) < (b - a) * 0.03));
   }
 
-  let pull3DCache = { of: null, spec: null };
+  const BLOW_UP = {
+    type: 'shape3d', mode: 'inflate', bag: true,
+    label: '3D Inflate', labelEn: '3D Inflate', labelKo: '입체 부풀리기',
+    techniqueEn: '3D Inflate', techniqueKo: '입체 부풀리기',
+  };
+
+  /** What the finished model could be pulled or blown up into: { worldPt, step, labelKey } or null. Every `yield` is a place to stop at. */
+  function* findPull3D(fs, lastStep) {
+    const faces = fs.faces || [];
+    if (faces.length < 4) return null;
+    let minL = Infinity, maxL = -Infinity;
+    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity, minZ = Infinity, maxZ = -Infinity;
+    for (const f of faces) {
+      if (f.layer < minL) minL = f.layer;
+      if (f.layer > maxL) maxL = f.layer;
+      for (const p of f.pts) {
+        if (p.x < minX) minX = p.x; if (p.x > maxX) maxX = p.x;
+        if (p.y < minY) minY = p.y; if (p.y > maxY) maxY = p.y;
+        const z = p.z || 0;
+        if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
+      }
+    }
+    const spanL = maxL - minL;
+    if (spanL < 2.5 || maxZ - minZ >= 0.14) return null;
+    let topSpanX = 0, botSpanX = 0;
+    const yHi = maxY - (maxY - minY) * 0.15;
+    const yLo = minY + (maxY - minY) * 0.15;
+    let tMin = Infinity, tMax = -Infinity, bMin = Infinity, bMax = -Infinity;
+    for (const f of faces) {
+      for (const p of f.pts) {
+        if (p.y >= yHi) { if (p.x < tMin) tMin = p.x; if (p.x > tMax) tMax = p.x; }
+        if (p.y <= yLo) { if (p.x < bMin) bMin = p.x; if (p.x > bMax) bMax = p.x; }
+      }
+    }
+    if (Number.isFinite(tMin)) topSpanX = tMax - tMin;
+    if (Number.isFinite(bMin)) botSpanX = bMax - bMin;
+    // A pocket opens into a diamond only when its two halves mirror each other
+    const isEven = isMirrored(faces.flatMap(f => f.pts.map(p => ({ x: p.x, y: p.y }))));
+    const isHatTriangle = isEven && lastStep.type !== 'pocketOpen' && topSpanX < (maxX - minX) * 0.18 && botSpanX > (maxX - minX) * 0.65;
+    // What is blown up need not be quite as even. With seven sheets (as in a cup) the work may be finished, with twice that it is, whichever way it lies
+    const { upright, best } = spanL > 5.5 ? evenness(faces) : {};
+
+    const pulls = [
+      lastStep.type === 'pocketOpen' && spanL >= 5.5 && ['pull3dBoat', {
+        type: 'shape3d', mode: 'boatHull',
+        label: 'Pull Boat Hull', labelEn: 'Pull Boat Hull', labelKo: '3D 배 펼치기',
+        techniqueEn: '3D Pull-Out', techniqueKo: '3D 배 펼치기',
+      }],
+      isHatTriangle && ['pull3dPocket', {
+        type: 'pocketOpen',
+        label: 'Open Pocket', labelEn: 'Open Pocket', labelKo: '주머니 벌려 누르기',
+        techniqueEn: 'Pocket Open', techniqueKo: '주머니 벌려 누르기',
+      }],
+      (spanL > 14 ? best : upright) > 0.93 && ['pull3dBlow', { ...BLOW_UP }],
+      isEven && !isHatTriangle && spanL >= 3 && ['pull3dShape', {
+        type: 'physicsDeform', mode: 'pullApart',
+        label: 'Pull & Shape', labelEn: 'Pull & Shape', labelKo: '물리 당겨 펼치기',
+        techniqueEn: 'XPBD Pull', techniqueKo: '물리 당겨 펼치기',
+      }],
+    ];
+    // Offer only what real paper could end up in, and what comes out as even as it was
+    const opensWell = ({ blocked, endState }, key) => {
+      if (blocked || key === 'pull3dBoat') return !blocked;
+      const pts = endState.faces.flatMap(f => f.pts), outline = convexOutline(pts, 1e-3);
+      return key === 'pull3dPocket' ? outline.length === 4 && isMirrored(outline) : isMirrored(pts);
+    };
+    for (const pull of pulls) {
+      if (!pull) continue;
+      yield;
+      const [labelKey, step] = pull;
+      if (!(labelKey === 'pull3dBlow' ? yield* blowsUp(fs) : opensWell(compilePlanarStep(fs, step), labelKey))) continue;
+      return { worldPt: v3(maxX + Math.max(0.22, (maxX - minX) * 0.20), (minY + maxY) * 0.5, 0.02), step, labelKey };
+    }
+    return null;
+  }
+
+  /** Does one more piece of that. Returns whether there is more to do. */
+  function lookForPull3D() {
+    const { work } = pull3DCache, { done, value } = work ? work.next() : { done: true };
+    if (work && done) {
+      Object.assign(pull3DCache, { work: null, spec: value });
+      if (value) state.dirty = true;
+    }
+    return !done;
+  }
+
+  let pull3DCache = { of: null, spec: null, work: null };
   function computePull3DHandle() {
     if (
       state.mode !== 'free' ||
@@ -7201,7 +7296,7 @@ export function initOrigamiStudio() {
       const b = computePaperBounds(state.compiledPlanar.finalState.faces);
       return {
         worldPt: v3(b.center.x + b.radius * 0.78, b.center.y, 0.02),
-        label: t('pull3dLiveBadge', Math.round(state.pull3DProgress * 100)),
+        label: t(state.pull3DStep.bag ? 'pull3dBlowBadge' : 'pull3dLiveBadge', Math.round(state.pull3DProgress * 100)),
         step: state.pull3DStep,
         active: true,
         hovered: true,
@@ -7213,70 +7308,8 @@ export function initOrigamiStudio() {
       return null;
     }
     if (pull3DCache.of !== state.compiledPlanar) {
-      pull3DCache = { of: state.compiledPlanar, spec: null };
-      const fs = state.compiledPlanar.finalState;
-      const faces = fs.faces || [];
-      if (faces.length >= 4) {
-        let minL = Infinity, maxL = -Infinity;
-        let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity, minZ = Infinity, maxZ = -Infinity;
-        for (const f of faces) {
-          if (f.layer < minL) minL = f.layer;
-          if (f.layer > maxL) maxL = f.layer;
-          for (const p of f.pts) {
-            if (p.x < minX) minX = p.x; if (p.x > maxX) maxX = p.x;
-            if (p.y < minY) minY = p.y; if (p.y > maxY) maxY = p.y;
-            const z = p.z || 0;
-            if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
-          }
-        }
-        const spanL = maxL - minL;
-        if (spanL >= 2.5 && (maxZ - minZ) < 0.14) {
-          let topSpanX = 0, botSpanX = 0;
-          const yHi = maxY - (maxY - minY) * 0.15;
-          const yLo = minY + (maxY - minY) * 0.15;
-          let tMin = Infinity, tMax = -Infinity, bMin = Infinity, bMax = -Infinity;
-          for (const f of faces) {
-            for (const p of f.pts) {
-              if (p.y >= yHi) { if (p.x < tMin) tMin = p.x; if (p.x > tMax) tMax = p.x; }
-              if (p.y <= yLo) { if (p.x < bMin) bMin = p.x; if (p.x > bMax) bMax = p.x; }
-            }
-          }
-          if (Number.isFinite(tMin)) topSpanX = tMax - tMin;
-          if (Number.isFinite(bMin)) botSpanX = bMax - bMin;
-          // A pocket opens into a diamond only when its two halves mirror each other
-          const isEven = isMirrored(faces.flatMap(f => f.pts.map(p => ({ x: p.x, y: p.y }))));
-          const isHatTriangle = isEven && lastStep.type !== 'pocketOpen' && topSpanX < (maxX - minX) * 0.18 && botSpanX > (maxX - minX) * 0.65;
-
-          const pulls = [
-            lastStep.type === 'pocketOpen' && spanL >= 5.5 && ['pull3dBoat', {
-              type: 'shape3d', mode: 'boatHull',
-              label: 'Pull Boat Hull', labelEn: 'Pull Boat Hull', labelKo: '3D 배 펼치기',
-              techniqueEn: '3D Pull-Out', techniqueKo: '3D 배 펼치기',
-            }],
-            isHatTriangle && ['pull3dPocket', {
-              type: 'pocketOpen',
-              label: 'Open Pocket', labelEn: 'Open Pocket', labelKo: '주머니 벌려 누르기',
-              techniqueEn: 'Pocket Open', techniqueKo: '주머니 벌려 누르기',
-            }],
-            isEven && !isHatTriangle && spanL >= 3 && ['pull3dShape', {
-              type: 'physicsDeform', mode: 'pullApart',
-              label: 'Pull & Shape', labelEn: 'Pull & Shape', labelKo: '물리 당겨 펼치기',
-              techniqueEn: 'XPBD Pull', techniqueKo: '물리 당겨 펼치기',
-            }],
-          ];
-          // Offer only what real paper could end up in, and what comes out as even as it was
-          const opensWell = ({ blocked, endState }, key) => {
-            if (blocked || key === 'pull3dBoat') return !blocked;
-            const pts = endState.faces.flatMap(f => f.pts), outline = convexOutline(pts, 1e-3);
-            return key === 'pull3dPocket' ? outline.length === 4 && isMirrored(outline) : isMirrored(pts);
-          };
-          const pull = pulls.find(p => p && opensWell(compilePlanarStep(fs, p[1]), p[0]));
-          if (pull) {
-            const worldPt = v3(maxX + Math.max(0.22, (maxX - minX) * 0.20), (minY + maxY) * 0.5, 0.02);
-            pull3DCache.spec = { worldPt, step: pull[1], labelKey: pull[0] };
-          }
-        }
-      }
+      pull3DCache = { of: state.compiledPlanar, spec: null, work: findPull3D(state.compiledPlanar.finalState, lastStep) };
+      ahead.since = performance.now(); // (to be found while the paper rests)
     }
     if (!pull3DCache.spec) return null;
     return {
@@ -8211,7 +8244,8 @@ export function initOrigamiStudio() {
     }
 
     // Scissors: a straight snip can start anywhere (even off the paper, like real scissors)
-    if (state.mode === 'free' && state.freeInteractMode === 'cut' && lastCam && state.compiledPlanar) {
+    const isRound = state.mode === 'free' && onShownSheet(() => isBlownUp());
+    if (state.mode === 'free' && state.freeInteractMode === 'cut' && !isRound && lastCam && state.compiledPlanar) {
       foldWhatIsShown();
       const start = cutPointAt(x, y, w, h);
       if (start) {
@@ -8229,7 +8263,7 @@ export function initOrigamiStudio() {
     }
 
     // Fold by hand: pinch an edge/corner to fold, rub a ridge to crease it, push the middle to turn the paper
-    if (state.mode === 'free' && isHandMode() && lastCam && state.compiledPlanar) {
+    if (state.mode === 'free' && (isHandMode() || isRound) && lastCam && state.compiledPlanar) {
       fanWait = null;
       const item = fanItemAt(x, y, w, h);
       if (item?.n === 'more') {
@@ -10235,9 +10269,15 @@ export function initOrigamiStudio() {
       return;
     }
 
+    if (isBlownUp()) {
+      bar.style.display = 'none';
+      syncPressCreaseButton();
+      return;
+    }
+
     // Hand mode: the paper itself is the interface. The only choice left is what pulling a flap means.
     if (isHandMode()) {
-      const canSwing = (state.compiledPlanar?.activeFoldCount || 0) > 0;
+      const canSwing = (state.compiledPlanar?.activeFoldCount || 0) > 0 && !shapingStep();
       const armedPre = state.freeTool === 'precrease';
       const stands = standInsteadOfLast(), ways = waysOfLastFold() || (stands && [{ way: '' }]), other = otherPileOfLast(), meant = whatElseWasMeant();
       if (!canSwing && !armedPre && !meant) {
@@ -10497,7 +10537,9 @@ export function initOrigamiStudio() {
     banner.style.display = 'flex';
     const canUnfold = (state.compiledPlanar?.activeFoldCount || 0) > 0;
     if (state.pull3DActive) {
-      sayHint(t('pull3dLiveBadge', Math.round(state.pull3DProgress * 100)));
+      sayHint(t(state.pull3DStep?.bag ? 'pull3dBlowBadge' : 'pull3dLiveBadge', Math.round(state.pull3DProgress * 100)));
+    } else if (!isHandMode() && isBlownUp() && shownSteps() >= state.freeSteps.length) {
+      sayHint(t('bannerHandShaped'));
     } else if (isHandMode() && !(state.dragFoldActive && !state.dragHingeActive)) {
       const tight = isMobileViewport();
       if (state.dragHingeActive) {
@@ -10512,6 +10554,8 @@ export function initOrigamiStudio() {
         sayHint(t('bannerHandRubbing'));
       } else if (!state.playing && shownSteps() < state.freeSteps.length) {
         sayHint(t('bannerLookingBack', shownSteps()));
+      } else if (shapingStep()) {
+        sayHint(t('bannerHandShaped'));
       } else if (state.paperPhysics && state.unpressedSpringback && !state.playing) {
         sayHint(t('bannerHandRubHint'));
       } else if (state.freeMirror) {
@@ -11447,13 +11491,13 @@ export function initOrigamiStudio() {
   const ahead = { sheet: null, since: 0, isHeard: false };
   function thinkAhead(now) {
     const sheet = state.compiledPlanar;
-    const rests = !!sheet && state.mode === 'free' && isHandMode() && !activePointers.size && !isPaperInHand() && !state.playing && !state.settle;
+    const rests = !!sheet && state.mode === 'free' && (isHandMode() || isSmartMode()) && !activePointers.size && !isPaperInHand() && !state.playing && !state.settle;
     if (!rests || sheet !== ahead.sheet) Object.assign(ahead, { sheet: rests ? sheet : null, since: now });
     else if (now - ahead.since > 300) {
       const began = performance.now();
       if (!ahead.isHeard) paperAudio.getReady();
       ahead.isHeard = true;
-      while (performance.now() - began < 5) if (!sheet.prepareHints()) { ahead.since = Infinity; break; }
+      while (performance.now() - began < 5) if (!(isHandMode() && sheet.prepareHints()) && !lookForPull3D()) { ahead.since = Infinity; break; }
     }
   }
 

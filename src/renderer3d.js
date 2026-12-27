@@ -314,6 +314,21 @@ function faceImageMatrix(face, scrPts, imgW, imgH, mirrorU = false) {
   return { a, b, c, d, e, f };
 }
 
+/** Round paper gets lighter and darker from corner to corner: the gradient that comes nearest to that, or where it is even one colour (`all`). */
+function shadeAcross(pts, tones) {
+  const n = pts.length, light = tones.map(([r, g, b]) => r + g + b), [mx, my, ml] = [pts.reduce((s, p) => s + p.x, 0) / n, pts.reduce((s, p) => s + p.y, 0) / n, light.reduce((s, v) => s + v, 0) / n];
+  let xx = 0, xy = 0, yy = 0, xl = 0, yl = 0;
+  pts.forEach((p, k) => { const x = p.x - mx, y = p.y - my, l = light[k] - ml; xx += x * x; xy += x * y; yy += y * y; xl += x * l; yl += y * l; });
+  const det = xx * yy - xy * xy, gx = (xl * yy - yl * xy) / det, gy = (yl * xx - xl * xy) / det, steep = gx * gx + gy * gy;
+  const [lo, hi] = [Math.min, Math.max].map(m => light.indexOf(m(...light)));
+  if (det < 1e-3 || light[hi] - light[lo] < 3 || steep < 1e-6) return { all: `rgb(${[0, 1, 2].map(c => Math.round(tones.reduce((s, q) => s + q[c], 0) / n))})` };
+  const at = (k) => { const d = (light[k] - ml) / steep; return [mx + gx * d, my + gy * d]; };
+  return { from: at(lo), to: at(hi), dark: `rgb(${tones[lo]})`, bright: `rgb(${tones[hi]})` };
+}
+
+/** Where the corners of a bent sheet lie in the stack, in layers: on its way over, or round for good. */
+const raisedOf = ({ pts, layer, raised, ups }) => (raised?.length === pts.length ? raised : ups?.length === pts.length ? ups.map(u => scale(u, layer || 0)) : null);
+
 /**
  * Compute barycentric interpolation of UV point (u, v) on a planar face into 3D.
  */
@@ -337,8 +352,8 @@ function uvPointTo3DOnFace(face, u, v, layerThick = 0.0014) {
       const between = (a, b, c) => v3(
         a.x * w0 + b.x * w1 + c.x * w2, a.y * w0 + b.y * w1 + c.y * w2, (a.z || 0) * w0 + (b.z || 0) * w1 + (c.z || 0) * w2
       );
-      const { raised } = face;
-      const off = raised?.length === pts.length ? between(raised[0], raised[k], raised[k + 1]) : scale(face.up || Z_AXIS, face.layer || 0);
+      const raised = raisedOf(face);
+      const off = raised ? between(raised[0], raised[k], raised[k + 1]) : scale(face.up || Z_AXIS, face.layer || 0);
       return add(between(pts[0], pts[k], pts[k + 1]), scale(off, layerThick));
     }
   }
@@ -612,6 +627,7 @@ function shadePaperColor(baseRgb, normal, viewDir, layer, isBack, isDark, lights
   const cb = clamp255(b * creaseFactor);
 
   return {
+    rgb: [r, g, b],
     fill: `rgb(${r},${g},${b})`,
     fillLight: `rgb(${lr},${lg},${lb})`,
     fillDark: `rgb(${dr},${dg},${db})`,
@@ -764,7 +780,8 @@ function screenSpans(items) {
       if (up < upMin) upMin = up;
       if (up > upMax) upMax = up;
     }
-    spans.set([it.minX + 0.3, it.maxX, it.minY + 0.3, it.maxY, downMin, downMax, upMin, upMax], i * 8);
+    const rim = it.shell ? 0.8 : 0; // (the seams of round paper are drawn that much wider)
+    spans.set([it.minX + 0.3 - rim, it.maxX + rim, it.minY + 0.3 - rim, it.maxY + rim, downMin - rim, downMax + rim, upMin - rim, upMax + rim], i * 8);
   });
   return spans;
 }
@@ -974,6 +991,9 @@ export function firstRing(nodes, next, done) {
   return ring;
 }
 
+/** Two pieces of round paper that can be painted as one sheet, with one shadow. */
+const isOneSheet = (a, b) => Math.round(a.layerKey * 10) === Math.round(b.layerKey * 10) && a.frontFacing === b.frontFacing && a.isInner === b.isInner;
+
 function sortFacesBackToFront(items, view = null) {
   const n = items.length;
   if (n <= 1) return items;
@@ -1056,6 +1076,11 @@ function sortFacesBackToFront(items, view = null) {
     if (clusterOf[i] >= 0 && clusterOf[i] === clusterOf[j] && chained(clusterOf[i])) return; // handled by the layer chain
     const A = items[i];
     const B = items[j];
+    // One half of blown-up paper: what is seen from inside lies behind the rest, and then it goes sheet by sheet
+    if (A.shell && A.shell === B.shell && (A.isInner !== B.isInner || Math.abs(A.layerKey - B.layerKey) > 1e-3)) {
+      if (A.isInner === B.isInner ? A.layerKey < B.layerKey : A.isInner) before(i, j); else before(j, i);
+      return;
+    }
     // Exact 2D convex polygon interior overlap test (eliminates diagonal & edge-sharing false cycles!)
     if (!sheetsOverlap2D(A, B)) {
       return;
@@ -1330,7 +1355,10 @@ function sortFacesBackToFront(items, view = null) {
   }
   const slots = Array.from({ length: sheets.length + 1 }, () => []);
   for (const r of topoSort(ridges)) {
-    slots[(after[r] < 0 && until[r] < sheets.length ? until[r] - 1 : Math.min(after[r], until[r] - 1)) + 1].push(items[r]);
+    let k = after[r] < 0 && until[r] < sheets.length ? until[r] - 1 : Math.min(after[r], until[r] - 1);
+    // (where a round sheet is cut to bend, its ridge does not come between two pieces of it)
+    if (k >= 0 && items[r].origFace?.ups) while (k + 1 < until[r] && isOneSheet(items[sheetOrder[k]], items[sheetOrder[k + 1]])) k++;
+    slots[k + 1].push(items[r]);
   }
   const result = [...slots[0]];
   sheetOrder.forEach((v, k) => { result.push(items[v], ...slots[k + 1]); });
@@ -1434,10 +1462,9 @@ function fillSoftly(ctx, outlines, sigma, color, alpha) {
   g.shadowOffsetX = away; // the shapes themselves lie outside the picture
   g.setTransform(m.a / small, 0, 0, m.d / small, (m.e - x0) / small - away, (m.f - y0) / small);
   g.beginPath();
-  for (const pts of outlines) {
+  for (const pts of outlines) { // (left open: filling closes them, and closing hundreds of them takes long)
     g.moveTo(pts[0].x, pts[0].y);
     for (let k = 1; k < pts.length; k++) g.lineTo(pts[k].x, pts[k].y);
-    g.closePath();
   }
   g.fill('nonzero');
   ctx.save();
@@ -2011,14 +2038,16 @@ function drawPaper(ctx, width, height, cam, frameData, options) {
     const center = polyCentroid(f.pts);
     const viewDir = norm(sub(cam.eye, center));
     const frontFacing = dot(normal, viewDir) >= 0;
+    // (other sheets lie right over it all the way, seen from here)
+    if (f.buried?.[dot(f.up, viewDir) > 0 ? 'above' : 'below'] && !showXRay && !showWireframe) continue;
 
     // Pure normal-axis paper thickness (no lateral creepShift or radial loft warp, so
     // stacked seams and curved fold spines stay flush without dark cracks or tilted gaps).
     // (a sheet on its way says itself where it is on its way through the stack: `raised`, in layers)
     const up = f.up || Z_AXIS;
     const off = (f.layer || 0) * layerThick;
-    const worldPts = f.raised?.length === f.pts.length
-      ? f.pts.map((p, k) => add(p, scale(f.raised[k], layerThick)))
+    const raised = raisedOf(f), worldPts = raised
+      ? f.pts.map((p, k) => add(p, scale(raised[k], layerThick)))
       : f.pts.map(p => v3(p.x + up.x * off, p.y + up.y * off, (p.z || 0) + up.z * off));
     const camPts = worldPts.map(p => worldToCamera(p, cam));
     const scrPts = camPts.map(p => projectPoint(p, width, height));
@@ -2044,8 +2073,8 @@ function drawPaper(ctx, width, height, cam, frameData, options) {
       camN = scale(camN, -1);
     }
 
-    // Where the paper really is, without the drawing offset
-    const foldPts = off || f.raised ? f.pts.map(p => worldToCamera(v3(p.x, p.y, p.z || 0), cam)) : camPts;
+    // Where the paper really is, without the drawing offset (round paper is no thinner than it is drawn)
+    const foldPts = !f.ups && (off || raised) ? f.pts.map(p => worldToCamera(v3(p.x, p.y, p.z || 0), cam)) : camPts;
     const foldN = polyNormal(foldPts);
     const foldNormal = dot(foldN, foldPts[0]) > 0 ? scale(foldN, -1) : foldN;
 
@@ -2054,9 +2083,9 @@ function drawPaper(ctx, width, height, cam, frameData, options) {
     const nCam = frontFacing ? normal : scale(normal, -1);
     const layerKey = (f.layer || 0) * dot(up, nCam);
     const showFrontColor = frontFacing || !!f.bothColored;
-    const shaded = shadePaperColor(
+    const shadeOf = (n) => shadePaperColor(
       showFrontColor ? frontRgb : backRgb,
-      normal,
+      n,
       viewDir,
       layerKey,
       !showFrontColor,
@@ -2065,6 +2094,9 @@ function drawPaper(ctx, width, height, cam, frameData, options) {
       false,
       activeMaterial.specularBoost
     );
+    const shaded = shadeOf(normal);
+    // (at the rim a corner may already be turned away a little)
+    if (f.lit) shaded.across = shadeAcross(scrPts, f.lit.map((u) => { const n = dot(u, nCam) < 0 ? scale(u, -1) : u, away = dot(n, viewDir); return shadeOf(away < 0 ? norm(sub(n, scale(viewDir, away * 1.001))) : n).rgb; }));
 
     let wzMin = Infinity, wzMax = -Infinity;
     for (let k = 0; k < f.pts.length; k++) {
@@ -2092,6 +2124,8 @@ function drawPaper(ctx, width, height, cam, frameData, options) {
       isSpine: false,
       edgeKinds: new Array(f.pts.length).fill('fold'),
       origFace: f,
+      shell: f.bulge || 0,
+      isInner: dot(up, nCam) * (f.bulge || 0) < 0,
       isBendStrip: !!f.bendStrip,
       sideZMin: wzMin,
       sideZMax: wzMax,
@@ -2125,7 +2159,7 @@ function drawPaper(ctx, width, height, cam, frameData, options) {
         const j = (e + 1) % n;
         const u1 = f.uvs[e], u2 = f.uvs[j];
         if (f.smoothEdges && f.smoothEdges[e]) {
-          item.edgeKinds[e] = 'smooth';
+          item.edgeKinds[e] = f.smoothEdges[e] === 'crease' ? 'crease' : 'smooth';
           continue;
         }
         if (isBoundaryUVEdge(u1, u2) || isOnCutUV(u1, u2, frameCuts)) {
@@ -2355,14 +2389,15 @@ function drawPaper(ctx, width, height, cam, frameData, options) {
         );
       }
 
-      // Close both ends of the curved fold tube with matte D-shaped paper-core end-caps
+      // Close both ends of the curved fold tube with matte D-shaped paper-core end-caps (not where the sheet is only cut to bend)
+      const seams = itemA.origFace.smoothEdges, sides = itemA.worldPts.length;
       if (gapDist >= 0.0009) {
         const capOrderKey = spineMaxLayerKey - 0.044;
-        pushSpineQuad(
+        if (!seams?.[(eiA + sides - 1) % sides]) pushSpineQuad(
           arcPts1, scale(edgeVec, -1), avgLayerKey, spineMinLayerKey, spineMaxLayerKey,
           edgeCoreRgb, false, hiItem.origFace, hiItem.camNormal, null, 0.5, true, capOrderKey, true
         );
-        pushSpineQuad(
+        if (!seams?.[(eiA + 1) % sides]) pushSpineQuad(
           arcPts2.slice().reverse(), edgeVec, avgLayerKey, spineMinLayerKey, spineMaxLayerKey,
           edgeCoreRgb, false, hiItem.origFace, hiItem.camNormal, null, 0.5, true, capOrderKey, true
         );
@@ -2785,8 +2820,56 @@ function drawPaper(ctx, width, height, cam, frameData, options) {
     }
     ctx.restore();
   } else {
+    /**
+     * Round paper is one piece, however many it is drawn in: only its edges throw a shadow, and none on `beside`, what is painted
+     * of the same sheet already. (What throws it is drawn far off.)
+     */
+    const drawRimShadow = (its, beside) => {
+      const isRim = (kind) => kind === 'border' || kind === 'fold', seen = its.filter(it => !it.isHidden && it.edgeKinds.some(isRim));
+      if (!seen.length) return;
+      const dprS = Math.abs(typeof ctx.getTransform === 'function' ? ctx.getTransform().a : 1) || 1, far = 4 * width + 100;
+      ctx.save();
+      if (beside.length) {
+        ctx.beginPath();
+        ctx.rect(0, 0, width, height);
+        for (const it of beside) tracePoly(it.scrPts);
+        ctx.clip('evenodd');
+      }
+      ctx.beginPath();
+      for (const { scrPts: pts, edgeKinds } of seen) pts.forEach((a, e) => {
+        if (!isRim(edgeKinds[e])) return;
+        const b = pts[(e + 1) % pts.length];
+        ctx.moveTo(a.x - far, a.y);
+        ctx.lineTo(b.x - far, b.y);
+      });
+      ctx.shadowColor = isDark ? 'rgba(0, 0, 0, 0.5)' : 'rgba(42, 28, 16, 0.26)';
+      ctx.shadowBlur = 5 * dprS;
+      ctx.shadowOffsetX = (far + 1.3) * dprS;
+      ctx.shadowOffsetY = 1.9 * dprS;
+      ctx.lineWidth = 3.5;
+      ctx.stroke();
+      ctx.restore();
+    };
+    /** Where round paper is only cut to bend, nothing of what lies below may shine through. */
+    const sealSeams = ({ scrPts: pts, edgeKinds }, colour) => {
+      const isSeam = (e) => edgeKinds[e] === 'smooth' || edgeKinds[e] === 'crease', n = pts.length;
+      ctx.beginPath();
+      pts.forEach((a, e) => {
+        if (!isSeam(e)) return;
+        // (up to the edge of the paper, whose line goes on past the seam)
+        const b = pts[(e + 1) % n], short = 0.9 / Math.max(1.8, Math.hypot(b.x - a.x, b.y - a.y)), from = isSeam((e + n - 1) % n) ? 0 : short, to = isSeam((e + 1) % n) ? 1 : 1 - short;
+        ctx.moveTo(a.x + (b.x - a.x) * from, a.y + (b.y - a.y) * from);
+        ctx.lineTo(a.x + (b.x - a.x) * to, a.y + (b.y - a.y) * to);
+      });
+      ctx.strokeStyle = colour;
+      ctx.lineWidth = 1.3;
+      ctx.stroke();
+      ctx.beginPath();
+      tracePoly(pts);
+    };
     const paintSheets = (drawSeq) => {
       markHiddenSheets(drawSeq);
+      const rounds = []; // the parts of round sheets painted so far
       let idx = 0;
       while (idx < drawSeq.length) {
         const first = drawSeq[idx];
@@ -2807,15 +2890,13 @@ function drawPaper(ctx, width, height, cam, frameData, options) {
           continue;
         }
 
-        // Group contiguous coplanar faces on the same layer into ONE flap island
-        const firstLayerBin = Math.round(first.layerKey * 10);
+        // Group contiguous coplanar faces on the same layer into ONE flap island (a round sheet is one, whichever way its pieces lean)
+        const isRound = !!first.origFace.ups, firstLayerBin = Math.round(first.layerKey * 10);
         let end = idx + 1;
         while (end < drawSeq.length) {
           const nxt = drawSeq[end];
           if (nxt.isSpine || nxt.isShadowMarker) break;
-          if (Math.round(nxt.layerKey * 10) !== firstLayerBin) break;
-          if (nxt.frontFacing !== first.frontFacing) break;
-          if (dot(nxt.worldNormal, first.worldNormal) < 0.985) break;
+          if (isRound ? !isOneSheet(nxt, first) : Math.round(nxt.layerKey * 10) !== firstLayerBin || nxt.frontFacing !== first.frontFacing || dot(nxt.worldNormal, first.worldNormal) < 0.985) break;
           end++;
         }
 
@@ -2830,7 +2911,14 @@ function drawPaper(ctx, width, height, cam, frameData, options) {
         if (heavyModel) {
           for (let r = idx; r < end; r++) groupArea += (drawSeq[r].maxX - drawSeq[r].minX) * (drawSeq[r].maxY - drawSeq[r].minY);
         }
-        if (showShadow && (isRaised || isTilted) && !first.isBendStrip && !isLiftedGroup && (!heavyModel || groupArea > 120)) {
+        if (isRound) {
+          const its = drawSeq.slice(idx, end);
+          if (showShadow && (isRaised || its.some(it => Math.abs(it.worldNormal.z) < 0.96))) {
+            const isNear = (a) => its.some(b => a.maxX > b.minX - 8 && a.minX < b.maxX + 8 && a.maxY > b.minY - 8 && a.minY < b.maxY + 8);
+            drawRimShadow(its, rounds.filter(part => isOneSheet(part[0], first)).flat().filter(isNear));
+          }
+          rounds.push(its);
+        } else if (showShadow && (isRaised || isTilted) && !first.isBendStrip && !isLiftedGroup && (!heavyModel || groupArea > 120)) {
           ctx.save();
           ctx.beginPath();
           for (let r = idx; r < end; r++) tracePoly(drawSeq[r].scrPts);
@@ -2867,7 +2955,15 @@ function drawPaper(ctx, width, height, cam, frameData, options) {
           tracePoly(it.scrPts);
           const spanW = it.maxX - it.minX;
           const spanH = it.maxY - it.minY;
-          if (!it.isBendStrip && !it.isHidden && (spanW > 10 || spanH > 10)) {
+          const { across } = it.shaded;
+          if (across?.all && !it.isHidden) {
+            ctx.fillStyle = across.all;
+          } else if (across && !it.isHidden) {
+            const grad = ctx.createLinearGradient(...across.from, ...across.to);
+            grad.addColorStop(0, across.dark);
+            grad.addColorStop(1, across.bright);
+            ctx.fillStyle = grad;
+          } else if (!it.origFace.ups && !it.isBendStrip && !it.isHidden && (spanW > 10 || spanH > 10)) {
             const grad = ctx.createLinearGradient(it.minX, it.minY, it.maxX, it.maxY);
             grad.addColorStop(0, it.shaded.fillLight);
             grad.addColorStop(0.52, it.shaded.fill);
@@ -2878,10 +2974,11 @@ function drawPaper(ctx, width, height, cam, frameData, options) {
           }
           ctx.fill();
           // Micro same-color seal eliminates Canvas 2D anti-aliasing seams between coplanar triangles
-          ctx.strokeStyle = it.shaded.fill;
+          ctx.strokeStyle = across && !it.isHidden ? ctx.fillStyle : it.shaded.fill;
           ctx.lineWidth = it.isBendStrip ? 0.9 : 0.55;
           ctx.stroke();
           if (it.isHidden) continue;
+          if (it.origFace.ups) sealSeams(it, ctx.strokeStyle);
 
           const activeCustomTex = it.frontFacing ? customFrontTex : customBackTex;
           const activeCustomPat = it.frontFacing ? customFrontPat : customBackPat;
@@ -3163,7 +3260,8 @@ function drawPaper(ctx, width, height, cam, frameData, options) {
   // 4d. Physical 3D surface crease scars (unfolded & pre-creased fiber embossing, plus imported .fold dashed patterns)
   if (Array.isArray(frameData?.creases) && frameData.creases.length > 0 && !showWireframe && !showXRay) {
     const hasImported = frameData.creases.some(c => c && c.imported);
-    const showNaturalScars = paperMaterial && frameData.creases.some(c => c && !c.imported);
+    // (on round paper they are edges of the pieces it is drawn in)
+    const showNaturalScars = paperMaterial && !faces.some(f => f.ups) && frameData.creases.some(c => c && !c.imported);
 
     if (hasImported) {
       ctx.save();
@@ -4965,7 +5063,7 @@ function drawGifHudOverlay(ctx, width, height, hud, isDark) {
   // Step label
   ctx.font = `600 ${captionSize}px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
   ctx.fillStyle = isDark ? '#f5f2eb' : '#1c1917';
-  const labelText = technique ? `[${technique}] ${stepLabel}` : stepLabel;
+  const labelText = technique && !String(stepLabel).includes(technique) ? `[${technique}] ${stepLabel}` : stepLabel;
   ctx.fillText(labelText, pad + chipW + 10, barY + barH * 0.54);
 
   ctx.restore();
