@@ -1406,21 +1406,28 @@ export function rubbedSpans(seg) {
   return spans;
 }
 
-/** The part of a crease line that really is a ridge: from its first to its last vertex on the paper. */
+/**
+ * The part of a crease line that really is a ridge: as far as the paper that was folded over hangs on it (where no
+ * paper is marked as folded, from the first to the last vertex of the sheets that lies on it).
+ */
 export function ridgeOnPaper(line, faces, tol = 2e-3) {
   const dx = line.p2.x - line.p1.x, dy = line.p2.y - line.p1.y;
   const L = Math.hypot(dx, dy);
   if (L < 1e-9) return null;
-  let lo = null, hi = null;
-  for (const f of faces || []) {
-    for (const p of f.pts) {
-      if (Math.abs((p.x - line.p1.x) * dy - (p.y - line.p1.y) * dx) / L > tol) continue;
-      const k = ((p.x - line.p1.x) * dx + (p.y - line.p1.y) * dy) / L;
+  const on = (p) => Math.abs((p.x - line.p1.x) * dy - (p.y - line.p1.y) * dx) / L <= tol;
+  const along = (p) => ((p.x - line.p1.x) * dx + (p.y - line.p1.y) * dy) / L;
+  const endsOf = (pts) => {
+    let lo = null, hi = null;
+    for (const p of pts) {
+      const k = along(p);
       if (!lo || k < lo.k) lo = { k, p };
       if (!hi || k > hi.k) hi = { k, p };
     }
-  }
-  if (!lo || hi.k - lo.k < 1e-3) return null;
+    return lo && hi.k - lo.k >= 1e-3 ? { lo, hi } : null;
+  };
+  const hangs = (faces || []).filter(f => f.moving).flatMap(({ pts }) => pts.filter((p, i) => on(p) && (on(pts[(i + 1) % pts.length]) || on(pts.at(i - 1)))));
+  const { lo, hi } = endsOf(hangs) || endsOf((faces || []).flatMap(f => f.pts.filter(on))) || {};
+  if (!lo) return null;
   return { p1: v3(lo.p.x, lo.p.y, lo.p.z || 0), p2: v3(hi.p.x, hi.p.y, hi.p.z || 0) };
 }
 

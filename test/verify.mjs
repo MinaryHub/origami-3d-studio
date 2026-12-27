@@ -2733,6 +2733,9 @@ console.log('\n=== 33. Fold by Hand: Pinch, Align, Swing, Rub, Turn & Carry-Alon
   // 33f. Rubbing along the ridge
   const ridge = ridgeOnPaper({ p1: { x: 0, y: 9, z: 0 }, p2: { x: 0, y: -9, z: 0 } }, tlBook.finalState.faces);
   assert(ridge && Math.abs(Math.abs(ridge.p1.y) - 1) < 1e-6 && Math.abs(Math.abs(ridge.p2.y) - 1) < 1e-6, '33f: ridge ends where the paper ends');
+  const under = { pts: [v3(-1, -1, 0), v3(1, -1, 0), v3(1, 1, 0), v3(-1, 1, 0)] }, tab = { pts: [v3(0, 0, 0), v3(0.6, 0.6, 0), v3(0, 0.6, 0)], moving: true };
+  const part = ridgeOnPaper({ p1: v3(-2, -2, 0), p2: v3(2, 2, 0) }, [under, tab]);
+  assert(part && dist(part.p1, v3(0, 0, 0)) < 1e-6 && dist(part.p2, v3(0.6, 0.6, 0)) < 1e-6, '33f: and goes as far as the flap hangs on it, not across the sheet');
   const seg = { s1: { x: 100, y: 100 }, s2: { x: 100, y: 400 } };
   const rub = createCreaseRub([seg]);
   assert(!advanceCreaseRub(rub, 300, 200) && rub.coverage === 0, '33f: rubbing beside the ridge does nothing');

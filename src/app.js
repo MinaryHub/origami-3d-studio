@@ -4969,10 +4969,17 @@ export function initOrigamiStudio() {
         if (!g?.p1 || !g?.p2) continue;
         const cl = ridgeOnPaper(g, fr.faces);
         if (!cl) continue;
-        const c1 = worldToCamera(cl.p1, lastCam), c2 = worldToCamera(cl.p2, lastCam);
-        if (c1.z <= 0.1 || c2.z <= 0.1) continue;
-        const s1 = projectPoint(c1, w, h), s2 = projectPoint(c2, w, h);
-        if (Math.hypot(s2.x - s1.x, s2.y - s1.y) >= 24) segs.push({ s1, s2, p1: cl.p1, p2: cl.p2 });
+        const seen = (p) => { const c = worldToCamera(p, lastCam); return c.z > 0.1 ? projectPoint(c, w, h) : null; };
+        let { p1, p2 } = cl, s1 = seen(p1), s2 = seen(p2);
+        if (!s1 || !s2) continue;
+        const short = 26 / Math.hypot(s2.x - s1.x, s2.y - s1.y);
+        if (short > 1) { // (a beak, a narrow hem: one strokes across it, a little further than it goes)
+          const mid = scale(add(p1, p2), 0.5);
+          [p1, p2] = [p1, p2].map(p => add(mid, scale(sub(p, mid), short)));
+          [s1, s2] = [p1, p2].map(seen);
+          if (!s1 || !s2) continue;
+        }
+        segs.push({ s1, s2, p1, p2 });
       }
     } catch { /* a ridge we cannot locate is simply not rubbable */ }
     return segs;
