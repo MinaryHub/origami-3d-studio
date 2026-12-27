@@ -2657,11 +2657,16 @@ details.panel-fold > summary .fold-summary { margin-left: 0; }
     padding: 3px 6px;
     gap: 3px;
   }
-  .free-context-bar:has(.ctx-ways) { gap: 4px 3px; padding: 5px 6px; }
+  .free-context-bar:has(.ctx-ways) { gap: 4px 3px; padding: 5px 6px; max-width: calc(100% - 8px); }
   .ctx-ways {
     flex: 1 0 100%;
-    justify-content: center;
+    max-width: 100%;
+    justify-content: flex-start;
+    justify-content: safe center; /* what is too wide for a small phone can be reached at both ends */
+    overflow-x: auto;
+    scrollbar-width: none;
   }
+  .ctx-ways::-webkit-scrollbar { display: none; }
   .ctx-ways .ctx-lbl,
   .ctx-ways + .ctx-sep { display: none; }
   .ctx-lbl {
@@ -2672,6 +2677,8 @@ details.panel-fold > summary .fold-summary { margin-left: 0; }
     padding: 4px 7px;
     font-size: 10.5px;
   }
+  .ctx-ways .ctx-chip { padding: 4px 5px; gap: 3px; }
+  .ctx-ways .way-svg { width: 13px; }
   .ctx-slider {
     width: 56px;
   }
