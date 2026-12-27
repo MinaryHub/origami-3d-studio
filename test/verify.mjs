@@ -5035,5 +5035,37 @@ console.log('\n=== 54. A Thick Roll Is Worked Out as Quickly as Any Paper ===');
   console.log(`  [OK] The corner of a roll of ${roll.faces.length} faces folds ${ways.length} other ways, found with ${Math.max(...counts)} rules`);
 }
 
+console.log('\n=== 55. What Does Not Move Is Not Painted Again ===');
+{
+  const before = globalThis.document, made = [];
+  const tell = (c, log) => new Proxy(makeMockCtx(), { get: (t, p) => (p === 'canvas' ? c : ['drawImage', 'createRadialGradient', 'fill'].includes(p) ? (...a) => { log.push([p, ...a]); return t[p]?.(...a); } : t[p]) });
+  const canvasOf = (width, height) => { const c = { width, height, log: [] }, x = tell(c, c.log); c.getContext = () => x; made.push(c); return c; };
+  globalThis.document = { createElement: () => canvasOf(300, 150) };
+  try {
+    const stage = canvasOf(800, 600), ctx = stage.getContext('2d'), keep = {}, camera = { yaw: 0, pitch: HAND_HOME_PITCH, distance: 4.6, target: { x: 0, y: 0, z: 0 } };
+    const step = compilePlanarTimeline({ width: 2, height: 2 }, [{ type: 'valley', p1: [-1.5, 0], p2: [1.5, 0], side: 1, angleDeg: 180 }]).compiledSteps[0];
+    const paint = (k, over = {}) => { stage.log.length = 0; renderOrigami3D(ctx, 800, 600, step.evaluate(k), { camera, desk: { half: 1.6 }, keep, ...over }); return stage.log.filter(([p]) => p === 'createRadialGradient').length; };
+    const painted = Array.from({ length: 12 }, (_, i) => paint(0.1 + i * 0.05));
+    assert(painted.join('') === '111000000000', `55a: the desk is painted three times and then kept while the paper moves (${painted.join('')})`);
+    const shown = stage.log.filter(([p, a]) => p === 'drawImage' && a === keep.ground.picture);
+    assert(shown.length === 1 && keep.ground.picture.width === 800 && keep.ground.picture.height === 600, '55a: its picture is as large as the stage');
+    assert(paint(0.7, { camera: { ...camera, yaw: 0.02 } }) === 1 && paint(0.72, { isDark: true }) === 1 && paint(0.74, { desk: { half: 1.7 } }) === 1, '55b: another view, another light, another desk: painted anew');
+    assert(Array.from({ length: 200 }, (_, i) => paint(0.1 + (i % 50) * 0.01)).reduce((a, b) => a + b, 0) === 6, '55b: and once in a while in any case, should the picture have been lost');
+    // The soft shadows lie within the stage and are painted at a fraction of its size
+    for (const zoom of [1, 3]) {
+      paint(0.4, { camera: { ...camera, zoom, yaw: zoom * 0.1 }, keep: null });
+      const soft = stage.log.filter(([p, , , , w]) => p === 'drawImage' && w > 0);
+      assert(soft.length === 3, `55c: the mat's shadow and the two of the paper (${soft.length})`);
+      for (const [, , sx, sy, sw, sh, x, y, w, h] of soft) {
+        const by = w / sw;
+        assert(sx === 0 && sy === 0 && by >= 2 && by === h / sh && x >= 0 && y >= 0 && x + w < 800 + by && y + h < 600 + by && x % by === 0 && y % by === 0, `55c: on the stage (${[x, y, w, h, by]})`);
+      }
+    }
+  } finally {
+    if (before === undefined) delete globalThis.document; else globalThis.document = before;
+  }
+  console.log('  [OK] The desk is painted once, its shadows small');
+}
+
 console.log(`\nSUMMARY: ${passed} passed, ${failed} failed`);
 if (failed > 0) process.exit(1);

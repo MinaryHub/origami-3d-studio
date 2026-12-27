@@ -1267,12 +1267,61 @@ function repaintPatches(items, sheets, unmet, view) {
   return patches;
 }
 
-/** Desk mat under the sheet plus the contact shadow of every face, seen from either side. */
-function drawDeskSurface(ctx, width, height, cam, faces, { half = 1.6, at = null }, alpha, isDark) {
+let softCanvas = null;
+
+/**
+ * Fills outlines (one shape where they overlap) with an edge blurred by `sigma` canvas pixels. The blur is
+ * made small and enlarged, which takes a fraction of the time, and is a shadow's, which every browser has.
+ */
+function fillSoftly(ctx, outlines, sigma, color, alpha) {
+  softCanvas ||= createTexCanvas(256);
+  if (!softCanvas) return;
+  const { width: cw, height: ch } = ctx.canvas, m = ctx.getTransform(), edge = sigma * 3 + 2;
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (const pts of outlines) {
+    for (const p of pts) {
+      x0 = Math.min(x0, p.x * m.a + m.e); x1 = Math.max(x1, p.x * m.a + m.e);
+      y0 = Math.min(y0, p.y * m.d + m.f); y1 = Math.max(y1, p.y * m.d + m.f);
+    }
+  }
+  const small = Math.max(1, Math.min(4, Math.floor(sigma / 1.5)));
+  x0 = Math.floor(Math.max(0, x0 - edge) / small) * small; y0 = Math.floor(Math.max(0, y0 - edge) / small) * small;
+  const w = Math.ceil((Math.min(cw, x1 + edge) - x0) / small), h = Math.ceil((Math.min(ch, y1 + edge) - y0) / small);
+  if (!(w > 0 && h > 0)) return;
+  if (softCanvas.width < w + 2) softCanvas.width = w + 2;
+  if (softCanvas.height < h + 2) softCanvas.height = h + 2;
+  const g = softCanvas.getContext('2d'), away = 4 * (w + cw);
+  g.setTransform(1, 0, 0, 1, 0, 0);
+  g.clearRect(0, 0, w + 2, h + 2);
+  g.shadowColor = color;
+  g.shadowBlur = (2 * sigma) / small;
+  g.shadowOffsetX = away; // the shapes themselves lie outside the picture
+  g.setTransform(m.a / small, 0, 0, m.d / small, (m.e - x0) / small - away, (m.f - y0) / small);
+  g.beginPath();
+  for (const pts of outlines) {
+    g.moveTo(pts[0].x, pts[0].y);
+    for (let k = 1; k < pts.length; k++) g.lineTo(pts[k].x, pts[k].y);
+    g.closePath();
+  }
+  g.fill('nonzero');
+  ctx.save();
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.globalAlpha *= alpha;
+  ctx.imageSmoothingEnabled = true;
+  ctx.drawImage(softCanvas, 0, 0, w, h, x0, y0, w * small, h * small);
+  ctx.restore();
+}
+
+/** Where the desk lies: just under the lowest point of the paper, as seen from the viewer's side. */
+function deskLevel(cam, faces) {
   const side = cam.eye.z >= cam.target.z ? 1 : -1;
   let floor = Infinity;
   for (const f of faces) for (const p of f.pts) floor = Math.min(floor, (p.z || 0) * side);
-  const deskZ = (floor - 0.012) * side;
+  return { side, floor, deskZ: (floor - 0.012) * side };
+}
+
+/** Desk mat under the sheet. */
+function drawDeskMat(ctx, width, height, cam, { deskZ }, { half = 1.6, at = null }, alpha, isDark) {
   const toScr = (x, y) => {
     const c = worldToCamera(v3(x, y, deskZ), cam);
     return c.z > 0.1 ? projectPoint(c, width, height) : null;
@@ -1301,15 +1350,12 @@ function drawDeskSurface(ctx, width, height, cam, faces, { half = 1.6, at = null
   ctx.globalAlpha = alpha;
   const mat = roundedRect(half * 1.12, half, 0.12);
   if (mat) {
-    ctx.save();
-    ctx.shadowColor = isDark ? 'rgba(0, 0, 0, 0.5)' : 'rgba(90, 66, 40, 0.22)';
-    ctx.shadowBlur = 26;
-    ctx.shadowOffsetY = 12;
+    const down = 12 / (Math.abs(ctx.getTransform().d) || 1);
+    fillSoftly(ctx, [mat.map(p => ({ x: p.x, y: p.y + down }))], 13, isDark ? '#000000' : '#5a4228', isDark ? 0.5 : 0.22);
     ctx.beginPath();
     trace(mat);
     ctx.fillStyle = isDark ? '#2f2c35' : '#e6dac7';
     ctx.fill();
-    ctx.restore();
     const seam = roundedRect(half * 1.12 - 0.05, half - 0.05, 0.085);
     if (seam) {
       ctx.beginPath();
@@ -1321,36 +1367,35 @@ function drawDeskSurface(ctx, width, height, cam, faces, { half = 1.6, at = null
       ctx.setLineDash([]);
     }
   }
+  ctx.restore();
+}
 
-  // Contact shadow: tight where the paper touches the desk, wider and softer as it is lifted
+/** Contact shadow on the desk: tight where the paper touches it, wider and softer as it is lifted. */
+function drawDeskShadow(ctx, width, height, cam, faces, { side, floor, deskZ }, alpha, isDark) {
   for (const [reach, blur, tone] of [[0.16, 3, isDark ? 0.42 : 0.2], [0.42, 13, isDark ? 0.34 : 0.15]]) {
-    const cast = turnFlat({ x: reach * 0.7 * side, y: -reach }, -cam.spin);
-    ctx.save();
-    if ('filter' in ctx) ctx.filter = `blur(${blur}px)`;
-    ctx.fillStyle = isDark ? `rgba(0, 0, 0, ${tone})` : `rgba(66, 44, 22, ${tone})`;
-    ctx.beginPath();
+    const cast = turnFlat({ x: reach * 0.7 * side, y: -reach }, -cam.spin), outlines = [];
     for (const f of faces) {
       const pts = [];
       for (const p of f.pts) {
-        const d = 0.05 + Math.max(0, (p.z || 0) * side - floor);
-        const q = toScr(p.x + d * cast.x, p.y + d * cast.y);
-        if (!q) { pts.length = 0; break; }
-        pts.push(q);
+        const d = 0.05 + Math.max(0, (p.z || 0) * side - floor), c = worldToCamera(v3(p.x + d * cast.x, p.y + d * cast.y, deskZ), cam);
+        if (c.z <= 0.1) { pts.length = 0; break; }
+        pts.push(projectPoint(c, width, height));
       }
-      if (pts.length < 3) continue;
-      let area2 = 0;
-      for (let k = 0; k < pts.length; k++) {
-        const a = pts[k], b = pts[(k + 1) % pts.length];
-        area2 += a.x * b.y - b.x * a.y;
-      }
-      if (Math.abs(area2) < 1) continue;
-      if (area2 < 0) pts.reverse();
-      trace(pts);
+      addOutline(outlines, pts);
     }
-    ctx.fill('nonzero');
-    ctx.restore();
+    fillSoftly(ctx, outlines, blur, isDark ? '#000000' : '#422c16', alpha * tone);
   }
-  ctx.restore();
+}
+
+/** Outlines all run the same way round, so that filling them together leaves no holes. */
+function addOutline(outlines, pts) {
+  if (pts.length < 3) return;
+  let area2 = 0;
+  for (let k = 0; k < pts.length; k++) {
+    const a = pts[k], b = pts[(k + 1) % pts.length];
+    area2 += a.x * b.y - b.x * a.y;
+  }
+  if (Math.abs(area2) >= 1) outlines.push(area2 < 0 ? pts.reverse() : pts);
 }
 
 /**
@@ -1681,6 +1726,50 @@ function drawHandModeCues(ctx, width, height, cam, cues, isDark, layerThick) {
   }
 }
 
+function drawBackdrop(ctx, width, height, isDark) {
+  const bgGrad = ctx.createRadialGradient(
+    width * 0.48, height * 0.42, Math.min(width, height) * 0.05,
+    width * 0.5, height * 0.5, Math.max(width, height) * 0.72
+  );
+  if (isDark) {
+    bgGrad.addColorStop(0, '#26242b');
+    bgGrad.addColorStop(0.65, '#1b1a20');
+    bgGrad.addColorStop(1, '#121116');
+  } else {
+    bgGrad.addColorStop(0, '#fbf8f3');
+    bgGrad.addColorStop(0.65, '#f0e9df');
+    bgGrad.addColorStop(1, '#e4dacb');
+  }
+  ctx.fillStyle = bgGrad;
+  ctx.fillRect(0, 0, width, height);
+}
+
+const roundedView = (view) => JSON.stringify(view, (_, v) => (typeof v === 'number' ? Math.round(v * 1e4) / 1e4 : v));
+
+/** Keeps a copy of the whole canvas in `at.picture`. */
+function keepPicture(ctx, at) {
+  const { width, height } = ctx.canvas;
+  at.picture ||= document.createElement('canvas');
+  Object.assign(at.picture, { width, height });
+  at.picture.getContext('2d').drawImage(ctx.canvas, 0, 0);
+}
+
+function showPicture(ctx, { picture }) {
+  ctx.save();
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.drawImage(picture, 0, 0);
+  ctx.restore();
+}
+
+/** Backdrop and desk stay as they are while the paper on them is folded: painted three times alike, they are kept. */
+function drawGroundAtRest(ctx, looks, keep, draw) {
+  const view = roundedView([ctx.canvas.width, ctx.canvas.height, looks]), ground = keep.ground ||= {};
+  if (ground.view !== view || ground.times > 180) Object.assign(ground, { view, times: 0 });
+  if (++ground.times > 3) showPicture(ctx, ground);
+  else draw();
+  if (ground.times === 3) keepPicture(ctx, ground);
+}
+
 /**
  * The backdrop, the desk and the paper itself with its old creases. Returns what the marks drawn over
  * them need to know.
@@ -1702,39 +1791,31 @@ function drawPaper(ctx, width, height, cam, frameData, options) {
     customFrontTex = null,
     customBackTex = null,
     sheer = null, // { uvs, k }: sheets (by their sheet coordinates) the hand looks through, k = 0..1
+    keep = null, // see renderOrigami3D()
   } = options;
 
   const activeMaterial = getPaperMaterial(paperMaterialId);
 
-  // 1. Studio radial backdrop (or transparent clear for PNG snapshot exports)
-  if (transparentBg) {
-    ctx.clearRect(0, 0, width, height);
-  } else {
-    const bgGrad = ctx.createRadialGradient(
-      width * 0.48, height * 0.42, Math.min(width, height) * 0.05,
-      width * 0.5, height * 0.5, Math.max(width, height) * 0.72
-    );
-    if (isDark) {
-      bgGrad.addColorStop(0, '#26242b');
-      bgGrad.addColorStop(0.65, '#1b1a20');
-      bgGrad.addColorStop(1, '#121116');
-    } else {
-      bgGrad.addColorStop(0, '#fbf8f3');
-      bgGrad.addColorStop(0.65, '#f0e9df');
-      bgGrad.addColorStop(1, '#e4dacb');
-    }
-    ctx.fillStyle = bgGrad;
-    ctx.fillRect(0, 0, width, height);
-  }
-
   const faces = frameData?.faces || [];
+  // Fold-by-hand view: the sheet lies on a desk mat, lifted parts cast shadows onto it
+  const deskK = desk && faces.length > 0 ? deskVisibility(cam) * (desk.alpha ?? 1) : 0;
+  const level = deskK > 0.01 ? deskLevel(cam, faces) : null;
+
+  // 1. Studio backdrop (or transparent clear for PNG snapshot exports) and the desk
+  const drawGround = () => {
+    if (transparentBg) ctx.clearRect(0, 0, width, height);
+    else drawBackdrop(ctx, width, height, isDark);
+    if (level) drawDeskMat(ctx, width, height, cam, level, desk, deskK, isDark);
+  };
+  if (keep && !transparentBg) drawGroundAtRest(ctx, [width, height, isDark, level && [cam, level.deskZ, desk, deskK]], keep, drawGround);
+  else drawGround();
+
   const frameCuts = frameData?.cuts || [];
   const frontRgb = hexToRgb(frontColor);
   const backRgb = hexToRgb(backColor);
 
-  // 2a. Fold-by-hand view: the sheet lies on a desk mat, lifted parts cast shadows onto it
-  const deskK = desk && faces.length > 0 ? deskVisibility(cam) * (desk.alpha ?? 1) : 0;
-  if (deskK > 0.01) drawDeskSurface(ctx, width, height, cam, faces, desk, deskK, isDark);
+  // 2a. What the paper casts onto the desk
+  if (level) drawDeskShadow(ctx, width, height, cam, faces, level, deskK, isDark);
 
   // 2b. Soft unified studio desk shadow projected neatly below the paper's actual vertical span
   if (showShadow && faces.length > 0 && deskK < 0.99) {
@@ -1749,42 +1830,21 @@ function drawPaper(ctx, width, height, cam, frameData, options) {
     }
     const spanY = Math.max(0.4, maxY - minY);
     const floorY = minY - Math.max(0.24, Math.min(0.42, spanY * 0.18));
-    ctx.save();
-    ctx.globalAlpha = 1 - deskK;
-    if ('filter' in ctx) ctx.filter = 'blur(7px)';
-    ctx.fillStyle = isDark ? 'rgba(0, 0, 0, 0.34)' : 'rgba(65, 48, 32, 0.135)';
-    ctx.beginPath();
-    let hasShadow = false;
+    const outlines = [];
     for (let i = 0; i < faces.length; i++) {
-      const pts = faces[i].pts;
-      if (pts.length < 3) continue;
-      const shPts = [];
-      let valid = true;
+      const pts = faces[i].pts, shPts = [];
       for (let k = 0; k < pts.length; k++) {
         // Project softly along light vector onto floorY
         const p = turnFlat(pts[k], cam.spin);
         const drop = Math.max(0, p.y - floorY);
         const sp = v3(p.x + drop * 0.14, floorY, (p.z || 0) - drop * 0.16);
         const cp = worldToCamera(turnFlat(sp, -cam.spin), cam);
-        if (cp.z <= 0.1) { valid = false; break; }
+        if (cp.z <= 0.1) { shPts.length = 0; break; }
         shPts.push(projectPoint(cp, width, height));
       }
-      if (!valid) continue;
-      // Enforce consistent CCW screen winding so nonzero fill computes a seamless union with zero holes
-      let area2 = 0;
-      for (let k = 0; k < shPts.length; k++) {
-        const a = shPts[k], b = shPts[(k + 1) % shPts.length];
-        area2 += a.x * b.y - b.x * a.y;
-      }
-      if (Math.abs(area2) < 1.0) continue;
-      if (area2 < 0) shPts.reverse();
-      ctx.moveTo(shPts[0].x, shPts[0].y);
-      for (let k = 1; k < shPts.length; k++) ctx.lineTo(shPts[k].x, shPts[k].y);
-      ctx.closePath();
-      hasShadow = true;
+      addOutline(outlines, shPts);
     }
-    if (hasShadow) ctx.fill('nonzero');
-    ctx.restore();
+    fillSoftly(ctx, outlines, 7, isDark ? '#000000' : '#413020', (1 - deskK) * (isDark ? 0.34 : 0.135));
   }
 
   // 3. Transform & shade all paper faces
@@ -3062,25 +3122,19 @@ function paperNumbers({ faces = [], creases = [], cuts = [] }) {
 function drawPaperAtRest(ctx, width, height, cam, frameData, options, keep) {
   const { width: pw, height: ph } = ctx.canvas;
   const { camera, desk, frontColor, backColor, paperPattern, paperMaterial, isDark, showWireframe, showXRay, showShadow, customFrontTex, customBackTex, sheer } = options;
-  const view = JSON.stringify([width, height, pw, ph, camera, desk, frontColor, backColor, paperPattern, paperMaterial, isDark, showWireframe, showXRay, showShadow],
-    (_, v) => (typeof v === 'number' ? Math.round(v * 1e4) / 1e4 : v));
+  const view = roundedView([width, height, pw, ph, camera, desk, frontColor, backColor, paperPattern, paperMaterial, isDark, showWireframe, showXRay, showShadow]);
   const paper = paperNumbers(frameData || {});
   const same = !(sheer?.k > 0) && keep.view === view && keep.front === customFrontTex && keep.back === customBackTex && keep.times < 180
     && keep.paper.length === paper.length && keep.paper.every((v, i) => Math.abs(v - paper[i]) < 1e-5);
   if (!same) Object.assign(keep, { view, paper, front: customFrontTex, back: customBackTex, times: 0, marks: null });
   keep.times++;
   if (keep.marks) {
-    ctx.save();
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.drawImage(keep.picture, 0, 0);
-    ctx.restore();
+    showPicture(ctx, keep);
     return keep.marks;
   }
   const marks = drawPaper(ctx, width, height, cam, frameData, options);
   if (keep.times > 3) {
-    keep.picture ||= document.createElement('canvas');
-    Object.assign(keep.picture, { width: pw, height: ph });
-    keep.picture.getContext('2d').drawImage(ctx.canvas, 0, 0);
+    keepPicture(ctx, keep);
     keep.marks = marks;
   }
   return marks;
