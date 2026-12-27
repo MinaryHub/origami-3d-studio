@@ -16,7 +16,7 @@ import {
   computeSpringbackDeg, applyCreaseMemoryRelief, OrigamiXPBDSolver, solveInextensibleDeform,
 } from '../src/paperPhysics.js';
 import {
-  materialPointAt, materialUVOnFace, sampleMaterialPath, sampleHandFrames, trackSpotPath, pickCarryCorner,
+  materialPointAt, materialUVOnFace, shapeBetween, sampleMaterialPath, sampleHandFrames, trackSpotPath, pickCarryCorner,
   carriedFraction, projectHandPath, closestOnHandPath, trackHandSwing, handPathSag, findPaperEdgeGrab, restingEdgeGrab, collectFlatPaperLines,
   middleLineAlong, computeHandAlignTargets, snapStandingAngle, staysUp, resolveHingeRelease, createCreaseRub,
   advanceCreaseRub, rubbedSpans, ridgeOnPaper, isRubMotion, HAND_HOME_PITCH, resolveTurnRelease, flickOver, deskVisibility,
@@ -2577,6 +2577,25 @@ console.log('\n=== 33. Fold by Hand: Pinch, Align, Swing, Rub, Turn & Carry-Alon
     assert(uv && near(materialPointAt([f], uv), c, 1e-6), '33a: UV <-> 3D round trip');
   }
   assert(materialPointAt(tlBook.finalState.faces, { u: 3, v: 3 }) === null, '33a: spot outside the sheet is rejected');
+
+  // 33a2. From one shape to another: every spot of the sheet goes straight from where it was to where it will be
+  {
+    const { compiledSteps: [turned], finalState: over } = tlBook, half = turned.evaluate(0, { progress: 0.5, bend: false }).faces;
+    const other = compilePlanarTimeline({}, [{ type: 'valley', p1: [-1.5, -0.2], p2: [1.5, 0.3], side: 1, angleDeg: 180, layerScope: 'all' }]).finalState.faces;
+    for (const [from, to] of [[half, over.faces], [half, other], [other, half], [over.faces, other]]) {
+      for (const k of [0, 0.3, 1]) {
+        const way = shapeBetween(from, to, k);
+        assert(way.length === to.length && way.every((f, i) => f.pts.length === to[i].pts.length && f.layer === to[i].layer), '33a: the paper on its way has the creases it is going to have');
+        assert(way.every((f, i) => f.pts.every((p, j) => {
+          const was = materialPointAt(from, f.uvs[j], 1e-3), then = to[i].pts[j], at = (c) => (was[c] || 0) + ((then[c] || 0) - (was[c] || 0)) * k;
+          return near(p, { x: at('x'), y: at('y'), z: at('z') }, 1e-9);
+        })), `33a: its corners are ${k} of the way there`);
+      }
+      assert(shapeBetween(from, to, 1).every((f, i) => f.pts.every((p, j) => near(p, { z: 0, ...to[i].pts[j] }, 1e-9))), '33a: and in the end it lies there');
+    }
+    const torn = shapeBetween(half.slice(0, 1), over.faces, 0);
+    assert(torn.length === over.faces.length && torn.every(f => f.pts.every(p => [p.x, p.y, p.z || 0].every(Number.isFinite))), '33a: paper that was not there before is shown where it goes');
+  }
 
   // 33b. The held flap travels a half circle around its crease
   const swing = sampleMaterialPath((k) => tlBook.compiledSteps[0].evaluate(0, { progress: k, bend: false }).faces, { u: 1, v: 0.5 }, 36);

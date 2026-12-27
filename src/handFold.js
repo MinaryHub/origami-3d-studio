@@ -81,6 +81,22 @@ export function materialPointAt(faces, uv, tol = 0.02) {
   );
 }
 
+/**
+ * Paper on its way from one shape to another: the faces `to`, with every corner `k` (0..1) of the way there from
+ * where that spot of the sheet lay in the faces `from`.
+ */
+export function shapeBetween(from, to, k) {
+  const tol = 1e-3, boxes = from.map(({ uvs }) => uvs.reduce((b, { u, v }) => [Math.min(b[0], u), Math.max(b[1], u), Math.min(b[2], v), Math.max(b[3], v)], [Infinity, -Infinity, Infinity, -Infinity]));
+  const lay = (uv) => materialPointAt(from.filter((_, i) => {
+    const [u0, u1, v0, v1] = boxes[i];
+    return uv.u > u0 - tol && uv.u < u1 + tol && uv.v > v0 - tol && uv.v < v1 + tol;
+  }), uv, tol);
+  return to.map(f => ({ ...f, pts: f.pts.map((p, i) => {
+    const was = lay(f.uvs[i]);
+    return was ? add(was, scale(sub(p, was), k)) : p;
+  }) }));
+}
+
 /** Which spot of the sheet is at 3D point `p`, were it one with this face for ever on? */
 function hfUVInPlane(face, p) {
   const tri = face ? hfFaceTriangle(face) : null;

@@ -14,6 +14,9 @@ html, body {
   height: 100%;
   overflow: hidden;
   overscroll-behavior: none;
+  touch-action: manipulation; /* tapping Undo a few times quickly is not to enlarge the page */
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
   background: var(--background, #f6f2eb);
   color: var(--foreground, #1f1b18);
   font-family: -apple-system, BlinkMacSystemFont, "Pretendard", "Apple SD Gothic Neo", "Noto Sans KR", "Segoe UI", sans-serif;

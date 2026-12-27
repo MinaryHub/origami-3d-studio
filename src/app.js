@@ -31,7 +31,7 @@ import {
 } from './practiceMode.js';
 import {
   HAND_HOME_PITCH, findPaperEdgeGrab, restingEdgeGrab, coverTest, collectFlatPaperLines, computeHandAlignTargets, edgesMeetingAt, marksAcross, materialPointAt,
-  materialUVOnFace, sampleMaterialPath, projectHandPath, closestOnHandPath, handPathSag, resolveHingeRelease, trackStillness, asksWhereStill, standsAbove, staysUp, HAND_STAND_MS, HAND_BACK_REST_MS, HAND_BACK_STOP_MS, HAND_BACK_STAND_MS, shareOfSwing, trackCarry, carriesOver,
+  materialUVOnFace, shapeBetween, sampleMaterialPath, projectHandPath, closestOnHandPath, handPathSag, resolveHingeRelease, trackStillness, asksWhereStill, standsAbove, staysUp, HAND_STAND_MS, HAND_BACK_REST_MS, HAND_BACK_STOP_MS, HAND_BACK_STAND_MS, shareOfSwing, trackCarry, carriesOver,
   snapStandingAngle, snapDoubt, cleanPullTolerance, createCreaseRub, advanceCreaseRub, rubbedSpans, isRubMotion, resolveTurnRelease, flickOver,
   deskVisibility, paperOutlineAngles, settleSpin, landingsAhead, layOnTable, trackHandRest, middlesAlong, halvingSpots, halfBeside,
   handAngleBetween, askewOfSwing, widthAt, ridgeOnPaper, middleLineAlong, thirdLineAlong, cornerHalves, slantLandings, twinCreases, twinsOnSheet, sampleHandFrames, trackSpotPath, pickCarryCorner, wayOfCorner,
@@ -10727,6 +10727,29 @@ export function initOrigamiStudio() {
     tellWayBack();
   }
 
+  /**
+   * When the paper in the hand clicks into place or turns into another fold it gets there in a moment, not at
+   * once: nothing jumps under the finger. Returns the frame to be shown instead of this one.
+   */
+  const glide = { kind: '', spot: null, hand: null, shown: null, from: null, at: 0 };
+  function glideThere(frame, w, h) {
+    const { dragFoldActive: isHeld, dragHeldSpot: uv, dragPointer: hand, dragPlaced: made } = state, now = performance.now();
+    if (!isHeld && !state.settle && !glide.kind) {
+      Object.assign(glide, { shown: frame.faces, from: null });
+      return frame;
+    }
+    const kind = !isHeld ? '' : state.settle ? glide.kind : state.dragCancelZone ? 'none' : state.dragHingeActive ? 'swing' : state.dragIsUnfold ? 'open'
+      : `fold ${made?.pocket || ''} ${state.dragSheets?.length || 0}`;
+    const at = isHeld && uv && lastCam ? materialPointAt(frame.faces, uv, 0.05) : null, spot = at && projectPoint(worldToCamera(at, lastCam), w, h);
+    const leaps = spot && glide.spot && hand && glide.hand && Math.hypot(spot.x - glide.spot.x, spot.y - glide.spot.y) > 7 + 1.3 * Math.hypot(hand.x - glide.hand.x, hand.y - glide.hand.y);
+    if ((kind !== glide.kind || leaps) && glide.shown) Object.assign(glide, { from: glide.shown, at: now - 16 });
+    const k = glide.from ? (now - glide.at) / 90 : 1, isShort = k < 1 && glide.from.length * frame.faces.length < 60000;
+    if (!isShort) glide.from = null;
+    const faces = isShort ? shapeBetween(glide.from, frame.faces, 1 - (1 - k) ** 2) : frame.faces;
+    Object.assign(glide, { kind, spot, hand: hand && { x: hand.x, y: hand.y }, shown: faces });
+    return isShort ? { ...frame, faces } : frame;
+  }
+
   const paperAtRest = {}; // see drawPaperAtRest()
 
   function renderAll() {
@@ -10747,6 +10770,7 @@ export function initOrigamiStudio() {
     } else {
       frame = evaluateAtPos(state.playPos);
     }
+    frame = glideThere(frame, w, h);
 
     bendDetail.drawn = frame.faces.some(f => f.bendStrip) ? frame.faces.length : 0;
 
