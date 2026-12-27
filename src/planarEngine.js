@@ -1187,6 +1187,27 @@ function liftedWith(baseState, step, tip, n, q, byEdge, also) {
 }
 
 /**
+ * Where the held sheet ends on top of paper that goes on behind it, only this sheet is between the fingers, with what
+ * is joined to it right there: the paper behind, and all that hangs together with it, stays on the table. Returns the
+ * faces that stay (`body`: indices) and the spots seen right behind (`behind`: { face, p }), or null if nothing goes on
+ * there. `back`: away from the pull, `also`: other sheets in the hand.
+ */
+export function bodyBehind(faces, heldUV, tip, back, also = []) {
+  const heldIdx = findHeldFace(faces, heldUV), sheetOf = flatSheets(faces);
+  const turned = (t) => add(tip, scale(v3(back.x * Math.cos(t) - back.y * Math.sin(t), back.x * Math.sin(t) + back.y * Math.cos(t), 0), 0.06));
+  const beyond = [-0.26, 0, 0.26].map(turned), behind = faces.flatMap((f, face) => beyond.filter(p => pointInPolyXY(p.x, p.y, f.pts)).map(p => ({ face, p })));
+  const goesOn = new Set(behind.map(({ face }) => sheetOf[face]));
+  if (heldIdx < 0 || !goesOn.size || goesOn.has(sheetOf[heldIdx])) return null;
+  const spots = faces.map(f => spotOnFace(f, tip)?.spot), spot = spots[heldIdx], ends = (i) => !!spots[i] && !goesOn.has(sheetOf[i]);
+  const around = faces.flatMap((_, i) => (i === heldIdx || (ends(i) && spot && Math.hypot(spots[i].u - spot.u, spots[i].v - spot.v) < 6e-3) ? [i] : []));
+  const layers = around.map(i => faces[i].layer || 0), [from, to] = [Math.min(...layers), Math.max(...layers)];
+  const own = new Set([...around, ...also, ...faces.flatMap((f, i) => (ends(i) && (f.layer || 0) > from && (f.layer || 0) < to ? [i] : []))].map(i => sheetOf[i]));
+  const joints = jointsOf(faces), body = new Set(faces.flatMap((_, i) => (goesOn.has(sheetOf[i]) && !own.has(sheetOf[i]) ? [i] : [])));
+  for (const i of body) for (const j of joints[i].keys()) if (!own.has(sheetOf[j])) body.add(j);
+  return { body, behind };
+}
+
+/**
  * Paper the pinched sheet cannot do without when it is pulled this way, because it hangs on it
  * right where the crease sets out. Such a pull is only possible with all of it in the hand: returns
  * those sheets (as spots of the paper) if every one lies between the fingers too and they fold over
@@ -3756,10 +3777,14 @@ function petalPocket(baseState, { p1, axis, inward, lift, angleDeg, eligible, pr
       for (const [mate, end] of mates) if (end.isOver) over(mate, rests); else over(rests, mate);
     }
 
-    // Where the paper lies double the other ply does the same, on the same side of this one
+    // Where the paper lies double the other ply does the same, on the same side of this one (but it shows its other face:
+    // so its corners go round the other way)
+    const goesRound = (q) => q.reduce((sum, a, i) => { const b = q[(i + 1) % q.length]; return sum + a.u * b.v - b.u * a.v; }, 0);
     const twins = pieces.flatMap((pc, k) => {
-      const twin = ply?.twinOf.get(pc.of);
-      return twin ? [{ k, uvs: pc.uvs.map(ply.image), layer: twin.layer, isOver: twin.layer > pc.layer }] : [];
+      const twin = ply?.twinOf.get(pc.of), uvs = twin && pc.uvs.map(ply.image);
+      if (!twin) return [];
+      const isBack = goesRound(uvs) * goesRound(pc.uvs) < 0;
+      return [{ k, isBack, uvs: isBack ? uvs.reverse() : uvs, layer: twin.layer, isOver: twin.layer > pc.layer }];
     });
     const twinAt = new Map(twins.map(({ k }, i) => [k, pieces.length + i])), both = (k) => (twinAt.has(k) ? [k, twinAt.get(k)] : [k]);
     if (ply) {
@@ -3807,9 +3832,9 @@ function petalPocket(baseState, { p1, axis, inward, lift, angleDeg, eligible, pr
           moving: true,
         };
       });
-      for (const { k, uvs, layer, isOver } of twins) {
+      for (const { k, isBack, uvs, layer, isOver } of twins) {
         const own = outFaces[k], isTurned = landed && dot(polyNormal(own.pts), polyNormal(pieces[k].pts)) < 0;
-        outFaces.push({ ...own, uvs, layer: landed && own.moving ? own.layer + (isOver !== isTurned ? 0.04 : -0.04) : layer });
+        outFaces.push({ ...own, pts: isBack ? [...own.pts].reverse() : own.pts, uvs, layer: landed && own.moving ? own.layer + (isOver !== isTurned ? 0.04 : -0.04) : layer });
       }
       return { faces: outFaces, guides, landed };
     };

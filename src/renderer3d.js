@@ -643,7 +643,8 @@ export function distToSegmentSq2D(px, py, ax, ay, bx, by) {
 
 /**
  * Check if a projected 2D snap point at spLayerKey is strictly buried behind a
- * camera-facing front paper face (excluding points that lie on the covering face's edge).
+ * camera-facing front paper face (excluding points that lie on the covering face's edge). Where the
+ * covering sheet goes on flat beyond the edge of a face, it does not end there: that covers, too.
  */
 export function isScreenPointOccluded(px, py, spLayerKey, paperItems, edgeMarginPx = 3.5) {
   if (!paperItems || paperItems.length === 0) return false;
@@ -651,18 +652,16 @@ export function isScreenPointOccluded(px, py, spLayerKey, paperItems, edgeMargin
   for (let i = paperItems.length - 1; i >= 0; i--) {
     const it = paperItems[i];
     if (it.isSpine || it.layerKey <= spLayerKey + 0.05) continue;
-    if (px <= it.minX + rim || px >= it.maxX - rim || py <= it.minY + rim || py >= it.maxY - rim) continue;
+    const goesOn = (k) => it.edgeKinds?.[k] === 'crease' || !!it.flatEdges?.[k], slack = marginSq > 0 && it.scrPts.some((_, k) => goesOn(k)) ? -1.5 : rim;
+    if (px <= it.minX + slack || px >= it.maxX - slack || py <= it.minY + slack || py >= it.maxY - slack) continue;
     const pts = it.scrPts;
-    if (!pointInScrPoly(px, py, pts)) continue;
-    let nearEdge = false;
-    for (let k = 0; k < pts.length && marginSq > 0; k++) {
-      const a = pts[k], b = pts[(k + 1) % pts.length];
-      if (distToSegmentSq2D(px, py, a.x, a.y, b.x, b.y) <= marginSq) {
-        nearEdge = true;
-        break;
-      }
+    let nearEdge = false, covers = pointInScrPoly(px, py, pts);
+    for (let k = 0; k < pts.length && marginSq > 0 && !nearEdge; k++) {
+      const a = pts[k], b = pts[(k + 1) % pts.length], off = distToSegmentSq2D(px, py, a.x, a.y, b.x, b.y);
+      if (goesOn(k)) covers ||= off <= 2.25;
+      else nearEdge = off <= marginSq;
     }
-    if (!nearEdge) return true;
+    if (covers && !nearEdge) return true;
   }
   return false;
 }
@@ -2225,7 +2224,8 @@ function drawPaper(ctx, width, height, cam, frameData, options) {
 
       // Coplanar same-layer split -> soft embossed crease (NOT a dark cut!). Where paper begins to roll over: a ridge
       const rolls = itemA.origFace.bent || itemB.origFace.bent;
-      if (!rolls && layerDiff < 0.05 && normDot > 0.985 && itemA.frontFacing === itemB.frontFacing) {
+      const isFlat = !rolls && normDot > 0.985 && itemA.frontFacing === itemB.frontFacing;
+      if (isFlat && layerDiff < 0.05) {
         if (fullA) itemA.edgeKinds[eiA] = 'crease';
         if (fullB) itemB.edgeKinds[eiB] = 'crease';
         return;
@@ -2234,6 +2234,8 @@ function drawPaper(ctx, width, height, cam, frameData, options) {
       // Distinct layer or bent hinge -> true folded ridge
       if (fullA) itemA.edgeKinds[eiA] = 'fold';
       if (fullB) itemB.edgeKinds[eiB] = 'fold';
+      // (one flat sheet that only climbs over what ends beneath it: there is a line to see, but no edge to take hold of)
+      if (isFlat) for (const [item, e] of [[itemA, eiA], [itemB, eiB]]) (item.flatEdges ||= [])[e] = true;
       if (!rolls) {
         (itemA.ridgeEdges || (itemA.ridgeEdges = []))[eiA] = true;
         (itemB.ridgeEdges || (itemB.ridgeEdges = []))[eiB] = true;
@@ -2426,7 +2428,7 @@ function drawPaper(ctx, width, height, cam, frameData, options) {
           emitFoldSpine(
             renderItems[ea.fi], ea.ei, a1, a2, sa1, sa2,
             renderItems[eb.fi], eb.ei, b1, b2, sb1, sb2,
-            (hi - lo) > 0.98, (sHi - sLo) > 0.98
+            hi - lo > 0.98, Math.abs(sHi - sLo) > 0.98 // (the two may well run opposite ways)
           );
         }
       }

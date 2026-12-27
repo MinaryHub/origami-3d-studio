@@ -676,7 +676,7 @@ export function findPaperEdgeGrab(paperItems, sx, sy, radiusPx, cam, isHidden = 
     const scr = it.scrPts;
     const kinds = it.edgeKinds || [];
     for (let e = 0; e < scr.length; e++) {
-      if (kinds[e] !== 'border' && kinds[e] !== 'fold') continue;
+      if ((kinds[e] !== 'border' && kinds[e] !== 'fold') || it.flatEdges?.[e]) continue;
       const j = (e + 1) % scr.length;
       const a = scr[e], b = scr[j];
       const dx = b.x - a.x, dy = b.y - a.y;

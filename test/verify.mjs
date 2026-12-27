@@ -1,6 +1,6 @@
 import fs from 'fs';
 import { ORIGAMI_CATALOG } from '../src/kinematicModels.js';
-import { compilePlanarTimeline, compactLayers, computeSnapPoints, computeAngleBisectorTargets, getScaleTicks, analyzeLineFoldSides, compilePlanarStep, foldWithPile, seekPairVariants, createInitialPaper, estimateBendRadius, bendTipOffset, paperAreaBySide, suggestGrabLayer, analyzeGrabPoint, findUnfoldTargetForUV,
+import { compilePlanarTimeline, bodyBehind, compactLayers, computeSnapPoints, computeAngleBisectorTargets, getScaleTicks, analyzeLineFoldSides, compilePlanarStep, foldWithPile, seekPairVariants, createInitialPaper, estimateBendRadius, bendTipOffset, paperAreaBySide, suggestGrabLayer, analyzeGrabPoint, findUnfoldTargetForUV,
   findHeldFace, reachPinchedPaper, limitFoldReach, sheetsLiftedWith, twinGap, sheetsBoundTo, paperPassesThroughItself, coversStandingFlap, stackOrderBroken, listSheetsAt, sheetAndCovers, withoutStep, foldedLast, stepsWithout, stepsWith, sheetsOverlap, isFlatPaper,
   bodiesAtTip, bodiesBeside, closeStackRules, foldVariants, ridgesOfSheet, wanderingCreases, tipAxis, otherPlies, endOfBox } from '../src/planarEngine.js';
 import { localizeModel } from '../src/i18n.js';
@@ -4857,6 +4857,8 @@ console.log('\n=== 51. Paper Folded Double Goes As One ===');
   }
   const out = compilePlanarTimeline(square, [...body, pull(-1), pull(1)]), faces = out.finalState.faces, far = faces.flatMap(f => f.pts.map(q => q.x));
   assert(out.compiledSteps.every(c => !c.blocked) && holdsUp(out.compiledSteps.at(-1)) && near(Math.min(...far), -1) && near(Math.max(...far), 0), '51b: with both out it is as wide as the sheet folded in half');
+  const goesRound = (f) => f.uvs.reduce((m, q, i) => { const r = f.uvs[(i + 1) % f.uvs.length]; return m + q.u * r.v - r.u * q.v; }, 0);
+  assert(out.compiledSteps.every(c => c.endState.faces.every(f => goesRound(f) > 0) && [0.3, 0.7].every(p => c.evaluate(p, { progress: p, bend: false }).faces.every(f => goesRound(f) > 0))), '51b: and no sheet turns up in the colour of its other side');
   const flipped = faces.map(f => ({ ...f, pts: f.pts.map(q => ({ ...q, x: -1 - q.x })) }));
   assert(faces.map(spots).sort().join('|') === flipped.map(spots).sort().join('|'), '51b: and the same on both sides');
   const back = compilePlanarTimeline(square, [...body, pull(-1), pull(1), { type: 'unfoldLast' }]), once = compilePlanarTimeline(square, [...body, pull(-1)]);
@@ -5646,6 +5648,31 @@ console.log('\nTest Group 68: A Little Tip That Hangs on a Large Flap Does Not H
   const got = reachPinchedPaper(frog, side, from, to);
   assert(!got.limited && dist(got.to || to, to) < 1e-6, `68a: its side lies down exactly along the middle (${JSON.stringify(got)})`);
   console.log('  [OK] A small tip goes over with the flap it hangs on');
+}
+
+console.log('\nTest Group 69: Only What Lies Between the Fingers');
+{
+  // One corner folded to the middle of the sheet: taken by its tip there, the sheet behind it stays on the table
+  const { finalState: { faces } } = compilePlanarTimeline({ width: 2, height: 2 }, [{ type: 'valley', foldDir: 'valley', p1: [2, -1], p2: [-1, 2], side: -1, angleDeg: 180, layerScope: 'all' }]);
+  const flap = faces.findIndex(f => f.layer === Math.max(...faces.map(q => q.layer))), rest = faces.map((_, i) => i).filter(i => i !== flap);
+  const tipAt = (f, [x, y]) => { const i = f.pts.findIndex(p => Math.hypot(p.x - x, p.y - y) < 1e-6), c = f.uvs.reduce((m, q) => [m[0] + q.u / f.uvs.length, m[1] + q.v / f.uvs.length], [0, 0]); return [f.uvs[i].u + (c[0] - f.uvs[i].u) * 0.03, f.uvs[i].v + (c[1] - f.uvs[i].v) * 0.03]; };
+  const inner = bodyBehind(faces, tipAt(faces[flap], [0, 0]), v3(0, 0, 0), v3(-Math.SQRT1_2, -Math.SQRT1_2, 0));
+  assert(faces.length === 2 && inner && rest.every(i => inner.body.has(i)) && !inner.body.has(flap), `69a: only the flap is in the hand (${inner && [...inner.body]} of ${faces.length})`);
+  assert(inner.behind.length > 0 && inner.behind.every(({ face }) => face !== flap), '69a: and what shows right behind it is the sheet it lies on');
+  assert(bodyBehind(faces, tipAt(faces[rest[0]], [-1, -1]), v3(-1, -1, 0), v3(-Math.SQRT1_2, -Math.SQRT1_2, 0)) === null, '69a: behind a corner at the rim there is nothing to stay');
+
+  // A sheet that only climbs over the end of others shows a line there, but has no edge to be taken by; nor do those beneath it
+  const crane = ORIGAMI_CATALOG.find(q => q.id === 'model-crane'), { finalState: bird } = compilePlanarTimeline(crane.paper, crane.steps.slice(0, 9)), W = 900, H = 650;
+  const cam = renderOrigami3D(makeMockCtx(), W, H, { faces: bird.faces, creases: [], guides: [] }, { camera: { yaw: 0, pitch: -0.4, distance: 4.4, targetX: 0, targetY: 0.3, targetZ: 0, fov: 45 } });
+  const take = (x, y) => { const q = projectPoint(worldToCamera(v3(x, y, 0), cam), W, H); return findPaperEdgeGrab(cam.paperItems, q.x, q.y, 8, cam, (px, py, key, margin) => isScreenPointOccluded(px, py, key, cam.paperItems, margin)); };
+  for (const x of [-0.3, -0.2, 0.2, 0.3]) assert(take(x, 0.2929) === null, `69b: nothing to take hold of on the flat of the petal (${x})`);
+  assert(take(-0.2071, 0.7929) && take(0, 0), '69b: but at its rims and along the slit in the middle there is');
+  // (nor is a spot any less covered where the sheet over it has an old crease)
+  const piece = (from, to, kinds) => ({ layerKey: 1, minX: from, maxX: to, minY: 0, maxY: 100, scrPts: [{ x: from, y: 0 }, { x: to, y: 0 }, { x: to, y: 100 }, { x: from, y: 100 }], edgeKinds: kinds });
+  const creased = [piece(0, 100, ['border', 'crease', 'border', 'border']), piece(100, 200, ['border', 'border', 'border', 'crease'])], cut = creased.map(it => ({ ...it, edgeKinds: ['border', 'border', 'border', 'border'] }));
+  assert([99, 100, 101].every(x => isScreenPointOccluded(x, 50, 0, creased) && !isScreenPointOccluded(x, 50, 0, cut)), '69c: under an old crease the paper stays hidden');
+  assert(!isScreenPointOccluded(1, 50, 0, creased) && !isScreenPointOccluded(100, 1, 0, creased) && isScreenPointOccluded(50, 50, 0, cut), '69c: at the rim of the covering sheet it is not');
+  console.log('  [OK] The hand takes flaps by their edges, and the rest of the paper stays where it is');
 }
 
 console.log(`\nSUMMARY: ${passed} passed, ${failed} failed`);
