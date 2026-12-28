@@ -365,8 +365,8 @@ export function initOrigamiStudio() {
   const cpCanvas = $('cp-canvas');
   const cpCtx = cpCanvas.getContext('2d');
 
-  // Phones, held upright or lying on their side, get the layout with the paper all over the screen (see styles.css)
-  const compactScreen = window.matchMedia('(max-width: 768px), (max-width: 1000px) and (max-height: 500px)');
+  // Phones, held upright or lying on their side, and tablets held upright get the layout with the paper all over the screen (see styles.css)
+  const compactScreen = window.matchMedia('(max-width: 768px), (max-width: 1000px) and (max-height: 500px), (max-width: 900px) and (orientation: portrait)');
   const isMobileViewport = () => compactScreen.matches;
 
   // A fingertip covers what it points at and lands less exactly than a mouse or a pen, on any screen
@@ -418,6 +418,7 @@ export function initOrigamiStudio() {
     const sb = $('studio-sidebar');
     sb.style.transform = '';
     sb.classList.add('sheet-open');
+    sb.classList.toggle('for-tools', state.mode !== 'library');
     $('sheet-backdrop').classList.add('open');
     $('sheet-title').textContent = state.mode === 'library'
       ? t('sheetTitleLibrary')
@@ -2565,13 +2566,36 @@ export function initOrigamiStudio() {
     setFreePaperSize(spec, isQuiet ? '' : `${t(preset.nameKey)} (${formatRatioLabel(spec)})`);
   }
 
-  /** Before the first fold a phone shows the sheets there are to take one from: the drawer has them far down. */
+  /**
+   * Before the first fold a phone shows the sheets there are to take one from, first their shapes and, at
+   * a touch, their colors: the drawer has them far down, and lies over the paper.
+   */
   const PAPERS_AT_HAND = ['square', 'a4', 'letter', 'rect21', 'bill'];
+  let choosesColor = false;
   function paperChips() {
-    return PAPERS_AT_HAND.map((id) => {
-      const { nameKey } = PAPER_SIZE_PRESETS[id], { width, height } = presetSpec(PAPER_SIZE_PRESETS[id]), w = width * 12, h = height * 12;
-      return `<button class="ctx-chip has-pic" data-ctx-paper="${id}"><svg class="way-pic" viewBox="0 0 46 36" aria-hidden="true"><rect x="${23 - w / 2}" y="${18 - h / 2}" width="${w}" height="${h}" fill="${state.frontColor}"/></svg><span>${t(nameKey)}</span></button>`;
-    }).join('');
+    const chip = (says, picture, name) => `<button class="ctx-chip has-pic" ${says}><svg class="way-pic" viewBox="0 0 46 36" aria-hidden="true">${picture}</svg><span>${name}</span></button>`;
+    const sheet = (width, height, front, more = '') => `<rect x="${23 - width / 2}" y="${18 - height / 2}" width="${width}" height="${height}" fill="${front}"${more}/>`;
+    if (!choosesColor) {
+      const shapes = PAPERS_AT_HAND.map((id) => {
+        const { width, height } = presetSpec(PAPER_SIZE_PRESETS[id]);
+        return chip(`data-ctx-paper="${id}"`, sheet(width * 12, height * 12, state.frontColor), t(PAPER_SIZE_PRESETS[id].nameKey));
+      });
+      const fan = [1, 2, 4].map((k, i) => sheet(15, 21, PAPER_PRESETS[k].front, ` transform="rotate(${i * 24 - 24} 23 30)"`)).join('');
+      return `${shapes.join('')}<span class="ctx-sep"></span>${chip('data-ctx-papers="colors"', fan, t('papersColor'))}`;
+    }
+    const { width, height, rotationDeg } = state.freePaper, k = Math.min(12, 30 / Math.max(width, height)), w = width * k, h = height * k, names = t('paperNames');
+    const colors = PAPER_PRESETS.map(({ id, front, back }) => chip(`data-ctx-color="${id}"`,
+      `<g${rotationDeg ? ` transform="rotate(${rotationDeg} 23 18)"` : ''}>${sheet(w, h, front)}<path d="M${23 + w / 2} ${18 + h / 2 - 9}v9h-9z" fill="${back}"/></g>`, names[id].replace(/ \(.*/, '')));
+    return `${colors.join('')}<span class="ctx-sep"></span>${chip('data-ctx-papers="shapes"', sheet(24, 24, state.frontColor), t('papersShape'))}`;
+  }
+
+  function takePaperColors({ front, back }) {
+    state.frontColor = front;
+    state.backColor = back;
+    $('color-front').value = front;
+    $('color-back').value = back;
+    renderPaperSwatches();
+    saveFreeDraft();
   }
 
   function swapPaperOrientation() {
@@ -10845,14 +10869,7 @@ export function initOrigamiStudio() {
       sw.className = `swatch-btn ${state.frontColor === p.front ? 'active' : ''}`;
       sw.title = names[p.id] || p.name;
       sw.style.background = `linear-gradient(135deg, ${p.front} 55%, ${p.back} 55%)`;
-      sw.addEventListener('click', () => {
-        state.frontColor = p.front;
-        state.backColor = p.back;
-        $('color-front').value = p.front;
-        $('color-back').value = p.back;
-        renderPaperSwatches();
-        saveFreeDraft();
-      });
+      sw.addEventListener('click', () => takePaperColors(p));
       container.appendChild(sw);
     }
   }
@@ -11602,17 +11619,22 @@ export function initOrigamiStudio() {
       const last = state.freeSteps[state.freeSteps.length - 1], meant = whatElseWasMeant(), more = pleatsLeft();
       if (ctxPlaces?.folds !== state.freeSteps.length) ctxPlaces = null;
       const all = { ways: waysOfLastFold(), stands: standInsteadOfLast(), other: otherPileOfLast(), behind: behindOfLast() }, standing = all.stands && standOfLast(all.stands);
+      if (state.freeSteps.length) choosesColor = false;
       if (!state.freeSteps.length && !armedPre && isMobileViewport()) {
-        const wasShut = bar.style.display === 'none', sig = `papers:${state.lang}:${state.frontColor}`;
+        const { width, height, rotationDeg } = state.freePaper;
+        const wasShut = bar.style.display === 'none', sig = `papers:${state.lang}:${state.frontColor}${choosesColor ? `:${width}:${height}:${rotationDeg}` : ''}`;
         bar.style.display = 'flex';
         if (sig !== lastCtxBarSig) {
           lastCtxBarSig = sig;
           bar.classList.remove('is-low');
           bar.innerHTML = `<span class="ctx-ways" role="group" aria-label="${t('papersTitle')}">${paperChips()}</span>`;
+          const row = bar.firstChild;
+          for (const size of ['is-tight', 'is-tiny']) if (row.scrollWidth > row.clientWidth + 1) row.classList.add(size);
+          if (bar.scrollHeight > bar.clientHeight + 1) bar.classList.add('is-low');
         }
         if (wasShut) comesUp(bar);
-        bar.querySelectorAll('[data-ctx-paper]').forEach(b => {
-          const on = b.dataset.ctxPaper === state.freePaper.presetId;
+        bar.querySelectorAll('[data-ctx-paper], [data-ctx-color]').forEach(b => {
+          const { ctxPaper, ctxColor } = b.dataset, on = ctxPaper ? ctxPaper === state.freePaper.presetId : PAPER_PRESETS.find(p => p.id === ctxColor).front === state.frontColor;
           b.classList.toggle('active', on);
           b.setAttribute('aria-pressed', String(on));
         });
@@ -14417,6 +14439,12 @@ export function initOrigamiStudio() {
         if (pleatsAtHand()) playPleats({ as: chip.dataset.ctxPleats });
       } else if (chip.dataset.ctxPaper) {
         applyPaperSizePreset(chip.dataset.ctxPaper, true);
+      } else if (chip.dataset.ctxPapers) {
+        choosesColor = chip.dataset.ctxPapers === 'colors';
+        updateFreeContextBar();
+      } else if (chip.dataset.ctxColor) {
+        takePaperColors(PAPER_PRESETS.find(p => p.id === chip.dataset.ctxColor));
+        updateFreeContextBar();
       } else if (chip.dataset.ctxPleatOn) {
         pleatToTheEnd();
       } else if (chip.dataset.ctxBehind) {

@@ -6847,5 +6847,22 @@ console.log('\n=== 86. Folds that went through two flaps, and works from long ag
   assert(read.length >= 30 && read.every(m => m[0].includes('data-i18n-aria=')), `87b: names read out are translated too (${read.filter(m => !m[0].includes('data-i18n-aria=')).map(m => m[1])})`);
 }
 
+// 88. The page and the program agree on which screens get the layout with the paper all over them
+{
+  const css = fs.readFileSync(new URL('../styles.css', import.meta.url), 'utf8'), src = fs.readFileSync(new URL('../src/app.js', import.meta.url), 'utf8');
+  const fits = (query, w, h) => query.split(',').some(part => part.split(' and ').every(c => {
+    const [, what, most] = c.trim().match(/^\(([a-z-]+): ([a-z]+|\d+px)\)$/), px = parseFloat(most);
+    return { 'max-width': w <= px, 'min-width': w >= px, 'max-height': h <= px, 'min-height': h >= px, orientation: (h >= w) === (most === 'portrait') }[what];
+  }));
+  const inApp = src.match(/compactScreen = window\.matchMedia\('([^']+)'\)/)[1], inPage = [...css.matchAll(/@media ([^{]*max-width: 768px[^{]*) \{/g)].map(m => m[1]), others = [...css.matchAll(/@media ([^{]*min-width: 769px[^{]*) \{/g)].map(m => m[1]);
+  assert(inPage.length >= 6 && inPage.every(q => q === inApp), `88a: one and the same question everywhere (${inPage.length})`);
+  let wrong = 0;
+  for (let w = 300; w <= 1400; w += 25) for (let h = 300; h <= 1400; h += 25) for (const d of [0, 1]) if (others.some(q => fits(q, w + d, h) === fits(inApp, w + d, h))) wrong++;
+  assert(others.length > 0 && wrong === 0, `88b: and the other screens are all the others (${wrong})`);
+  const small = (w, h) => fits(inApp, w, h);
+  assert(small(393, 727) && small(844, 390) && small(768, 1024) && small(820, 1180) && small(834, 1194), '88c: phones and tablets held upright');
+  assert(!small(1180, 820) && !small(1024, 1366) && !small(1280, 800) && !small(880, 700), '88c: tablets lying on their side and computers have the panel beside the paper');
+}
+
 console.log(`\nSUMMARY: ${passed} passed, ${failed} failed`);
 if (failed > 0) process.exit(1);
