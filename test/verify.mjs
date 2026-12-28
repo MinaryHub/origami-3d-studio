@@ -5376,6 +5376,19 @@ console.log('\nTest Group 61: Only What the Hand Holds Is Folded');
   const narrow = { ...end, p1: [0.25, 0.25], p2: [1.25, -0.75], heldUV: [0.99, 0.51], heldWith: [[0.99, 0.49]] }, there = foldVariants(strip, narrow).find(v => v.way === 'squash');
   assert(there && !there.step.onHinge, '61e: where the tip opens alike around the place it was taken to, it still does');
 
+  // The second pocket of a water bomb base turned over: a flap whose ridge is at right angles to the crease stands up
+  // straight, and wherever it was held the ridge comes down on the crease and makes one big triangle of it
+  const bomb = compilePlanarTimeline({ width: 2, height: 2 }, [
+    { type: 'valley', p1: [-1.4, 0], p2: [1.4, 0], side: 1, angleDeg: 180, layerScope: 'all' },
+    { type: 'squash', foldDir: 'valley', p1: [0, 1], p2: [0, -2], side: 1, angleDeg: 180, layerScope: 'top', targetLayer: 0.5, seedPoint: [0.84, -0.5], heldUV: [0.985, 0.75], heldWith: [[0.5, 0.25]], onHinge: true },
+    { type: 'flip', axis: 'y' },
+  ]).finalState;
+  for (const [where, heldUV] of [['closed corner', [0.015, 0.485]], ['edge', [0.015, 0.25]], ['open corner', [0.015, 0.015]]]) {
+    const turned = { type: 'valley', p1: [0, 1], p2: [0, -2], side: 1, angleDeg: 180, layerScope: 'top', targetLayer: 1.5, seedPoint: [0.88, -0.5], heldUV, heldWith: [[0.25, 0.75]] };
+    const pressed = foldVariants(bomb, turned).find(v => v.way === 'squash'), now = pressed?.compiled.endState.faces || [];
+    assert(pressed?.step.onHinge && now.length === 8 && now.every(f => f.pts.every(p => p.y < 1e-6 && p.y > -1 - 1e-6 && Math.abs(p.x) < 1e-6 - p.y)), `61e: a water bomb base out of its second pocket, held at its ${where} (${now.length})`);
+  }
+
   // Both ends folded at once can be opened, tucked in ... just as well: first the one, then the other
   const half = (x, side) => ({ p1: [x, 0.5], p2: [x, -1.5], side, foldType: 'valley', angleDeg: 180, layerScope: 'top', targetLayer: 0.5, seedPoint: [x * 1.6, -0.5] });
   const ends = { type: 'multiFold', folds: [half(-0.5, -1), half(0.5, 1)] }, ways = [...seekPairVariants(strip, ends)].filter(Boolean);

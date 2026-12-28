@@ -3360,7 +3360,9 @@ function openSquash(baseState, { p1, axis, inward, lift, angleDeg, seed, progres
         return { faces: outFaces, guides, landed };
       };
       const done = finishTechnique(baseState, move, creases, { plans: [{ above }], settle: angleDeg >= 179 });
-      if (!done.blocked) return Object.assign(done, { isAskew: A !== room && Math.abs(A - 2 * b) > 1e-6 }); // (creased somewhere)
+      // Opened alike to both sides of the ridge, or as far as the paper reaches there; or else creased just somewhere. (A flap
+      // whose ridge is at right angles to the line stands up straight before it opens: that one goes `onHinge`)
+      if (!done.blocked) return Object.assign(done, { isAskew: Math.abs(A - 2 * b) > 1e-6 && (A !== room || b > 1.4) });
       fallback = fallback || done;
     }
   }
