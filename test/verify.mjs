@@ -6386,6 +6386,11 @@ console.log('\n=== 78. Pleating by hand: the next strip becomes as wide as the l
   // Paper that lies double goes on twice behind the strips: then it is for the hand to say how many sheets it takes
   assert(!isPleated(made([fold(0, { side: 1 }), over, fold(-0.75), over, fold(-0.5), over])), '78c: a second sheet that goes on is no strip');
 
+  // Nearly in the middle of the paper it is the last strip that counts, not the middle
+  const width = 0.2828, near = [fold(-1 + width), over, fold(-1 + 2 * width), over, fold(-1 + 3 * width), over], { edge, pt, sheet } = lowest(made(near), 1);
+  const all = computeHandAlignTargets(pt, [edge], [middleLineAlong(edge, v3(0, (pt.y + 1) / 2, 0), 2), ...endsBehind(made(near), sheet, edge, 1)]);
+  assert(all.length === 1 && all[0].kind === 'pleat' && Math.abs(all[0].y - pt.y - 2 * width) < 1e-6, `78c: beside the middle (${all.map(q => `${q.kind} ${(q.y - pt.y).toFixed(4)}`)})`);
+
   // A place that is felt is less sure than one that is seen, but meant sooner than the middle of the paper
   const doubt = (kind) => snapDoubt(kind, 6, 9);
   assert(doubt('scar') < doubt('pleat') && doubt('pleat') < doubt('center') && doubt('center') < doubt('wrap'), '78d: what one feels, sees and guesses');

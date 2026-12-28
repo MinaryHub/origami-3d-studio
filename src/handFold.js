@@ -997,6 +997,8 @@ export function computeHandAlignTargets(S, grabEdges, lines, marks = []) {
     const dup = out.find(o => Math.hypot(o.x - x, o.y - y) < 0.012);
     if (dup) {
       if (kind === 'scar') { dup.kind = 'scar'; dup.line = line; }
+      // (the middle of the paper is only imagined: where it is nearly the same, one goes by what one feels)
+      if (kind === 'pleat' && dup.kind === 'center') Object.assign(dup, { kind, x, y, line });
       dup.whole ||= whole;
       return;
     }
