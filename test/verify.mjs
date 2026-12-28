@@ -5876,8 +5876,10 @@ console.log('\nTest Group 70: The End of a Flap Slips Into a Pocket');
     assert(pull.blocked === 'collide' && comesOutOver(faces, pull.evaluate(1, { progress: 1, bend: false }).faces) > 0.1, `70c: paper is not pulled through paper (${pull.blocked || 'offered'})`);
     assert(comesOutOver(faces, faces) < 1e-6, '70c: what lies flat has not changed places');
   }
-  const heart = ORIGAMI_CATALOG.find(q => q.id === 'model-heart'), { finalState: cupboard } = compilePlanarTimeline(heart.paper, heart.steps.slice(0, 3));
-  assert(!compilePlanarStep(cupboard, { type: 'physicsDeform', mode: 'pullApart' }).blocked, '70c: other models still open');
+  for (const [what, x] of [['a card', 0], ['a door', 0.5]]) {
+    const { finalState } = compilePlanarTimeline(square, [{ type: 'valley', foldDir: 'valley', p1: [x, -2], p2: [x, 2], side: -1, angleDeg: 180, layerScope: 'all' }]), open = compilePlanarStep(finalState, { type: 'physicsDeform', mode: 'pullApart' });
+    assert(finalState.faces.length === 2 && !open.blocked && open.endState.faces.some(f => f.pts.some(p => p.z > 0.3)), `70c: ${what} still opens (${open.blocked || 'offered'})`);
+  }
   assert(compilePlanarStep(compilePlanarTimeline(square, [{ type: 'valley', foldDir: 'valley', p1: [2, 0], p2: [-2, 0], side: 1, angleDeg: 180, layerScope: 'all' }, { type: 'valley', foldDir: 'valley', p1: [0, 2], p2: [0, -2], side: 1, angleDeg: 180, layerScope: 'all' }]).finalState, { type: 'shape3d', mode: 'inflate' }).blocked === 'collide', '70c: nor blown through it');
   // An envelope: its lid is folded down over the three corners that meet in the middle, a bit of two of them along with it, and
   // its end goes under the third
