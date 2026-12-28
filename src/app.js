@@ -22,8 +22,8 @@ import { UI_STRINGS, getInitialLang, saveLang, localizeModel } from './i18n.js';
 import { createPaperAudio } from './paperAudio.js';
 import { getPaperMaterial, createSpringState, stepDampedSpring, hasLanded, computeSpringbackDeg } from './paperPhysics.js';
 import {
-  saveDraftToStorage, loadDraftFromStorage, clearDraftFromStorage, noteOpening, noteOpened, savePlace, loadPlace, saveOwnPaper, loadOwnPaper,
-  loadGalleryWorks, saveWorkToGallery, deleteWorkFromGallery, isInGallery, worksAreSame, nameInGallery, renameInGallery,
+  saveDraftToStorage, loadDraftFromStorage, clearDraftFromStorage, noteOpening, noteOpened, savePlace, loadPlace, saveAlong, loadAlong, saveOwnPaper, loadOwnPaper,
+  loadGalleryWorks, saveWorkToGallery, deleteWorkFromGallery, isInGallery, worksAreSame, nameInGallery, renameInGallery, MAX_ASIDE_ITEMS,
   buildPortableWorkPayload, encodeWorkShareHash, decodeWorkShareHash, holdsWork, parseWorkJsonText,
   getSavedThemePref, saveThemePref, hasSeenCoachmark, markCoachmarkSeen, loadTips, saveTips, undoDepth,
 } from './studioStorage.js';
@@ -620,8 +620,9 @@ export function initOrigamiStudio() {
    * What became of them, as a key of the texts; '' if there was nothing to keep.
    */
   function keepWhatLies(next = null) {
-    const work = workOnDesk();
-    if (!work.steps.length || isInGallery(work) || (next?.paper && worksAreSame(work, next))) return '';
+    const work = workOnDesk(), { steps } = work;
+    if (steps.length < 3 && !steps.some(s => s.type === 'cut')) return ''; // (soon folded once more, and Undo brings it back)
+    if (isInGallery(work) || (next?.paper && worksAreSame(work, next))) return '';
     if (next?.id === work.id) work.id = null; // (an older state of this very work is opened once more: both are kept)
     const sheet = state.mode === 'free' ? null : compilePlanarTimeline(state.freePaper, state.freeSteps);
     return saveWorkToGallery({ ...work, thumb: captureWorkThumbnail(sheet) }, { aside: true }) ? 'toastKeptAside' : 'toastNoRoomAside';
@@ -1261,6 +1262,20 @@ export function initOrigamiStudio() {
     updateFreeBanner();
   }
 
+  /**
+   * A stroke from the very corner along a fresh ridge may mean the ridge (rub it) or the corner (fold the sheet in half
+   * once more). The hand shows which one it is used to: who has rubbed a fold flat does so again with the next one, until
+   * the same corner is taken along the same ridge right afterwards.
+   */
+  function learnRub(isRub) {
+    if (!!tips.rubs === isRub) return;
+    tips.rubs = Number(isRub);
+    saveTips(tips);
+  }
+  const alongRidge = new WeakSet(); // the folds made by a stroke along a fresh ridge
+  let ridgeBeside = null; // that ridge, while the paper is in the hand
+  let rubbedFrom = null; // the corner in which the stroke began that has pressed the last fold: { pt, segs }
+
   let pressedFold = null; // the last fold, once its crease is pressed
   function pressUnpressedCrease() {
     const sp = state.unpressedSpringback;
@@ -1688,14 +1703,42 @@ export function initOrigamiStudio() {
     return uv ? sampleMaterialPath((k) => frames[Math.round(k * (frames.length - 1))], uv, frames.length - 1) : null;
   }
 
-  function startPracticeMode() {
+  /** Whoever puts the device away in the middle of a model finds it as it was left. */
+  const along = loadAlong();
+  function noteAlong(isDone = false) {
+    const { selectedId: id, practice: { active, stepIdx } } = state;
+    if (isDone) delete along.at[id];
+    else if (stepIdx > 0) along.at[id] = stepIdx;
+    along.on = active ? id : '';
+    saveAlong(along);
+  }
+
+  /** How many steps are folded already where folding along would go on: the paper was put there, or left there last time. */
+  function alongFrom() {
+    const total = getActiveModel().steps.length, shown = Math.floor(state.playPos + 0.001), left = along.at[state.selectedId] || 0;
+    if (state.practice.active || isPracticeDone()) return 0;
+    if (!state.playing && shown > 0 && shown < total) return shown;
+    return left < total ? left : 0;
+  }
+
+  /** Back at a model that was being folded when the page was left. */
+  function goOnAlong() {
+    const { on, at } = along, model = ORIGAMI_CATALOG.find(m => m.id === on), n = at[on];
+    if (!model || !(n < model.steps.length)) return false;
+    selectLibraryModel(on, false);
+    startPracticeMode(n);
+    showToast(t('toastAlongRestored', n + 1), 4000);
+    return true;
+  }
+
+  function startPracticeMode(from = 0) {
     if (state.mode !== 'library') return;
     const model = getActiveModel();
     if (!model.steps || model.steps.length === 0) return;
     state.playing = false;
-    state.playPos = 0;
+    state.playPos = from;
     state.practice.active = true;
-    state.practice.stepIdx = 0;
+    state.practice.stepIdx = from;
     state.practice.animatingTo = null;
     state.practice.returning = false;
     state.practice.pull = null;
@@ -1704,6 +1747,7 @@ export function initOrigamiStudio() {
     state.practice.matchedFlashUntil = 0;
     state.practice.view = null;
     state.practice.doneWith = '';
+    noteAlong();
     refreshPracticeGuides();
     if (isMobileViewport()) closeSheet();
     syncUI();
@@ -1712,6 +1756,7 @@ export function initOrigamiStudio() {
   function exitPracticeMode(doSync = true) {
     if (!state.practice.active) return;
     state.practice.active = false;
+    noteAlong();
     state.practice.animatingTo = null;
     state.practice.returning = false;
     state.practice.pull = null;
@@ -1760,7 +1805,8 @@ export function initOrigamiStudio() {
     const bar = $('practice-hud-bar');
     if (!bar) return;
     const { active, stepIdx } = state.practice, model = getActiveModel(), total = model.steps.length;
-    const isDone = !active && isPracticeDone();
+    syncModelButtons();
+    const isDone = !active && isPracticeDone(), from = alongFrom();
     const isShown = state.mode === 'library' && total > 0 && (active || isDone || isMobileViewport());
     bar.style.display = isShown ? 'flex' : 'none';
     if (!isShown) return;
@@ -1771,10 +1817,32 @@ export function initOrigamiStudio() {
       if (text && el.textContent !== text) el.textContent = text;
     };
     put('practice-progress-lbl', active, `${t('practiceTitle')} ${Math.min(total, stepIdx + 1)}/${total}`);
-    put('btn-practice-start', !active, t(isDone ? 'btnPracticeAgain' : 'btnPracticeStart'));
+    put('btn-practice-start', !active, isDone ? t('btnPracticeAgain') : alongWords(from));
+    put('btn-practice-anew', from > 0);
     put('btn-practice-auto', active);
     put('btn-practice-to-free', (active || isDone) && typeof model.evaluate !== 'function');
     put('btn-practice-exit', active);
+  }
+
+  function alongWords(from) {
+    return from ? t('btnPracticeFrom', from + 1) : t('btnPracticeStart');
+  }
+
+  /** Under the words about a model: fold it along, or take it over to the free table. */
+  function syncModelButtons() {
+    const box = document.querySelector('#library-info-card .info-actions');
+    if (!box) return;
+    const { active } = state.practice, from = alongFrom(), key = [state.selectedId, state.lang, active, from].join();
+    if (box.dataset.shown === key) return;
+    box.dataset.shown = key;
+    box.innerHTML = `
+      <button id="btn-practice-toggle" class="${active ? 'btn-secondary' : 'btn-primary'} full-w">${active ? t('btnPracticeExit') : alongWords(from)}</button>
+      ${from ? `<button id="btn-practice-over" class="btn-secondary full-w">${t('btnPracticeAnew')}</button>` : ''}
+      ${typeof getActiveModel().evaluate !== 'function' ? `<button id="btn-branch-free" class="btn-secondary full-w">${t('btnBranchFree')}</button>` : ''}
+    `;
+    $('btn-practice-toggle').addEventListener('click', () => (state.practice.active ? exitPracticeMode(true) : startPracticeMode(alongFrom())));
+    $('btn-practice-over')?.addEventListener('click', () => startPracticeMode());
+    $('btn-branch-free')?.addEventListener('click', () => branchCurrentToFreeStudio());
   }
 
   /** The model lies there finished, just as it was folded along. */
@@ -1783,7 +1851,11 @@ export function initOrigamiStudio() {
   }
 
   function syncPracticeToPlayPos() {
-    if (state.mode !== 'library' || !state.practice.active) return;
+    if (state.mode !== 'library') return;
+    if (!state.practice.active) {
+      syncPracticeHud();
+      return;
+    }
     const total = getActiveModel().steps.length;
     state.practice.animatingTo = null;
     state.practice.returning = false;
@@ -1795,6 +1867,7 @@ export function initOrigamiStudio() {
       return;
     }
     state.practice.stepIdx = Math.max(0, Math.min(total - 1, Math.floor(state.playPos + 0.001)));
+    noteAlong();
     refreshPracticeGuides();
     syncPracticeHud();
     updateFreeBanner();
@@ -2352,7 +2425,7 @@ export function initOrigamiStudio() {
       bringBackWork(back);
       state.freeRedo.push({ work });
       syncUI();
-      showToast(t(back.isMend ? 'toastMendBack' : back.at === undefined ? 'toastNewSheetRestored' : 'toastLaterBack'), 1800);
+      showToast(t(back.isMend ? 'toastMendBack' : back.isOut ? 'toastStepBack' : back.at === undefined ? 'toastNewSheetRestored' : 'toastLaterBack'), 1800);
       return;
     }
     const { freeSteps: { length: n }, playPos, compiledPlanar, unpressedSpringback: spring } = state;
@@ -2370,6 +2443,10 @@ export function initOrigamiStudio() {
     state.playing = false;
     state.playPos = state.freeSteps.length;
     const made = playPos > n - 0.01 && compiledPlanar?.compiledSteps?.[n - 1];
+    if (alongRidge.has(gone)) { // it was the ridge that was to be rubbed: there it is again
+      learnRub(true);
+      maybeArmSpringbackForLastStep();
+    }
     if (gone.was) showOtherWay(gone.was.at === undefined && (gone.was.type !== gone.type || gone.was.way !== gone.way));
     else if (made && !made.blocked && gone.type !== 'precrease' && !gone.isPrecrease) {
       letPass((p) => made.evaluate(p, getPhysicsEvalOpts()), 1, 0, 0.35);
@@ -2739,6 +2816,7 @@ export function initOrigamiStudio() {
 
   function resetFreeStudio() {
     putPaperDown();
+    if (state.freeInteractMode === 'cut') state.freeInteractMode = 'hand'; // (a new sheet is there to be folded first)
     layAsideForNewSheet();
     state.freePaper = { ...(state.ownPaper || makePaperSpec(15, 15, 0, 'square')) };
     state.freeSteps = [];
@@ -2764,7 +2842,7 @@ export function initOrigamiStudio() {
     if (idx < 0 || idx >= state.freeSteps.length) return;
     // (`was` is about where a step stood in the whole work, and Undo brings that back)
     const { steps: surviving, dropped } = withoutStep(state.freePaper, state.freeSteps.map(({ was, ...step }) => step), idx);
-    setWorkAside(surviving);
+    setWorkAside(surviving, { isOut: true });
     state.freeSteps = surviving;
     state.freeRedo = [];
     clearInteractiveDraft();
@@ -2774,6 +2852,7 @@ export function initOrigamiStudio() {
     saveFreeDraft();
     syncUI();
     if (dropped) showToast(t('toastStepsGoneToo', dropped), 3600);
+    else if (idx < surviving.length) showToast(t('toastStepTaken', idx + 1), 2600);
   }
 
   /**
@@ -5732,7 +5811,9 @@ export function initOrigamiStudio() {
       if (Math.floor(rub.coverage * 8) > Math.floor(before * 8)) triggerHaptic(5);
     }
     if (rub.coverage >= RUB_ENOUGH) {
+      learnRub(true);
       rubbedOn = mayBringCorner(rub);
+      rubbedFrom = rubbedOn && { pt: rub.hp.grab.pt, segs: rub.segs };
       state.creaseRub = null;
       gestureMode = 'unfold-hold-done';
       paperAudio.stopRustle();
@@ -5741,24 +5822,27 @@ export function initOrigamiStudio() {
     }
   }
 
-  let rubbedOn = null; // the finger that has pressed a ridge is still down, and set off with the corner in which the ridge begins: { hp, end, still, timer }
+  let rubbedOn = null; // the finger that has pressed a ridge is still down, and set off with the corner in which the ridge begins: { hp, ends, still, timer }
 
-  /** A pointed corner may be taken along its own ridge to fold the paper in half once more: where it would come to lie. */
+  /** A pointed corner may be taken along its own ridge to fold the paper in half once more, or to its middle: where it would come to lie. */
   function mayBringCorner({ hp, segs }) {
     if (!hp?.grab || hp.grab.edge || paperAngleAt(state.compiledPlanar.finalState.faces, hp.grab.pt) > 100) return null;
     const ends = segs.flatMap(({ s1, s2 }) => [s1, s2]), off = (p) => Math.hypot(p.x - hp.sx, p.y - hp.sy);
-    return { hp, end: ends.reduce((a, p) => (off(p) > off(a) ? p : a)), still: null, timer: 0 };
+    const [near, far] = [Math.min, Math.max].map(pick => ends.find(p => off(p) === pick(...ends.map(off))));
+    return { hp, ends: [far, { x: (near.x + far.x) / 2, y: (near.y + far.y) / 2 }], still: null, timer: 0 };
   }
 
-  /** The ridge is pressed. A finger that comes to rest where it ends has brought its corner there: now the paper comes along. */
+  /** The ridge is pressed. A finger that comes to rest in such a place has brought its corner there: now the paper comes along. */
   function bringsCorner(e, x, y, w, h) {
     const on = rubbedOn, since = on.still?.at;
     on.still = trackStillness(on.still, x, y, performance.now(), withFinger() ? 6 : 4);
     if (on.still.at === since) return;
     clearTimeout(on.timer);
-    if (Math.hypot(x - on.end.x, y - on.end.y) > (withFinger() ? 40 : 28)) return;
+    if (!on.ends.some((p, i) => Math.hypot(x - p.x, y - p.y) <= (withFinger() ? 40 : 28) / (i + 1))) return;
     on.timer = setTimeout(() => {
-      if (rubbedOn === on && gestureMode === 'unfold-hold-done' && activePointers.size === 1) liftsAfterAll(on.hp, e, x, y, w, h);
+      if (rubbedOn !== on || gestureMode !== 'unfold-hold-done' || activePointers.size !== 1) return;
+      learnRub(false);
+      liftsAfterAll(on.hp, e, x, y, w, h);
     }, HAND_AIM_MS);
   }
 
@@ -7589,6 +7673,8 @@ export function initOrigamiStudio() {
     const step = state.dragLiveStep;
     const baseFaces = state.compiledPlanar?.finalState?.faces || [];
     const isUnfold = state.dragIsUnfold, beenOver = state.dragUnfoldArc?.carry?.far;
+    const stroked = ridgeBeside && ridgesNear(ridgeBeside, lastDragSx, lastDragSy, withFinger() ? 34 : 24).length > 0;
+    ridgeBeside = null;
     const { dragSlid: slid } = state;
     // A tap that slipped a little is not a hand putting something right, nor one that folds a narrow strip
     const slipped = (slid ? slid.far : state.dragFar.px) < 22 && handAt - pressedAt < (slid ? 250 : 160);
@@ -7720,6 +7806,7 @@ export function initOrigamiStudio() {
         } else {
           const added = addDraggedFold(asLaid(finalStep, isLoose), finalCompiled.endState, before);
           if (added === false) return;
+          if (stroked) alongRidge.add(state.freeSteps[state.freeSteps.length - 1]);
           if (stands) {
             standsAs.set(state.freeSteps[state.freeSteps.length - 1], stands);
             updateFreeContextBar();
@@ -9334,12 +9421,12 @@ export function initOrigamiStudio() {
    * very tip in which a ridge ends is there to be folded over, and so is a corner closer to the finger
    * than the ridge. (But nobody folds a blunt corner along its own ridge: who sets off there rubs it from
    * end to end.) An edge that is closer is pulled, unless the way goes straight along the ridge.
-   * Who has just been asked to rub it begins at its very end, corner or not.
+   * Who has just been asked to rub it begins at its very end, corner or not, and who is used to it as well.
    */
   function rubsRidge({ grab, ridges, sx, sy, wants }, dx, dy, w, h) {
     if (wants === 'paper') return false;
     if (!ridges.length || !grab) return ridges.length > 0;
-    if (state.unpressedSpringback?.isTold && isRubMotion(ridges, dx, dy, 0.92)) return true;
+    if ((state.unpressedSpringback?.isTold || tips.rubs) && isRubMotion(ridges, dx, dy, 0.92)) return true;
     const at = projectPoint(worldToCamera(grab.pt, lastCam), w, h), off = Math.hypot(at.x - sx, at.y - sy);
     const isCloser = !ridgesNear(ridges, sx, sy, off + 5).length;
     const longest = Math.max(...ridges.map(({ s1, s2 }) => Math.hypot(s2.x - s1.x, s2.y - s1.y)));
@@ -9390,6 +9477,9 @@ export function initOrigamiStudio() {
       const opened = flapInstead(hp, x, y, w, h);
       hp.grab = cornerWithin(hp, x, y, w, h, opened) || opened || hp.grab;
     }
+    if (rubbedFrom && hp.grab.pt && dist(hp.grab.pt, rubbedFrom.pt) < 0.05 && isRubMotion(rubbedFrom.segs, dx, dy, 0.92)) learnRub(false);
+    rubbedFrom = null;
+    ridgeBeside = !hp.wants && isRubMotion(hp.ridges, dx, dy, 0.92) ? hp.ridges : null;
     liftPaper(hp, useAll, e, x, y, w, h);
   }
 
@@ -11089,7 +11179,7 @@ export function initOrigamiStudio() {
           <span class="catalog-item-name">${item.displayName}</span>
           <span class="catalog-diff">${item.displayDiff}</span>
         </div>
-        <div class="catalog-item-sub">${item.displaySub} · ${t('stepCountUnit', item.steps.length)}</div>
+        <div class="catalog-item-sub">${item.displaySub} · ${t('stepCountUnit', item.steps.length)}${along.at[item.id] < item.steps.length ? ` · <b>${t('alongUpTo', along.at[item.id])}</b>` : ''}</div>
       `;
       btn.addEventListener('click', () => selectLibraryModel(item.id, true));
       if (item.category === 'model') { modelsEl.appendChild(btn); cModels++; }
@@ -12572,8 +12662,6 @@ export function initOrigamiStudio() {
 
     const infoCard = $('library-info-card');
     if (state.mode === 'library') {
-      const canBranch = typeof model.evaluate !== 'function';
-      const inPractice = state.practice.active;
       infoCard.innerHTML = `
         <div class="info-head">
           <span class="info-badge">${model.displayBadge}</span>
@@ -12582,15 +12670,9 @@ export function initOrigamiStudio() {
         <p class="info-summary">${model.displaySummary}</p>
         ${model.displaySymbol ? `<div class="info-meta"><b>${t('metaSymbol')}</b> ${model.displaySymbol}</div>` : ''}
         ${model.displayUsage ? `<div class="info-meta"><b>${t('metaUsage')}</b> ${model.displayUsage}</div>` : ''}
-        <div class="info-actions">
-          <button id="btn-practice-toggle" class="${inPractice ? 'btn-secondary' : 'btn-primary'} full-w">${inPractice ? t('btnPracticeExit') : t('btnPracticeStart')}</button>
-          ${canBranch ? `<button id="btn-branch-free" class="btn-secondary full-w">${t('btnBranchFree')}</button>` : ''}
-        </div>
+        <div class="info-actions"></div>
       `;
-      const practiceBtn = $('btn-practice-toggle');
-      if (practiceBtn) practiceBtn.addEventListener('click', () => (state.practice.active ? exitPracticeMode(true) : startPracticeMode()));
-      const branchBtn = $('btn-branch-free');
-      if (branchBtn) branchBtn.addEventListener('click', () => branchCurrentToFreeStudio());
+      syncModelButtons();
     }
 
     if (state.mode === 'free') {
@@ -13542,11 +13624,13 @@ export function initOrigamiStudio() {
         if (targetPos >= totalP) {
           state.practice.active = false;
           state.practice.doneWith = state.selectedId;
+          noteAlong(true);
           state.practice.guides = [];
           leaveDesk();
           syncUI();
         } else {
           state.practice.stepIdx = Math.floor(targetPos);
+          noteAlong();
           refreshPracticeGuides();
           syncPlaybackControls();
           syncPracticeHud();
@@ -14082,6 +14166,11 @@ export function initOrigamiStudio() {
     if (!listEl) return;
     const works = loadGalleryWorks();
     syncWorksBadge();
+    const tellOfAsides = (all) => {
+      $('works-aside-note').style.display = all.some(w => w.aside) ? '' : 'none';
+      $('works-aside-note').textContent = t('worksAsideNote', MAX_ASIDE_ITEMS);
+    };
+    tellOfAsides(works);
     if (works.length === 0) {
       listEl.innerHTML = `<div class="works-empty">${t('worksEmpty')}</div>`;
       return;
@@ -14094,7 +14183,7 @@ export function initOrigamiStudio() {
       const count = w.libraryModelId
         ? (ORIGAMI_CATALOG.find(m => m.id === w.libraryModelId)?.steps?.length || w.stepCount || 0)
         : (w.steps || []).length;
-      const meta = `${w.aside ? `${t('worksAside')} · ` : ''}${t('worksStepsMeta', count, ratio)}`;
+      const about = (isAside) => `${isAside ? `${t('worksAside')} · ` : ''}${t('worksStepsMeta', count, ratio)}`;
       const thumbHtml = w.thumb
         ? `<img class="work-thumb" src="${w.thumb}" alt="" />`
         : `<div class="work-thumb-placeholder">❖</div>`;
@@ -14102,7 +14191,7 @@ export function initOrigamiStudio() {
         ${thumbHtml}
         <div class="work-item-body">
           <button class="work-item-title" title="${t('worksRename')}"></button>
-          <div class="work-item-meta">${meta}</div>
+          <div class="work-item-meta">${about(w.aside)}</div>
           <div class="work-item-actions">
             <button class="btn-primary" data-work-load="${w.id}">${t('worksLoad')}</button>
             <button class="btn-secondary" data-work-del="${w.id}">${t('worksDelete')}</button>
@@ -14111,7 +14200,10 @@ export function initOrigamiStudio() {
       `;
       const name = card.querySelector('.work-item-title');
       name.textContent = w.title || t('defaultFreeTitle');
-      name.addEventListener('click', () => renameWork(name, w));
+      name.addEventListener('click', () => renameWork(name, w, (now) => {
+        card.querySelector('.work-item-meta').textContent = about(now.aside);
+        tellOfAsides(loadGalleryWorks());
+      }));
       card.querySelector('[data-work-load]').addEventListener('click', () => {
         if (applyLoadedWorkData(w, { workId: w.id, switchToFree: true, notify: t('toastWorkLoaded', w.title) })) closeWorksModal();
       });
@@ -14134,7 +14226,7 @@ export function initOrigamiStudio() {
   }
 
   /** A work in the box gets its name where it stands. */
-  function renameWork(name, work) {
+  function renameWork(name, work, onDone) {
     const field = document.createElement('input');
     Object.assign(field, { className: 'inline-title-input', type: 'text', maxLength: 80, value: name.textContent });
     field.setAttribute('aria-label', t('worksName'));
@@ -14145,9 +14237,12 @@ export function initOrigamiStudio() {
     const finish = (isMeant) => {
       if (isOver) return;
       isOver = true;
-      const title = field.value.trim();
-      if (isMeant && title && title !== work.title && renameInGallery(work.id, title)) {
+      const title = field.value.trim(), now = isMeant && title && title !== work.title && renameInGallery(work.id, title);
+      if (now) {
         work.title = name.textContent = title;
+        onDone(now);
+        if (work.aside && !now.aside) showToast(t('toastKeptForGood', title), 2600);
+        work.aside = now.aside;
         if (state.activeWorkId === work.id) {
           state.freeTitle = title;
           if (state.mode === 'free') $('works-name').value = title;
@@ -14766,7 +14861,8 @@ export function initOrigamiStudio() {
   if ($('btn-loop')) $('btn-loop').addEventListener('click', toggleLoopPlay);
 
   // Practice Mode floating HUD buttons
-  if ($('btn-practice-start')) $('btn-practice-start').addEventListener('click', startPracticeMode);
+  $('btn-practice-start').addEventListener('click', () => startPracticeMode(alongFrom()));
+  $('btn-practice-anew').addEventListener('click', () => startPracticeMode());
   if ($('btn-practice-auto')) $('btn-practice-auto').addEventListener('click', () => advancePracticeStep(true));
   if ($('btn-practice-to-free')) {
     $('btn-practice-to-free').addEventListener('click', () => {
@@ -14982,7 +15078,7 @@ export function initOrigamiStudio() {
   /** A new sheet comes at once: nothing is lost by it, so nothing is asked. */
   function takeNewSheet() {
     if (state.mode !== 'free') switchMode('free');
-    const hasNoRoom = state.freeSteps.length > 2 && keepWhatLies() === 'toastNoRoomAside';
+    const hasNoRoom = keepWhatLies() === 'toastNoRoomAside';
     resetFreeStudio();
     paperAudio.pickup();
     showToast(t(!state.freeResetBackup ? 'toastNewSheet' : hasNoRoom ? 'toastNoRoomAside' : 'toastNewSheetUndoable'), !state.freeResetBackup ? 2400 : hasNoRoom ? 6000 : 4500);
@@ -15417,7 +15513,7 @@ export function initOrigamiStudio() {
       switchMode('free');
       Object.assign(state.camera, state.targetCamera);
       state.targetCamera = null;
-    } else selectLibraryModel('model-crane', true);
+    } else if (!goOnAlong()) selectLibraryModel('model-crane', true);
     if (trouble) showToast(trouble, 6000);
   }
   const rememberPlace = () => savePlace(state.mode);

@@ -12,10 +12,11 @@ const THEME_KEY = 'origami3d_theme_v1';
 const COACH_KEY = 'origami3d_coach_seen_v2';
 const TIPS_KEY = 'origami3d_tips';
 const PLACE_KEY = 'origami3d_place_v1';
+const ALONG_KEY = 'origami3d_along_v1';
 const PAPER_KEY = 'origami3d_paper';
 const OPENING_KEY = 'origami3d_opening';
 const MAX_GALLERY_ITEMS = 60;
-const MAX_ASIDE_ITEMS = 3;
+export const MAX_ASIDE_ITEMS = 8; // so many sheets that nobody has saved are kept
 
 const MAX_TEX_DATA_URL_LEN = 260000;
 // Letters left free beside the box of works: what lies on the desk is written down after every fold
@@ -145,6 +146,20 @@ export function savePlace(mode) {
 
 export function loadPlace() {
   try { return window.localStorage.getItem(PLACE_KEY) || ''; } catch { return ''; }
+}
+
+/** The models being folded along: how many steps of each are folded (`at`), and which of them is in hand (`on`). */
+export function saveAlong(along) {
+  try { window.localStorage.setItem(ALONG_KEY, JSON.stringify(along)); } catch { /* ignore */ }
+}
+
+export function loadAlong() {
+  try {
+    const { at, on } = JSON.parse(window.localStorage.getItem(ALONG_KEY));
+    return { at: Object.fromEntries(Object.entries(at).filter(([, n]) => Number.isInteger(n) && n > 0)), on: typeof on === 'string' ? on : '' };
+  } catch {
+    return { at: {}, on: '' };
+  }
 }
 
 /** The kind of sheet someone took last: the next ones are cut like it. */
@@ -298,11 +313,12 @@ export function saveWorkToGallery(work, { aside = false } = {}) {
   return persistGalleryWorks(list, entry)?.find(w => w.id === id) || null;
 }
 
-/** null if it could not be kept. */
+/** null if it could not be kept. A sheet that was only put aside stays for good once it has got a name. */
 export function renameInGallery(id, title) {
   const list = loadGalleryWorks(), work = list.find(w => w.id === id);
   if (!work) return null;
   work.title = title;
+  if (work.aside && list.filter(w => !w.aside).length < MAX_GALLERY_ITEMS) delete work.aside;
   return persistGalleryWorks(list) ? work : null;
 }
 

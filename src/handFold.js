@@ -1622,7 +1622,7 @@ export function ridgeOnPaper(line, faces, tol = 2e-3) {
     }
     return lo && hi.k - lo.k >= 1e-3 ? { lo, hi } : null;
   };
-  const hangs = (faces || []).filter(f => f.moving).flatMap(({ pts }) => pts.filter((p, i) => on(p) && (on(pts[(i + 1) % pts.length]) || on(pts.at(i - 1)))));
+  const hangs = (faces || []).filter(f => f.moving).flatMap(({ pts }) => pts.filter((p, i) => on(p) && (on(pts[(i + 1) % pts.length]) || on(pts[(i || pts.length) - 1]))));
   const { lo, hi } = endsOf(hangs) || endsOf((faces || []).flatMap(f => f.pts.filter(on))) || {};
   if (!lo) return null;
   return { p1: v3(lo.p.x, lo.p.y, lo.p.z || 0), p2: v3(hi.p.x, hi.p.y, hi.p.z || 0) };

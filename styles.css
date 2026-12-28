@@ -450,6 +450,17 @@ button, summary, label, .topbar, .viewport-wrap {
   color: var(--muted-foreground, #78716c);
 }
 
+/* A model in the middle of being folded along */
+.catalog-item-sub b {
+  font-weight: 650;
+  color: #0f766e;
+  white-space: nowrap;
+}
+
+:root.dark .catalog-item-sub b {
+  color: #5eead4;
+}
+
 /* Interact Mode Segmented Switcher */
 .interact-seg {
   display: grid;
@@ -3539,6 +3550,13 @@ details.panel-fold > summary .fold-summary { margin-left: 0; }
   flex: 1;
   padding: 5px 8px;
   font-size: 11.5px;
+}
+
+.works-aside-note {
+  margin: 9px 2px 0;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--muted-foreground, #78716c);
 }
 
 .works-empty {

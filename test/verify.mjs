@@ -6815,9 +6815,12 @@ console.log('\n=== 85. The box of works ===');
   assert(foldsAreSame(work('x', 0.1), { ...work('x', 0.1), steps: [{ ...fold(0.1), asThen: true, was: fold(0.2) }] }), '85b: how a step is to be read, and where it lay before, makes no other work of it');
   assert(foldsAreSame(work('x', 0.1), work('y', 0.1)) && !foldsAreSame(work('x', 0.1), { ...work('x', 0.1), paper: { ...paper, width: 2 } }), '85b: the same folds under another name, but not on other paper');
   assert(renameInGallery(boat.id, '돛단배').title === '돛단배' && loadGalleryWorks().find(w => w.id === boat.id).title === '돛단배' && renameInGallery('none', 'x') === null, '85b: renamed');
-  // What something else took the place of is kept without being asked, the last three; what was saved stays as it was saved
-  for (const x of [0.31, 0.32, 0.33, 0.34, 0.34]) saveWorkToGallery(work('접던 종이', x), { aside: true });
-  assert(loadGalleryWorks().filter(w => w.aside).map(w => w.steps[0].p1[0]).join() === '0.34,0.33,0.32' && loadGalleryWorks().length === 5, `85c: three put aside (${loadGalleryWorks().filter(w => w.aside).map(w => w.steps[0].p1[0])})`);
+  // What something else took the place of is kept without being asked, the last eight; what was saved stays as it was saved
+  for (const x of [0.31, 0.32, 0.33, 0.34, 0.35, 0.36, 0.37, 0.38, 0.39, 0.39]) saveWorkToGallery(work('접던 종이', x), { aside: true });
+  assert(loadGalleryWorks().filter(w => w.aside).map(w => w.steps[0].p1[0]).join() === '0.39,0.38,0.37,0.36,0.35,0.34,0.33,0.32' && loadGalleryWorks().length === 10, `85c: eight put aside (${loadGalleryWorks().filter(w => w.aside).map(w => w.steps[0].p1[0])})`);
+  const nameless = loadGalleryWorks().filter(w => w.aside).pop();
+  assert(!renameInGallery(nameless.id, '물고기').aside && !loadGalleryWorks().find(w => w.id === nameless.id).aside, '85c: with a name it stays for good');
+  deleteWorkFromGallery(nameless.id);
   saveWorkToGallery({ ...work('돛단배', 0.1, 0.5), id: boat.id }, { aside: true });
   const [now, own] = [loadGalleryWorks()[0], loadGalleryWorks().find(w => w.id === boat.id)];
   assert(now.aside && now.id !== boat.id && now.steps.length === 2 && own.steps.length === 1 && !own.aside, '85c: the saved work is left alone');
