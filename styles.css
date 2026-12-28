@@ -909,6 +909,9 @@ button, summary, label, .topbar, .viewport-wrap {
   flex-shrink: 0;
 }
 
+/* (on a phone, where the guide is out of sight behind the tools) */
+.banner-help { display: none; }
+
 /* 2D Crease Pattern Floating Card */
 .cp-overlay {
   position: absolute;
@@ -1377,6 +1380,22 @@ button, summary, label, .topbar, .viewport-wrap {
     text-wrap: balance;
   }
   #free-guide-text > span { display: inline-block; }
+  .free-banner.has-help .banner-help {
+    display: grid;
+    place-items: center;
+    flex-shrink: 0;
+    width: 40px;
+    height: 40px;
+    margin: -12px -14px -12px -10px;
+    padding: 0;
+    border: none;
+    background: radial-gradient(circle, rgba(255, 255, 255, 0.22) 9px, transparent 9.5px);
+    color: inherit;
+    font: inherit;
+    font-weight: 700;
+    pointer-events: auto;
+    cursor: pointer;
+  }
   .practice-hud-bar { bottom: var(--over-banner, 48px); }
 
   /* Mobile Thumb Action Bar */
@@ -1898,12 +1917,12 @@ button, summary, label, .topbar, .viewport-wrap {
   color: #ffffff;
 }
 
-/* Status Toast */
+/* Status Toast: a word on what has just happened, in place of the advice at the foot of the stage */
 .studio-toast {
   position: absolute;
-  top: 14px;
+  bottom: 12px;
   left: 50%;
-  transform: translate(-50%, -12px);
+  transform: translate(-50%, 8px);
   background: rgba(28, 25, 23, 0.90);
   color: #faf7f2;
   padding: 6px 14px;
@@ -1926,18 +1945,23 @@ button, summary, label, .topbar, .viewport-wrap {
   transform: translate(-50%, 0);
 }
 
+.studio-toast.show ~ .free-banner { opacity: 0; }
+
 @media (max-width: 768px), (max-width: 1000px) and (max-height: 500px) {
   .studio-toast {
-    top: auto;
-    bottom: calc(var(--over-banner, 43px) + var(--bar-h, 31px) + 6px);
+    display: grid;
+    place-items: center;
+    bottom: 7px;
+    min-height: 28px;
+    padding-block: 3px;
     font-size: 11.5px;
-    transform: translate(-50%, 8px);
     /* The reason a fold is refused and what to do instead must both be readable */
     white-space: normal;
     width: max-content;
-    border-radius: 16px;
-    line-height: 1.4;
+    border-radius: 15px;
+    line-height: 1.25;
     text-align: center;
+    text-wrap: balance;
     word-break: keep-all;
   }
   /* While the hand works at the lower end of the paper, the word is said above it */
@@ -1945,6 +1969,7 @@ button, summary, label, .topbar, .viewport-wrap {
     bottom: auto;
     top: calc(var(--work-card-bottom, 84px) + 54px);
   }
+  .studio-toast.show.at-top ~ .free-banner { opacity: 1; }
 }
 
 /* Keyboard Shortcuts Modal */
@@ -2487,6 +2512,7 @@ details.panel-fold > summary:hover { background: var(--background, #faf6f0); }
   background: var(--border, rgba(120, 100, 80, 0.2));
 }
 @media (min-width: 1001px), (min-width: 769px) and (min-height: 501px) {
+  #qbtn-layer .q-lbl { letter-spacing: -0.04em; word-spacing: -0.08em; }
   .quick-mobile-only { display: none !important; }
 }
 @media (max-width: 768px), (max-width: 1000px) and (max-height: 500px) {
@@ -2631,6 +2657,33 @@ details.panel-fold > summary .fold-summary { margin-left: 0; }
   font-weight: 700;
 }
 
+/* What pulling a flap does: a switch, and nothing that happens at once */
+.ctx-switch {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  padding: 1px;
+  border-radius: 999px;
+  background: var(--background, #f3ede4);
+  border: 1px solid var(--border, rgba(120, 100, 80, 0.18));
+}
+.ctx-switch .ctx-lbl { padding: 0 4px 0 7px; }
+.ctx-switch .ctx-chip,
+:root.dark .ctx-switch .ctx-chip {
+  background: transparent;
+  color: var(--muted-foreground, #78716c);
+  padding-block: 3px;
+}
+.ctx-switch .ctx-chip.active {
+  background: var(--card, #ffffff);
+  color: var(--foreground, #292524);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.16);
+}
+:root.dark .ctx-switch .ctx-chip.active {
+  background: rgba(255, 250, 242, 0.2);
+  color: #f3efe7;
+}
+
 /* How the crease just made may be folded instead: beside the other choices, or in a row above them */
 .free-context-bar:has(.ctx-ways) {
   flex-wrap: wrap;
@@ -2704,6 +2757,7 @@ details.panel-fold > summary .fold-summary { margin-left: 0; }
   overflow: hidden;
   text-overflow: ellipsis;
 }
+#free-guide-text i { font-style: normal; }
 
 @media (max-width: 768px), (max-width: 1000px) and (max-height: 500px) {
   .free-context-bar {
@@ -3208,7 +3262,7 @@ details.panel-fold > summary .fold-summary { margin-left: 0; }
   transform: translateX(-50%) scale(0.97);
 }
 
-.ctx-chip.ctx-press-crease {
+.ctx-chip.ctx-press-crease.is-told {
   background: #cf4436;
   border-color: #cf4436;
   color: #ffffff;
@@ -3225,7 +3279,7 @@ details.panel-fold > summary .fold-summary { margin-left: 0; }
   cursor: default;
 }
 
-.ctx-chip.ctx-press-crease:hover {
+.ctx-chip.ctx-press-crease.is-told:hover {
   background: #b8372a;
   border-color: #b8372a;
   color: #ffffff;
@@ -4328,12 +4382,14 @@ details.panel-fold > summary .fold-summary { margin-left: 0; }
     justify-content: flex-start;
     gap: 3px;
     padding: 5px;
-    max-width: 150px;
+    max-width: 160px;
     max-height: calc(100% - 78px);
     overflow: hidden auto;
   }
   .free-context-bar .ctx-ways { flex: none; flex-direction: column; align-items: stretch; overflow: visible; }
   .free-context-bar .ctx-chip { flex-shrink: 0; text-align: center; }
+  .free-context-bar .ctx-switch .ctx-lbl { padding: 0 2px 0 5px; }
+  .free-context-bar .ctx-switch .ctx-chip { flex: 1; padding-inline: 5px; }
   .free-context-bar .ctx-ways .ctx-chip { justify-content: center; }
   .free-context-bar .ctx-ways:has(.has-pic) { display: grid; grid-template-columns: 1fr 1fr; gap: 3px; }
   .free-context-bar .ctx-ways:has(.has-pic) .ctx-sheets { flex-direction: row; grid-column: 1 / -1; gap: 3px; }
@@ -4409,4 +4465,9 @@ details.panel-fold > summary .fold-summary { margin-left: 0; }
   .quick-btn .q-lbl { font-size: 10px; }
   .practice-hud-bar { gap: 3px; padding: 4px 6px; }
   .practice-hud-bar .ctx-chip { padding: 4px 6px; font-size: 10px; }
+}
+
+/* Short ones, too: beside the choices for the last fold the advice keeps to one line, and leaves the paper its room */
+@media (max-width: 380px) and (max-height: 680px) {
+  .free-context-bar:not([style*='none']) ~ .free-banner #free-guide-text :is(span ~ span, i) { display: none; }
 }

@@ -7,6 +7,7 @@ const DRAFT_KEY = 'origami3d_free_draft_v1';
 const GALLERY_KEY = 'origami3d_gallery_v1';
 const THEME_KEY = 'origami3d_theme_v1';
 const COACH_KEY = 'origami3d_coach_seen_v2';
+const TIPS_KEY = 'origami3d_tips';
 const PLACE_KEY = 'origami3d_place_v1';
 const MAX_GALLERY_ITEMS = 24;
 
@@ -306,6 +307,15 @@ export function getSavedThemePref() {
 
 export function saveThemePref(pref) {
   try { window.localStorage.setItem(THEME_KEY, pref); } catch { /* ignore */ }
+}
+
+/** What the app has already explained, and how often: { rub: 2, … } */
+export function loadTips() {
+  try { return Object(JSON.parse(window.localStorage.getItem(TIPS_KEY) || '{}')); } catch { return {}; }
+}
+
+export function saveTips(tips) {
+  try { window.localStorage.setItem(TIPS_KEY, JSON.stringify(tips)); } catch { /* ignore */ }
 }
 
 export function hasSeenCoachmark() {

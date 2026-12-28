@@ -28,10 +28,10 @@ import {
   endsBehind, pleatEnds, isPleatedAlong, middleLineAlong, computeHandAlignTargets, snapStandingAngle, staysUp, resolveHingeRelease, createCreaseRub,
   advanceCreaseRub, rubbedSpans, ridgeOnPaper, isRubMotion, HAND_HOME_PITCH, resolveTurnRelease, flickOver, letGoOnTheWay, deskVisibility,
   swingRouteGap, trackFlapOpening, HAND_OPEN_REST_MS, trackCarry, carriesOver, shareOfSwing, liesAlike, readFlapPull, coverTest, edgesMeetingAt, marksAcross,
-  pullsOffPaper, pullsTipAside, takesHingeAlong, isWithinPile, landingsAhead, snapDoubt, cleanPullTolerance, paperOutlineAngles, settleSpin,
+  pullsOffPaper, isDrawnAside, pullsTipAside, takesHingeAlong, isWithinPile, landingsAhead, snapDoubt, cleanPullTolerance, paperOutlineAngles, settleSpin,
   trackHandRest, thirdLineAlong, middlesAlong, cornerHalves, slantLandings, mirrorLines, halvingSpots, landingsOnMiddle, halfBeside, twinCreases, slideReach, swingUnderHand,
   layOnTable, twinsOnSheet, hingeOfArc, endUnderHand, withoutDrift, wayOfCorner, askewOfSwing, widthAt,
-  trackStillness, asksWhereStill, standsAbove, HAND_BACK_REST_MS, HAND_BACK_STAY_MS, HAND_BACK_STOP_MS, HAND_BACK_SURE_MS, HAND_BACK_STAND_MS, HAND_STAND_MS, wholeEdgeLandings, showsBeside,
+  trackStillness, thinkAgain, HAND_AGAIN_MS, asksWhereStill, standsAbove, HAND_BACK_REST_MS, HAND_BACK_STAY_MS, HAND_BACK_STOP_MS, HAND_BACK_SURE_MS, HAND_BACK_STAND_MS, HAND_STAND_MS, wholeEdgeLandings, showsBeside,
   paperAngleAt, goesOnBehind, pushOver, tookAim
 } from '../src/handFold.js';
 import { UI_STRINGS } from '../src/i18n.js';
@@ -3479,6 +3479,13 @@ console.log('\n=== 39. An Unsteady Hand Is Understood, and the Sheet Lies the Wa
   assert(!off(at(1, 1), at(-1, -1)) && !off(at(1, 1), at(0.2, 0.4)) && !off(at(1, 0), at(-1, 0)), '39c: corner to corner, a small tip and edge to edge are folds');
   assert(off(at(1, 1), at(1.6, 1.6)) && off(at(1, 1), at(1.8, 0.9)) && off(at(1, 0), at(1.9, 0)), '39c: pulled outwards nothing is folded');
   assert(!off(at(1, 1), at(-1.15, -1.1)), '39c: a little past the far corner is still that fold');
+  for (const far of [0.1, 0.3, 0.5]) {
+    const aside = (sheet, S, X) => isDrawnAside(sheet, S, creaseAt(S, X).u);
+    assert(!aside(flat, at(1, -1), at(1 + 0.3 * far, -1 + 0.95 * far)) && aside(flat, at(1, -1), at(1 + 0.38 * far, -1 + 0.92 * far)), `39c: half a sheet is not turned over by a corner drawn off to the side (${far})`);
+    assert(!aside(flat, at(1, -1), at(1 - far, -1 + far)) && !aside(flat, at(1, 0), at(1 - far, far)), `39c: over the paper it folds as ever (${far})`);
+    const strip = [{ pts: [at(-1, 0), at(1, 0), at(1, 0.5), at(-1, 0.5)], uvs: [{ u: 0, v: 0 }, { u: 1, v: 0 }, { u: 1, v: 0.25 }, { u: 0, v: 0.25 }] }], S = at(-1, 0), X = at(-1 + 0.8 * far, -0.6 * far);
+    assert(!pullsOffPaper(strip, S, creaseAt(S, X)) && !aside(strip, S, X), `39c: but the end of a strip is folded aslant that way (${far})`);
+  }
   const narrow = [{ pts: [at(0.4, -1), at(0, -1), at(0, 1), at(0.4, 1)], uvs: [{ u: 1, v: 0 }, { u: 0, v: 0 }, { u: 0, v: 1 }, { u: 1, v: 1 }] }];
   for (const y of [0, 0.12, 0.5, -0.4]) for (const far of [0.05, 0.3]) for (const lean of [0, 0.3, -0.3]) {
     const S = at(0, y), away = pullsOffPaper(narrow, S, creaseAt(S, at(-far, y + far * lean))), over = pullsOffPaper(narrow, S, creaseAt(S, at(far, y + far * lean)));
@@ -5022,7 +5029,19 @@ console.log('\n=== 53. A Flap Folded Back Upon Itself ===');
     const still = trackStillness(trackStillness(null, 0, 0, 0), 90, 0, 500);
     assert(asksWhereStill(still, 90, 0, 500 + ms, { letGo: true, isPast: false }) === near, `53b: let go after ${ms} ms, no farther than the old crease`);
   }
-  assert(REST < STAY && STAY + SURE < HAND_STAND_MS && STAY + 700 < HAND_BACK_STAND_MS, '53b: there is time to let go before the flap stands');
+  assert(REST < STAY && STAY + SURE < HAND_STAND_MS && STAY + 1500 < HAND_BACK_STAND_MS, '53b: there is time to take aim and let go before the flap stands');
+
+  // The paper clicks in at the edge, the hand rests there, goes back a little and rests: it wants a narrow margin
+  {
+    const path = (list, least) => list.reduce((s, [off, rested]) => (s.near ? s : thinkAgain(s.rest, off, rested, least)), { near: 0 });
+    const AT = HAND_AGAIN_MS + 1, ON = HAND_AGAIN_MS - 1;
+    assert(path([[2, AT]]).near === 0 && path([[34, AT]]).near === 0, '53b2: the first place where it rests is welcome, near or not so near');
+    assert(path([[2, AT], [14, ON]]).near === 0 && path([[2, ON], [14, AT]]).near === 0, '53b2: passing by, or slipping off while it lets go, says nothing');
+    assert(path([[2, AT], [9, AT]]).near === 0 && path([[2, AT], [9, AT]], 5).near > 0, '53b2: nor does the trembling of a finger, a mouse is steadier');
+    const { near } = path([[2, AT], [14, ON], [14, AT]]);
+    assert(near > 4 && near * 1.3 < 14, `53b2: a margin of 14 px can be left, close by the paper still clicks in (${near})`);
+    assert(path([[18, AT], [30, AT], [38, AT]]).near > 0 && path([[18, AT], [4, AT], [11, AT]]).near === 0 && path([[18, AT], [4, AT], [14, AT]]).near > 0, '53b2: what counts is how close it was at rest');
+  }
 
   // The hand slowed down a little beside the place where it waits, or drifts off while it does: that is no new start
   const waits = (path) => path.reduce((still, [t, x, y = 0]) => trackStillness(still, x, y, t), null);

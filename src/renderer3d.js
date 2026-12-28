@@ -4257,7 +4257,7 @@ function drawFreeStudioOverlay(ctx, width, height, cam, overlay, isDark, layerTh
       // Where the hand may be headed for: a ring for a corner, the line for an edge
       for (const m of ahead || []) {
         ctx.save();
-        ctx.globalAlpha = m.k * 0.62;
+        ctx.globalAlpha = m.k * (m.isBack ? 0.95 : 0.62);
         ctx.lineCap = 'round';
         ctx.beginPath();
         if (dragGripEdge && m.line) {
@@ -4269,8 +4269,8 @@ function drawFreeStudioOverlay(ctx, width, height, cam, overlay, isDark, layerTh
           const q = projectPoint(worldToCamera(m, cam), width, height);
           ctx.arc(q.x, q.y, 8, 0, Math.PI * 2);
         }
-        for (const [lw, col] of [[5, isDark ? 'rgba(0, 0, 0, 0.55)' : 'rgba(255, 255, 255, 0.9)'], [2, accent]]) {
-          ctx.setLineDash(dragGripEdge && m.line ? [1, 7] : []);
+        for (const [lw, col] of [[m.isBack ? 7 : 5, isDark ? 'rgba(0, 0, 0, 0.55)' : 'rgba(255, 255, 255, 0.9)'], [m.isBack ? 4 : 2, accent]]) {
+          ctx.setLineDash(dragGripEdge && m.line ? (m.isBack ? [0.1, 9] : [1, 7]) : []);
           ctx.lineWidth = lw;
           ctx.strokeStyle = col;
           ctx.stroke();

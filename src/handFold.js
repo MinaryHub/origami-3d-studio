@@ -563,13 +563,13 @@ export const HAND_BACK_STAY_MS = 220;
 export const HAND_BACK_STOP_MS = 40;
 /** So much later the end need not lie there quite as closely, */
 export const HAND_BACK_SURE_MS = 80;
-/** and after this long the flap shall stand. */
-export const HAND_BACK_STAND_MS = 1000;
+/** and only a hand that stays on and on wants the flap to stand: one that takes aim may well need a second or more. */
+export const HAND_BACK_STAND_MS = 2200;
 
 /** A flap held still on its crease stays up there after this long. */
 export const HAND_STAND_MS = 320;
 
-const HF_TRAIL_MS = 1.2 * HAND_BACK_STAND_MS;
+const HF_TRAIL_MS = 1200;
 
 /**
  * Since when has the hand been still, and where? It never is, quite: `slack` px do not count. If it goes further
@@ -598,6 +598,21 @@ export function asksWhereStill(still, x, y, now, { aside = false, letGo = false,
   const { asked } = still, rested = now - still.at - least, near = rested >= (isHalfway && isPast ? HAND_BACK_STAY_MS : HAND_BACK_SURE_MS) ? 1 : isHalfway ? 0.7 : 0.5;
   const isNew = !asked || (Math.hypot(x - asked.x, y - asked.y) > 1.5 && now - asked.now >= HAND_BACK_REST_MS);
   return rested >= 0 && (letGo || isNew || asked.near < near) ? near : 0;
+}
+
+/** The hand has rested for this long: so it is where it wants to be. */
+export const HAND_AGAIN_MS = 250;
+
+/**
+ * Second thoughts: the paper has clicked into a place, the hand has rested there, went off a little way and rests again.
+ * So that is not the place it wants, but one beside it, as for a narrow hem or a gap. `rest`: how close to that place it was
+ * at rest before (px), if it was; `off`: how far off it is now; `rested`: for how long it rests now (ms); `least`: a way that
+ * is meant (px). Returns the new `rest`, and how `near` the hand has to come for the paper to click in there again: 0 if
+ * there is nothing against that place.
+ */
+export function thinkAgain(rest, off, rested, least = 8) {
+  if (rested < HAND_AGAIN_MS) return { rest, near: 0 };
+  return rest >= 0 && off - rest > least ? { rest, near: (off - rest) * 0.6 } : { rest: Math.min(rest ?? off, off), near: 0 };
 }
 
 /** At what angle (180 shut, 0 open) does a flap that turns about `foot`, and shut lies at `shut`, hold its end above `at`? */
@@ -1255,6 +1270,31 @@ export function twinsOnSheet(S, held, done, { edge = null, square = false } = {}
 }
 
 /**
+ * How the paper lies about the spot `S` held, seen along `u`, the way back from the hand to it. The nearest
+ * there is to that way (`out`) and to the way the hand goes (`over`), as cosines; how far the paper
+ * reaches back behind the spot, and at all.
+ */
+function paperAbout(sheet, S, u) {
+  let out = 0, over = 0, back = 0, size = 0;
+  for (const { pts } of sheet) {
+    pts.forEach((p, i) => {
+      // (straight across a strip there is no corner of it, only its other side)
+      const d = sub(p, S), side = sub(pts[(i + 1) % pts.length], p), off = cross(side, u);
+      const k = Math.max(0, Math.min(1, -dot(cross(d, u), off) / (dot(off, off) || 1)));
+      for (const q of [d, add(d, scale(side, k))]) {
+        const L = Math.hypot(q.x, q.y, q.z), on = dot(q, u);
+        if (L <= 0.02) continue;
+        out = Math.max(out, on / L);
+        over = Math.max(over, -on / L);
+        back = Math.max(back, on);
+        size = Math.max(size, L);
+      }
+    });
+  }
+  return { out, over, back, size };
+}
+
+/**
  * Does the hand pull the paper away from itself? A corner folds inwards, over the sheet it belongs
  * to; pulled outwards the whole sheet would only come along, so nothing is folded then.
  * `sheet`: the faces in the hand, `S`: the spot held, `foot` / `u`: the crease halfway to the finger
@@ -1263,26 +1303,25 @@ export function twinsOnSheet(S, held, done, { edge = null, square = false } = {}
  * begins with the smaller part may go on to take most of it. `most`: only this share may come along.
  */
 export function pullsOffPaper(sheet, S, { foot, u }, inside = false, most = null) {
-  let out = 0, all = 0;
-  for (const { pts } of sheet) {
-    all += polyArea3D(pts);
-    pts.forEach((p, i) => {
-      // (straight across a strip there is no corner of it, only its other side)
-      const d = sub(p, S), side = sub(pts[(i + 1) % pts.length], p), off = cross(side, u);
-      const k = Math.max(0, Math.min(1, -dot(cross(d, u), off) / (dot(off, off) || 1)));
-      for (const q of [d, add(d, scale(side, k))]) {
-        const L = Math.hypot(q.x, q.y, q.z);
-        if (L > 0.02) out = Math.max(out, dot(q, u) / L);
-      }
-    });
-  }
+  const { out } = paperAbout(sheet, S, u);
   if (!inside && out <= 0.5) return false;
+  const all = sheet.reduce((sum, { pts }) => sum + polyArea3D(pts), 0);
   const behind = (at) => sheet.reduce((sum, { pts, uvs }) => {
     const part = splitPolygonByPlane(pts, uvs, at, u).pos;
     return sum + (part ? polyArea3D(part.pts) : 0);
   }, 0) / all;
   if (most !== null) return behind(foot) > most;
   return behind(S) > (inside || out > Math.sin(45 / HF_DEG) ? 0.52 : 0.6) || behind(foot) > 0.8;
+}
+
+/**
+ * The corner `S` of a loose sheet is drawn off to the side, where there is no paper, `u` being the way
+ * back from the hand. The end of a strip folds aslant like that. A broad sheet does not: its far end
+ * would have to fly over while the hand hardly moves.
+ */
+export function isDrawnAside(sheet, S, u) {
+  const { over, back, size } = paperAbout(sheet, S, u);
+  return over < Math.cos(20 / HF_DEG) && back > 0.4 * size * Math.sqrt(1 - over * over);
 }
 
 /**
