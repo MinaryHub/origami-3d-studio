@@ -11,7 +11,7 @@ import { BEND_FACE_BUDGET, compilePlanarTimeline, compilePlanarStep, computeSnap
 import { evenness } from './bag.js';
 import { pocketsAtRest, mouthOpen, mouthOf, mouthPulled } from './pockets.js';
 import { ORIGAMI_CATALOG, PAPER_PRESETS } from './kinematicModels.js';
-import { renderOrigami3D, sheetsOverlap2D, drawDragBadge, renderCreasePattern2D, computeLayerThick, isScreenPointOccluded, distToSegmentSq2D, pick3DCreaseAtPoint, PAPER_PATTERNS } from './renderer3d.js';
+import { renderOrigami3D, sheetsOverlap2D, drawDragBadge, renderCreasePattern2D, computeLayerThick, isScreenPointOccluded, isBehindPaper, distToSegmentSq2D, pick3DCreaseAtPoint, PAPER_PATTERNS } from './renderer3d.js';
 import { GifEncoder, createGifWorker } from './gifEncoder.js';
 import { checkFlatFoldable, hitTestCrease2D, parseFoldFileText } from './origamiAnalysis.js';
 import { creasePatternOf, countCreases } from './creasePattern.js';
@@ -32,7 +32,7 @@ import {
 } from './studioExporters.js';
 import {
   extractStepPracticeGuides, matchStrokeToPracticeGuides,
-  extractPracticeCornerHint, matchCornerDragToPracticeGuides,
+  extractPracticeCornerHint, practiceIntent, leadsBehind, bestPracticeView,
 } from './practiceMode.js';
 import {
   HAND_HOME_PITCH, findPaperEdgeGrab, restingEdgeGrab, coverTest, showsBeside, paperAngleAt, goesOnBehind, collectFlatPaperLines, endsBehind, pleatEnds, isPleatedAlong, computeHandAlignTargets, edgesMeetingAt, marksAcross, materialPointAt,
@@ -121,6 +121,8 @@ export function initOrigamiStudio() {
       cornerHint: null,
       strokeStart: null,
       strokeEnd: null,
+      calledAt: 0, // when the hand took another place, and the glowing spot called it back
+      view: null, // { yaw, pitch, key } the paper was laid in for this step
       matchedFlashUntil: 0,
     },
     restoredStepCount: 0,
@@ -724,6 +726,10 @@ export function initOrigamiStudio() {
   }
   function isHandMode() {
     return state.freeInteractMode === 'hand';
+  }
+  /** The paper lies on the desk before the hands: folded freely, or along with the library. */
+  function isAtDesk() {
+    return state.mode === 'free' ? isHandMode() : state.practice.active;
   }
   /** Folds a bare hand can do without a drawn line first. */
   function isHandTool(tool) {
@@ -1384,35 +1390,41 @@ export function initOrigamiStudio() {
 
   /**
    * Following along, the eye rests where the step can be seen from its beginning to its end (a sheet may
-   * turn over to one side) and a finger finds room around the corner it carries.
+   * turn over to one side), a finger finds room around the corner it carries, and no card or bar lies over them.
    */
   let practiceEye = { key: '' };
   function practiceEyeRest() {
     if (state.mode !== 'library' || !state.practice.active || state.lookAt || state.userZoomScale < 0.95) return null;
-    const w = canvas.clientWidth, h = canvas.clientHeight, { yaw, pitch, spin } = state.targetCamera || state.camera;
-    const room = stageShift.room || { top: 0, bottom: h };
-    const key = [state.selectedId, state.practice.stepIdx, w, h, stageShift.to, room.top, room.bottom, yaw.toFixed(3), pitch.toFixed(3)].join();
+    const w = canvas.clientWidth, h = canvas.clientHeight, { yaw, pitch, spin } = { ...state.camera, ...state.targetCamera };
+    const { room, bars } = stageShift, wide = { left: -Infinity, right: Infinity }, high = { top: -Infinity, bottom: Infinity };
+    const walls = [
+      { side: 'left', edge: 0, ...high }, { side: 'right', edge: w, ...high },
+      { side: 'top', edge: room?.top ?? 0, ...wide }, { side: 'bottom', edge: room?.bottom ?? h, ...wide },
+      ...(room ? bars.filter(b => b.side === 'left' || b.side === 'right') : bars),
+    ];
+    const key = [state.selectedId, state.practice.stepIdx, w, h, stageShift.to, yaw.toFixed(3), pitch.toFixed(3), (spin || 0).toFixed(3), ...walls.flatMap(b => [b.left, b.right, b.top, b.bottom, b.edge].map(Math.round))].join();
     if (practiceEye.key === key) return practiceEye;
     const frames = getPracticeFrames(), hint = state.practice.cornerHint, finger = withFinger() ? 28 : 16;
     const spots = [frames[0], frames[frames.length - 1]].flatMap(faces => faces.flatMap(f => f.pts.map(p => ({ p, m: 8 }))));
-    if (hint) spots.push({ p: hint.fromPt, m: finger }, { p: hint.toPt, m: finger });
-    const focal = focalPixels(w, h);
+    if (hint) spots.push({ p: hint.fromPt, m: finger }, { p: hint.toPt, m: finger }, ...(hint.path || []).map(p => ({ p, m: 8 })));
+    const focal = focalPixels(w, h), lift = isMobileViewport() ? 0 : 0.03; // (as eyePose() looks at the desk)
     let distance = libraryDistanceAt(state.practice.stepIdx), at = computePaperBounds(frames[0]).center;
-    for (let i = 0; i < 10; i++) {
-      const cam = buildCamera(yaw, pitch, distance, at, -stageShift.to / focal, spin || 0);
-      let l = Infinity, r = -Infinity, t = Infinity, b = -Infinity;
+    for (let i = 0; i < 12; i++) {
+      const cam = buildCamera(yaw, pitch, distance, sub(at, turnFlat(v3(0, lift * distance, 0), -(spin || 0))), -stageShift.to / focal, spin || 0);
+      const past = { left: -Infinity, right: -Infinity, top: -Infinity, bottom: -Infinity }; // so far beyond each side (below 0: so much is free)
       for (const { p, m } of spots) {
         const q = projectPoint(worldToCamera(p, cam), w, h);
-        l = Math.min(l, q.x - m); r = Math.max(r, q.x + m);
-        t = Math.min(t, q.y - m); b = Math.max(b, q.y + m);
+        for (const b of walls) {
+          const isLevel = b.side === 'top' || b.side === 'bottom', out = b.side === 'top' || b.side === 'left' ? -1 : 1;
+          if (isLevel ? q.x < b.left - m || q.x > b.right + m : q.y < b.top - m || q.y > b.bottom + m) continue;
+          past[b.side] = Math.max(past[b.side], m + ((isLevel ? q.y : q.x) - b.edge) * out);
+        }
       }
-      const over = Math.max((r - l) / w, (b - t) / (room.bottom - room.top));
-      const inside = (lo, hi, from, to) => (hi - lo > to - from ? (from + to - lo - hi) / 2 : Math.max(0, from - lo) + Math.min(0, to - hi));
-      const dx = inside(l, r, 0, w), dy = inside(t, b, room.top, room.bottom);
-      if (over <= 1.002 && Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5) break;
-      if (over > 1) distance = Math.min(8.4, distance * over * 1.01);
-      const px = distance / focal;
-      at = add(at, add(scale(cam.right, -dx * px), scale(cam.up, dy * px)));
+      if (Math.max(past.left, past.right, past.top, past.bottom) < 0.5) break;
+      const lacks = Math.max((past.left + past.right) / w, (past.top + past.bottom) / h), px = distance / focal;
+      if (lacks > 0.001) distance = Math.min(8.4, distance * (1 + 1.3 * lacks));
+      const shift = (lo, hi) => (lo + hi > 0 ? (lo - hi) / 2 : Math.max(0, lo) - Math.max(0, hi));
+      at = add(at, add(scale(cam.right, -shift(past.left, past.right) * px), scale(cam.up, shift(past.top, past.bottom) * px)));
     }
     return (practiceEye = { key, at, distance });
   }
@@ -1489,6 +1501,43 @@ export function initOrigamiStudio() {
           path: carry.path.samples.map(q => q.p),
         }
       : hint;
+    turnToStep();
+  }
+
+  /** Before the hands on the desk; but a step of which hardly anything would be seen from there is looked at from the side. */
+  function practiceView() {
+    const [faces] = getPracticeFrames(), { cornerHint, view: was } = state.practice;
+    const { center } = computePaperBounds(faces), own = getActiveModel().defaultCamera || { yaw: 0.52, pitch: 0.38 };
+    const views = [
+      { yaw: 0, pitch: HAND_HOME_PITCH, key: 'front' }, { yaw: own.yaw, pitch: own.pitch, key: '3d' },
+      ...[0.7, -0.7].map(yaw => ({ yaw, pitch: -0.5, key: '3d' })),
+    ];
+    // (once the model stands there in the round, it is not turned to and fro)
+    const stands = faces.some(f => f.pts.some(p => Math.abs((p.z || 0) - (faces[0].pts[0].z || 0)) > 0.25));
+    if (stands && was) views.unshift(was);
+    const isHidden = (p, view) => {
+      const cam = buildCamera(view.yaw, view.pitch, 4.4, center);
+      cam.paperItems = faces.map((origFace) => {
+        const scrPts = origFace.pts.map(q => projectPoint(worldToCamera(q, cam), 1000, 1000)), xs = scrPts.map(q => q.x), ys = scrPts.map(q => q.y);
+        return { origFace, scrPts, minX: Math.min(...xs), maxX: Math.max(...xs), minY: Math.min(...ys), maxY: Math.max(...ys) };
+      });
+      return isBehindPaper(p, cam, 1000, 1000);
+    };
+    return bestPracticeView(cornerHint?.path, views, isHidden);
+  }
+
+  /** The paper is laid that way for the step, unless another view was chosen meanwhile. Has it been turned? */
+  function turnToStep(isAnyway = false) {
+    const { view: was } = state.practice, { yaw, pitch } = { ...state.camera, ...state.targetCamera };
+    const isLeft = was && (state.activeCamPreset !== was.key || Math.abs(yaw - was.yaw) > 0.05 || Math.abs(pitch - was.pitch) > 0.05);
+    if (isLeft && !isAnyway) return false;
+    const view = practiceView();
+    state.practice.view = view;
+    if (!isLeft && was && view.yaw === was.yaw && view.pitch === was.pitch) return false;
+    applyCameraPreset(view.yaw, view.pitch, view.key);
+    const rest = practiceEyeRest();
+    if (rest) state.targetCamera.distance = rest.distance;
+    return true;
   }
 
   /** The sheet at evenly spaced moments of the current practice step (kept until the step changes). */
@@ -1522,6 +1571,7 @@ export function initOrigamiStudio() {
     state.practice.strokeStart = null;
     state.practice.strokeEnd = null;
     state.practice.matchedFlashUntil = 0;
+    state.practice.view = null;
     refreshPracticeGuides();
     if (isMobileViewport()) closeSheet();
     syncUI();
@@ -1537,7 +1587,19 @@ export function initOrigamiStudio() {
     state.practice.cornerHint = null;
     state.practice.strokeStart = null;
     state.practice.strokeEnd = null;
+    leaveDesk();
     if (doSync) syncUI();
+  }
+
+  /** The paper in this step goes behind the sheet, as it is looked at. */
+  function foldsBehind() {
+    const { yaw, pitch, spin } = { ...state.camera, ...state.targetCamera }, { forward } = buildCamera(yaw, pitch, 1, undefined, 0, spin || 0);
+    return leadsBehind(state.practice.cornerHint?.path, scale(forward, -1));
+  }
+
+  /** The model that was folded along is looked at from all sides again, unless another view was chosen meanwhile. */
+  function leaveDesk() {
+    if (state.activeCamPreset === 'front' || state.activeCamPreset === '3d') resetCameraView();
   }
 
   function advancePracticeStep(autoFolded = false) {
@@ -7904,7 +7966,7 @@ export function initOrigamiStudio() {
   let angleScrubStartDeg = 90;
   let hadDraftBeforeGesture = false;
   let twoFingerTap = null;
-  let practicePullPending = null; // moving paper under the finger, until we know pull vs. trace
+  let practiceHeld = null; // following along: { pull, line, isTold } under the finger, until it carries paper
 
   function maybeArmTouchUnfoldHold(e, x, y) {
     if (
@@ -8145,9 +8207,10 @@ export function initOrigamiStudio() {
    * Follow-along folding: the spot under the finger is carried along the path the paper
    * really takes in this step, so any model (planar or 3D technique) can be folded by hand.
    */
+  const HINT_WAY_LEAST = 12; // px the glowing spot has to go on the screen, to be carried there
   function findPracticePull(sx, sy, w, h) {
     const frames = getPracticeFrames();
-    const follow = (face, p, uv) => {
+    const follow = (face, p, uv, least = 26) => {
       const faceIdx = nearestFrameFace(frames[0], face);
       const whole = faceIdx >= 0 ? practiceSpotPath(frames, face, faceIdx, p, uv) : null;
       if (!whole || whole.travel < 0.12) return null;
@@ -8158,7 +8221,7 @@ export function initOrigamiStudio() {
       // Its way may set out in quite another direction (a wing tip swinging over)
       const next = scr.find(q => Math.hypot(q.x - scr[0].x, q.y - scr[0].y) > 14) || far;
       const setOut = { x: next.x - scr[0].x, y: next.y - scr[0].y };
-      return Math.hypot(reach.x, reach.y) > 26 ? { path, t: path.samples[0].t, far: reach, setOut } : null;
+      return Math.hypot(reach.x, reach.y) > least ? { path, t: path.samples[0].t, far: reach, setOut } : null;
     };
     // 1. The glowing corner, 2. the spot actually touched, 3. the closest corner that moves in this step
     const grip = withFinger() ? 40 : 30;
@@ -8175,7 +8238,7 @@ export function initOrigamiStudio() {
     }
     near.sort((a, b) => a.d - b.d);
     const fromCorner = (n) => {
-      const got = follow(n.face, n.p, n.uv);
+      const got = follow(n.face, n.p, n.uv, n.d < 0 ? HINT_WAY_LEAST : undefined);
       return got && { ...got, offX: n.q.x - sx, offY: n.q.y - sy };
     };
     // (sheets meeting there may part to different sides: the hand then goes with the one moving its way)
@@ -8194,14 +8257,25 @@ export function initOrigamiStudio() {
     return null;
   }
 
-  /** A finger tracing the dashed line often sets down a little before it begins. */
-  function isBesideGuide(x, y, w, h) {
+  /** The way the dashed line runs that the finger sets down beside (often a little before it begins), or null. */
+  function guideBeside(x, y, w, h) {
     const near = withFinger() ? 30 : 20;
-    return state.practice.guides.some(({ p1, p2, type }) => {
+    for (const { p1, p2, type } of state.practice.guides) {
+      if (type === 'action') continue;
       const [a, b] = [p1, p2].map(p => projectPoint(worldToCamera(p, lastCam), w, h));
       const ex = b.x - a.x, ey = b.y - a.y, k = Math.max(0, Math.min(1, ((x - a.x) * ex + (y - a.y) * ey) / (ex * ex + ey * ey || 1)));
-      return type !== 'action' && Math.hypot(a.x + ex * k - x, a.y + ey * k - y) < near;
-    });
+      if (Math.hypot(a.x + ex * k - x, a.y + ey * k - y) < near) return { x: ex, y: ey };
+    }
+    return null;
+  }
+
+  /** The hand holds a place that stays where it is: the glowing spot calls it, turned to where it can be taken if need be. */
+  function callToHint(w, h, isSaid = true) {
+    state.practice.calledAt = performance.now();
+    const { path = [] } = state.practice.cornerHint || {}, way = path.map(p => projectPoint(worldToCamera(p, lastCam), w, h));
+    const isInReach = !way.length || (way.some(q => Math.hypot(q.x - way[0].x, q.y - way[0].y) > HINT_WAY_LEAST) && !isBehindPaper(path[0], lastCam, w, h));
+    const isTurned = !isInReach && turnToStep(true);
+    if (isSaid) showToast(t(isTurned ? 'practiceFromHere' : 'practiceNotHere'), 2200);
   }
 
   /** Index of the sampled face lying where the drawn face lies (the renderer may reorder them). */
@@ -8214,6 +8288,11 @@ export function initOrigamiStudio() {
       if (d < bestD) { bestD = d; best = i; }
     });
     return best;
+  }
+
+  /** Was the dashed line run along from here to there? */
+  function isLineTraced(from, to, w, h) {
+    return matchStrokeToPracticeGuides(from, to, state.practice.guides, lastCam, w, h).matched;
   }
 
   function movePracticePull(x, y, w, h) {
@@ -8241,18 +8320,21 @@ export function initOrigamiStudio() {
     syncPlaybackControls();
   }
 
-  function releasePracticePull() {
+  function releasePracticePull(at, w, h) {
     const pull = state.practice.pull;
     state.practice.pull = null;
     paperAudio.stopRustle();
     canvas.style.cursor = '';
     // On a short way the hand's own wobble counts for more: less of it has to be covered
     const px = Math.hypot(pull.far.x, pull.far.y);
-    if (carriedFraction(pull.path, pull.goal ?? pull.t) >= 0.5 - 0.2 * Math.max(0, Math.min(1, (90 - px) / 60))) {
+    const share = carriedFraction(pull.path, pull.goal ?? pull.t);
+    // (a hand that runs along the dashed line may set out askew, too)
+    if (share >= 0.5 - 0.2 * Math.max(0, Math.min(1, (90 - px) / 60)) || isLineTraced({ x: dragStartX, y: dragStartY }, at, w, h)) {
       advancePracticeStep(false);
     } else {
       // Not carried far enough: the paper falls back open
       state.practice.returning = true;
+      if (share > 0.12) showToast(t('practiceTryAgain'), 1900);
     }
     updateFreeBanner();
   }
@@ -8980,18 +9062,16 @@ export function initOrigamiStudio() {
       dismissCoachMark();
     }
 
-    // Library Follow-Along Practice Mode: trace along the glowing dashed fold line to fold each step!
+    // Following along: the paper that moves in this step goes with the hand
     if (state.mode === 'library' && state.practice.active && lastCam && state.practice.animatingTo === null) {
-      const pull = findPracticePull(x, y, w, h);
-      if (pull || (state.practice.guides.length > 0 && (pickFrontMostFaceAt(x, y) || isBesideGuide(x, y, w, h)))) {
+      const pull = findPracticePull(x, y, w, h), line = guideBeside(x, y, w, h);
+      if (pull || line || pickFrontMostFaceAt(x, y)) {
         if (state.practice.returning) {
           state.practice.returning = false;
           state.playPos = state.practice.stepIdx;
         }
-        practicePullPending = pull;
-        gestureMode = 'practice-trace';
-        state.practice.strokeStart = { x, y };
-        state.practice.strokeEnd = { x, y };
+        practiceHeld = { pull, line, isTold: false };
+        gestureMode = 'practice-held';
         return;
       }
     }
@@ -9568,31 +9648,37 @@ export function initOrigamiStudio() {
       return;
     }
 
-    // 2c. Library Practice Mode live trace stroke / corner drag
-    if (gestureMode === 'practice-trace' && state.practice.active) {
-      const dx = x - dragStartX, dy = y - dragStartY;
-      if (Math.hypot(dx, dy) > 6) dragMoved = true;
-      if (practicePullPending && Math.hypot(dx, dy) > 8) {
-        const angleOff = (q) => Math.min(handAngleBetween(dx, dy, q.far.x, q.far.y), handAngleBetween(dx, dy, q.setOut.x, q.setOut.y));
-        const ways = practicePullPending.ways || [practicePullPending];
-        const pull = ways.reduce((a, b) => (angleOff(b) < angleOff(a) - 1 ? b : a));
-        practicePullPending = null;
-        // Moving the way the paper moves carries it; moving along the dashed line traces it
-        const off = angleOff(pull);
-        if (off < 62 || state.practice.guides.length === 0 || state.practice.guides[0].type === 'action') {
-          gestureMode = 'practice-pull';
-          state.practice.pull = { ...pull, ways };
-          state.practice.strokeStart = null;
-          state.practice.strokeEnd = null;
-          canvas.style.cursor = 'grabbing';
-          paperAudio.pickup();
-          paperAudio.startRustle();
-          triggerHaptic(6);
-          movePracticePull(x, y, w, h);
-          return;
-        }
+    // 2c. Following along: the hand carries the paper it holds, traces the dashed line, or is told where to take hold
+    if (gestureMode === 'practice-held' && practiceHeld && state.practice.active) {
+      const dx = x - dragStartX, dy = y - dragStartY, far = Math.hypot(dx, dy);
+      if (far > 6) dragMoved = true;
+      if (far <= 8 || practiceHeld.isTold) return;
+      // (it may set out askew and only then turn the way it means)
+      const angleOff = (q) => Math.min(handAngleBetween(dx, dy, q.far.x, q.far.y), handAngleBetween(dx, dy, q.setOut.x, q.setOut.y));
+      const { pull: held, line } = practiceHeld, ways = held ? held.ways || [held] : [];
+      const pull = ways.length ? ways.reduce((a, b) => (angleOff(b) < angleOff(a) - 1 ? b : a)) : null;
+      const intent = practiceIntent(dx, dy, line, pull && angleOff(pull));
+      if (intent === 'carry') {
+        practiceHeld = null;
+        gestureMode = 'practice-pull';
+        state.practice.strokeStart = null;
+        state.practice.strokeEnd = null;
+        state.practice.pull = { ...pull, ways };
+        canvas.style.cursor = 'grabbing';
+        paperAudio.pickup();
+        paperAudio.startRustle();
+        triggerHaptic(6);
+        movePracticePull(x, y, w, h);
+        return;
       }
-      state.practice.strokeEnd = { x, y };
+      // (where no paper is seen to move in a step, any stroke over it does)
+      const isTraced = intent === 'trace' || !state.practice.cornerHint;
+      state.practice.strokeStart = isTraced ? { x: dragStartX, y: dragStartY } : null;
+      state.practice.strokeEnd = isTraced ? { x, y } : null;
+      if (!isTraced && far > 24) {
+        practiceHeld.isTold = true;
+        callToHint(w, h);
+      }
       return;
     }
     if (gestureMode === 'practice-pull' && state.practice.pull) {
@@ -10094,28 +10180,20 @@ export function initOrigamiStudio() {
 
     if (gestureMode === 'practice-pull') {
       gestureMode = 'none';
-      if (state.practice.pull) releasePracticePull();
+      if (state.practice.pull) releasePracticePull({ x, y }, w, h);
       return;
     }
 
-    if (gestureMode === 'practice-trace') {
+    if (gestureMode === 'practice-held') {
+      const { strokeStart: from, strokeEnd: to, active, cornerHint } = state.practice, { pull, isTold } = practiceHeld || {};
       gestureMode = 'none';
-      practicePullPending = null;
-      const stA = state.practice.strokeStart;
-      const stB = state.practice.strokeEnd;
+      practiceHeld = null;
       state.practice.strokeStart = null;
       state.practice.strokeEnd = null;
-      if (state.practice.active && stA && stB && lastCam) {
-        const resStroke = matchStrokeToPracticeGuides(stA, stB, state.practice.guides, lastCam, w, h);
-        const resDrag = resStroke.matched
-          ? resStroke
-          : matchCornerDragToPracticeGuides(stA, stB, state.practice.guides, lastCam, w, h);
-        if (resDrag.matched) {
-          advancePracticeStep(false);
-        } else if (Math.hypot(stB.x - stA.x, stB.y - stA.y) >= 24) {
-          showToast(t('practiceTryAgain'), 1700);
-        }
-      }
+      if (!active || isTold) return;
+      const far = from && to ? Math.hypot(to.x - from.x, to.y - from.y) : 0;
+      if (far && (isLineTraced(from, to, w, h) || (!cornerHint && far >= 34))) advancePracticeStep(false);
+      else if (far >= 24 || !pull) callToHint(w, h, far >= 24); // (a tap beside it only makes it glow)
       return;
     }
 
@@ -10335,7 +10413,7 @@ export function initOrigamiStudio() {
         state.practice.pull = null;
         state.practice.returning = true;
       }
-      practicePullPending = null;
+      practiceHeld = null;
       clearInteractiveDraft();
       updateFreeBanner();
     }
@@ -11598,7 +11676,8 @@ export function initOrigamiStudio() {
         const isActionStep = state.practice.guides.length > 0 && state.practice.guides[0].type === 'action';
         const turnsOver = getActiveModel().steps[cur - 1].type === 'flip';
         banner.style.display = 'flex';
-        sayHint(t(turnsOver ? 'practiceFlipBanner' : isActionStep ? 'practiceActionBanner' : 'practiceBanner', cur, total));
+        const isPlain = !isActionStep && ['valley', 'mountain', 'precrease', 'multiFold'].includes(getActiveModel().steps[cur - 1].type);
+        sayHint(t(turnsOver ? 'practiceFlipBanner' : !isPlain ? 'practiceActionBanner' : foldsBehind() ? 'practiceBehindBanner' : 'practiceBanner', cur, total));
       } else {
         banner.style.display = 'none';
       }
@@ -12189,7 +12268,7 @@ export function initOrigamiStudio() {
     // (a fingertip reaches a little further down than the corner it takes hold of)
     stageShift.room = { top: top + 6, bottom: bottom - (withFinger() ? 14 : 6) };
     // Seen from above the desk the near half of the sheet reaches down further than the far half up
-    const low = state.mode === 'free' && isHandMode() ? stage.width * 0.025 : stage.width > stage.height ? stage.height * 0.04 : 0;
+    const low = isAtDesk() ? stage.width * 0.025 : stage.width > stage.height ? stage.height * 0.04 : 0;
     return (top + bottom - stage.height) / 2 - low;
   }
 
@@ -12204,6 +12283,12 @@ export function initOrigamiStudio() {
       .map(id => $(id)).filter(el => el?.offsetHeight).map(el => el.getBoundingClientRect());
     const pull = lastCam.pullHandleRect, [px, py] = pull ? [stage.left + pull.x, stage.top + pull.y] : [];
     if (pull) taken.push({ left: px, right: px + pull.w, top: py, bottom: py + pull.h });
+    // Following along, the way to go and the place where the paper comes to lie stay in sight as well
+    const { active, cornerHint } = state.practice, onScreen = (p) => projectPoint(worldToCamera(p, lastCam), stage.width, stage.height);
+    const ahead = state.mode !== 'library' || !active ? [] : [
+      ...getPracticeFrames().slice(-1)[0].map(f => f.pts.map(onScreen)),
+      ...(cornerHint?.path || []).map(onScreen).map((b, i, way) => [way[Math.max(0, i - 1)], b, { x: b.x + 1, y: b.y + 2 }]),
+    ].map(scrPts => ({ scrPts }));
     const spots = {
       low: [stage.width - 16 - mw, stage.height - 14 - mh],
       high: [stage.width - 16 - mw, 56],
@@ -12215,7 +12300,7 @@ export function initOrigamiStudio() {
       if (taken.some(r => r.left < X + mw + 6 && r.right > X - 6 && r.top < Y + mh + 6 && r.bottom > Y - 6)) return false;
       const box = [[x - near, y - near], [x + mw + near, y - near], [x + mw + near, y + mh + near], [x - near, y + mh + near]]
         .map(([bx, by]) => ({ x: bx, y: by }));
-      return !lastCam.paperItems.some(it => sheetsOverlap2D({ scrPts: box }, it));
+      return ![...lastCam.paperItems, ...ahead].some(it => sheetsOverlap2D({ scrPts: box }, it));
     };
     // A model that only plays needs no room for hands
     const at = state.playing ? 'low' : [map.dataset.at || 'low', ...Object.keys(spots)].find(isFree) || (state.askedForCP ? 'low' : 'none');
@@ -12730,6 +12815,8 @@ export function initOrigamiStudio() {
     const isFinishedFinal = totalSteps > 0 && state.playPos >= totalSteps - 0.005 && !state.dragFoldActive && !state.angleScrubActive && !state.pull3DActive;
     const nowMs = performance.now();
 
+    const deskSheet = state.mode === 'free' ? state.freePaper : getActiveModel().paper;
+    const carried = state.mode === 'library' && state.practice.pull;
     const practiceOverlay = (state.mode === 'library' && state.practice.active && state.practice.guides.length > 0 && state.practice.animatingTo === null && !state.practice.pull && !state.practice.returning && !onItsWay)
       ? {
           guides: state.practice.guides,
@@ -12738,8 +12825,9 @@ export function initOrigamiStudio() {
           strokeEnd: state.practice.strokeEnd,
           matched: nowMs < state.practice.matchedFlashUntil,
           pulsePhase: nowMs / 1000,
-          // Said once; from then on the hand shows the way and no words lie over the paper
-          label: state.practice.stepIdx > 0 && state.practice.cornerHint ? '' : t(state.practice.guides[0].type !== 'action' ? 'practiceTraceHint' : getActiveModel().steps[state.practice.stepIdx]?.type === 'flip' ? 'practiceFlipHint' : 'practiceActionHint'),
+          called: (nowMs - state.practice.calledAt) / 1000,
+          // Where a hand shows the way no words lie over the paper
+          label: state.practice.cornerHint ? '' : t(state.practice.guides[0].type !== 'action' ? 'practiceTraceHint' : getActiveModel().steps[state.practice.stepIdx]?.type === 'flip' ? 'practiceFlipHint' : 'practiceActionHint'),
         }
       : null;
 
@@ -12784,9 +12872,9 @@ export function initOrigamiStudio() {
       showWireframe: state.showWireframe,
       showXRay: state.showXRay,
       showShadow: true,
-      desk: deskBlend > 0.01 ? { alpha: deskBlend, half: Math.max(state.freePaper?.width || 2, state.freePaper?.height || 2) * 0.8, at: state.deskAt } : null,
+      desk: deskBlend > 0.01 ? { alpha: deskBlend, half: Math.max(deskSheet?.width || 2, deskSheet?.height || 2) * 0.8, at: state.mode === 'free' ? state.deskAt : null } : null,
       freeOverlay,
-      practiceOverlay,
+      practiceOverlay: practiceOverlay || (carried ? { ahead: carried.path.samples.filter(q => q.t >= carried.t).map(q => q.p), pulsePhase: nowMs / 1000 } : null),
       coachMark,
       creaseFlash,
       highlightedCrease: activeHLCrease,
@@ -12868,6 +12956,7 @@ export function initOrigamiStudio() {
         if (targetPos >= totalP) {
           state.practice.active = false;
           state.practice.guides = [];
+          leaveDesk();
           syncUI();
         } else {
           state.practice.stepIdx = Math.floor(targetPos);
@@ -12972,8 +13061,7 @@ export function initOrigamiStudio() {
 
     if (laterFolds && !isPaperInHand()) settleLaterFolds();
     stepStageShift(dt, now);
-    const onDesk = state.mode === 'free' && isHandMode();
-    deskBlend += ((onDesk ? 1 : 0) - deskBlend) * (1 - Math.exp(-dt * 9));
+    deskBlend += ((isAtDesk() ? 1 : 0) - deskBlend) * (1 - Math.exp(-dt * 9));
 
     // Smooth camera transitions & continuous auto-framing around the paper's true 3D center
     const handsOnPaper = state.practice.pull || state.creaseRub || handPending || sheetMove || state.mouth?.held || state.pleat?.held;
@@ -13895,11 +13983,10 @@ export function initOrigamiStudio() {
   }
   /** From the side, to see how high it stands. Paper on the desk: the head goes down to the right of the chair, not around to the far side. */
   function lookAcross() {
-    const onDesk = state.mode === 'free' && isHandMode();
-    applyCameraPreset(...(onDesk ? [(isViewingBackSide() ? Math.PI : 0) + 0.38, -0.66] : [0.52, 0.38]), '3d');
+    applyCameraPreset(...(isAtDesk() ? [(isViewingBackSide() ? Math.PI : 0) + 0.38, -0.66] : [0.52, 0.38]), '3d');
   }
   $('cam-3d').addEventListener('click', lookAcross);
-  const deskPitchOr = (pitch) => (state.mode === 'free' && isHandMode() ? HAND_HOME_PITCH : pitch);
+  const deskPitchOr = (pitch) => (isAtDesk() ? HAND_HOME_PITCH : pitch);
   $('cam-front').addEventListener('click', () => applyCameraPreset(0.0, deskPitchOr(0.02), 'front'));
   if ($('cam-back')) $('cam-back').addEventListener('click', () => applyCameraPreset(Math.PI, deskPitchOr(0.04), 'back'));
   $('cam-side').addEventListener('click', () => applyCameraPreset(1.48, 0.22, 'side'));

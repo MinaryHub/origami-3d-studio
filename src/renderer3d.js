@@ -686,6 +686,41 @@ export function isScreenPointOccluded(px, py, spLayerKey, paperItems, edgeMargin
   return false;
 }
 
+/** Is this spot in the room behind the paper, for the eye? (`cam.paperItems` as drawn last) */
+export function isBehindPaper(p, cam, width, height) {
+  const c = worldToCamera(p, cam);
+  if (c.z <= 0.1) return false;
+  const { x, y } = projectPoint(c, width, height), way = sub(p, cam.eye);
+  return (cam.paperItems || []).some(({ isSpine, origFace, scrPts, minX, maxX, minY, maxY }) => {
+    // (a hair beside it: along the crease between two faces it would be in neither)
+    if (isSpine || !origFace || x + 0.37 <= minX || x >= maxX || y + 0.29 <= minY || y >= maxY || !pointInScrPoly(x + 0.37, y + 0.29, scrPts)) return false;
+    const n = polyNormal(origFace.pts), along = dot(way, n);
+    const k = Math.abs(along) > 1e-6 ? dot(sub(origFace.pts[0], cam.eye), n) / along : 1; // where the look meets the sheet: 0 at the eye, 1 at the spot
+    return k > 0 && (1 - k) * c.z > 0.03;
+  });
+}
+
+/** How much (0–1) of the piece s1–s2 of a guide line on the screen lies on the paper; the rest hangs in the air over or under it. */
+function shareOnPaper(g, cp1, cp2, all, piece, faces) {
+  const dx = all[1].x - all[0].x, dy = all[1].y - all[0].y, L2 = dx * dx + dy * dy || 1, count = 8, near = 0.06;
+  const [k0, k1] = piece.map(q => ((q.x - all[0].x) * dx + (q.y - all[0].y) * dy) / L2);
+  let hits = 0;
+  for (let i = 0; i < count; i++) {
+    const s = k0 + (k1 - k0) * (0.12 + (0.76 * i) / (count - 1)), u = (s * cp1.z) / ((1 - s) * cp2.z + s * cp1.z);
+    const p = add(g.p1, scale(sub(g.p2, g.p1), u));
+    const lies = faces.some(({ pts }) => {
+      const n = polyNormal(pts);
+      if (Math.abs(dot(sub(p, pts[0]), n)) > near) return false;
+      return pts.every((a, j) => {
+        const e = sub(pts[(j + 1) % pts.length], a), l = Math.hypot(e.x, e.y, e.z);
+        return l < 1e-6 || dot(cross(e, sub(p, a)), n) / l > -near;
+      });
+    });
+    if (lies) hits++;
+  }
+  return hits / count;
+}
+
 /** Does a sheet painted after the one at place `own` lie over this spot, and not just touch it with its edge? */
 function isPaintedOver(px, py, paperItems, own = -1) {
   for (let i = paperItems.length - 1; i > own; i--) {
@@ -3485,7 +3520,11 @@ export function renderOrigami3D(ctx, width, height, frameData, options = {}) {
       const cp1 = worldToCamera(g.p1, cam);
       const cp2 = worldToCamera(g.p2, cam);
       if (cp1.z <= 0.1 || cp2.z <= 0.1) continue;
-      const [s1, s2] = lineOverSheets(projectPoint(cp1, width, height), projectPoint(cp2, width, height), paperItems, 12, spanOnScreen(g));
+      const ends = [projectPoint(cp1, width, height), projectPoint(cp2, width, height)];
+      const [s1, s2] = lineOverSheets(...ends, paperItems, 12, spanOnScreen(g));
+      // Paper that is pushed together leaves the line behind that it was creased along: it fades
+      ctx.globalAlpha = g.type === 'cut' ? 1 : Math.max(0, Math.min(1, (shareOnPaper(g, cp1, cp2, ends, [s1, s2], faces) - 0.3) / 0.4));
+      if (ctx.globalAlpha === 0) continue;
       if (g.type === 'cut') {
         ctx.beginPath();
         ctx.setLineDash([9, 4]);
@@ -3496,24 +3535,7 @@ export function renderOrigami3D(ctx, width, height, frameData, options = {}) {
         ctx.stroke();
         continue;
       }
-      const isMountain = viewSideZ >= 0 ? (g.type === 'mountain') : (g.type !== 'mountain');
-
-      // Subtle light halo behind dashed guide so it reads clearly on dark & light paper
-      ctx.beginPath();
-      ctx.setLineDash([]);
-      ctx.strokeStyle = isDark ? 'rgba(0,0,0,0.45)' : 'rgba(255,255,255,0.72)';
-      ctx.lineWidth = 4.2;
-      ctx.moveTo(s1.x, s1.y);
-      ctx.lineTo(s2.x, s2.y);
-      ctx.stroke();
-
-      ctx.beginPath();
-      ctx.setLineDash(isMountain ? [10, 4, 2, 4] : [7, 5]);
-      ctx.strokeStyle = isMountain ? '#dc2626' : '#2563eb';
-      ctx.lineWidth = 2.2;
-      ctx.moveTo(s1.x, s1.y);
-      ctx.lineTo(s2.x, s2.y);
-      ctx.stroke();
+      drawGuideLine(ctx, s1, s2, viewSideZ >= 0 ? g.type === 'mountain' : g.type !== 'mountain', isDark);
     }
     ctx.restore();
   }
@@ -3587,7 +3609,7 @@ export function renderOrigami3D(ctx, width, height, frameData, options = {}) {
 
   // 6b. Library Interactive Follow-Along Practice overlay (target guide highlight + user trace stroke)
   if (practiceOverlay) {
-    drawPracticeOverlay(ctx, width, height, cam, practiceOverlay, isDark);
+    drawPracticeOverlay(ctx, width, height, cam, practiceOverlay, isDark, viewSideZ);
   }
 
   // 6c. First-visit 1-time animated onboarding coachmark on fresh Free Fold paper
@@ -3605,10 +3627,116 @@ export function renderOrigami3D(ctx, width, height, frameData, options = {}) {
   return cam;
 }
 
-function drawPracticeOverlay(ctx, width, height, cam, practice, isDark) {
-  const { guides = [], cornerHint = null, strokeStart = null, strokeEnd = null, matched = false, pulsePhase = 0, label = '' } = practice;
+/** A line to fold along: blue dashes to the front, red dashes and dots to the back, over a light halo that reads on any paper. */
+function drawGuideLine(ctx, s1, s2, isMountain, isDark) {
+  ctx.beginPath();
+  ctx.setLineDash([]);
+  ctx.strokeStyle = isDark ? 'rgba(0,0,0,0.45)' : 'rgba(255,255,255,0.72)';
+  ctx.lineWidth = 4.2;
+  ctx.moveTo(s1.x, s1.y);
+  ctx.lineTo(s2.x, s2.y);
+  ctx.stroke();
+
+  ctx.beginPath();
+  ctx.setLineDash(isMountain ? [10, 4, 2, 4] : [7, 5]);
+  ctx.strokeStyle = isMountain ? '#dc2626' : '#2563eb';
+  ctx.lineWidth = 2.2;
+  ctx.moveTo(s1.x, s1.y);
+  ctx.lineTo(s2.x, s2.y);
+  ctx.stroke();
+  ctx.setLineDash([]);
+}
+
+/** The way a spot of the paper goes: dashes, faint dots where it runs behind the paper, an arrowhead and a ring where it is put down. */
+function drawCarryRoute(ctx, route, isDark, alpha = 1) {
+  const last = route.length - 1, sTo = route[last];
+  ctx.save();
+  ctx.lineJoin = 'round';
+  ctx.lineCap = 'round';
+  for (let i = 0; i < last;) {
+    let j = i + 1;
+    const behind = route[j].behind;
+    while (j < last && route[j + 1].behind === behind) j++;
+    const strokeRun = () => {
+      ctx.beginPath();
+      for (let k = i; k <= j; k++) (k > i ? ctx.lineTo(route[k].x, route[k].y) : ctx.moveTo(route[k].x, route[k].y));
+      ctx.stroke();
+    };
+    // Soft contrast halo so the way reads clearly even over red paper
+    ctx.setLineDash([]);
+    ctx.globalAlpha = alpha * (behind ? 0.42 : 1);
+    ctx.strokeStyle = isDark ? 'rgba(0, 0, 0, 0.55)' : 'rgba(255, 255, 255, 0.86)';
+    ctx.lineWidth = behind ? 3.6 : 4.4;
+    strokeRun();
+    ctx.globalAlpha = alpha * (behind ? 0.7 : 1);
+    ctx.setLineDash(behind ? [0.1, 5.5] : [6, 4]);
+    ctx.strokeStyle = '#0d9488';
+    ctx.lineWidth = behind ? 2.6 : 2.3;
+    strokeRun();
+    i = j;
+  }
+  ctx.setLineDash([]);
+  ctx.globalAlpha = alpha * (sTo.behind ? 0.6 : 1);
+
+  // Directional arrowhead pointing into the landing ring (paper may swing a little too far and settle back)
+  let from = last;
+  while (from > 0 && Math.hypot(route[from].x - sTo.x, route[from].y - sTo.y) < 20) from--;
+  const tx = sTo.x - route[from].x, ty = sTo.y - route[from].y;
+  const tLen = Math.hypot(tx, ty);
+  if (tLen > 1) {
+    const tux = tx / tLen, tuy = ty / tLen;
+    const tipX = sTo.x - tux * 8, tipY = sTo.y - tuy * 8;
+    ctx.beginPath();
+    ctx.moveTo(tipX, tipY);
+    ctx.lineTo(tipX - tux * 8 + tuy * 5, tipY - tuy * 8 - tux * 5);
+    ctx.lineTo(tipX - tux * 8 - tuy * 5, tipY - tuy * 8 + tux * 5);
+    ctx.closePath();
+    ctx.fillStyle = '#0d9488';
+    ctx.fill();
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 1.1;
+    ctx.stroke();
+  }
+
+  // Target landing ring
+  ctx.beginPath();
+  ctx.arc(sTo.x, sTo.y, 7.5, 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(13, 148, 136, 0.16)';
+  ctx.fill();
+  if (sTo.behind) ctx.setLineDash([3.4, 2.6]);
+  ctx.strokeStyle = '#ffffff';
+  ctx.lineWidth = 3.2;
+  ctx.stroke();
+  ctx.strokeStyle = '#0d9488';
+  ctx.lineWidth = 1.9;
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawPracticeOverlay(ctx, width, height, cam, practice, isDark, viewSideZ = 1) {
+  const { guides = [], cornerHint = null, strokeStart = null, strokeEnd = null, matched = false, pulsePhase = 0, label = '', called = Infinity, ahead = null } = practice;
   ctx.save();
   const pulse = 0.5 + 0.5 * Math.sin(pulsePhase * 4.5);
+  const onScreen = (p) => ({ ...projectPoint(worldToCamera(p, cam), width, height), behind: isBehindPaper(p, cam, width, height) });
+
+  // In the hand: only what is left of the way, and where it ends
+  if (ahead) {
+    if (ahead.length > 1) drawCarryRoute(ctx, ahead.map(onScreen), isDark, 0.8);
+    ctx.restore();
+    return;
+  }
+
+  // What to fold along. Only one spot glows, the one to take hold of; a line that is traced glows itself
+  const isCarried = !!cornerHint?.path && !strokeStart && !matched;
+  if (isCarried) {
+    for (const g of guides) {
+      if (g.type === 'action') continue; // (turned over or pulled open there is no line to fold)
+      const [c1, c2] = [g.p1, g.p2].map(p => worldToCamera(p, cam));
+      if (c1.z <= 0.1 || c2.z <= 0.1) continue;
+      const [s1, s2] = lineOverSheets(projectPoint(c1, width, height), projectPoint(c2, width, height), cam.paperItems || [], 12, g.span?.map(p => projectPoint(worldToCamera(p, cam), width, height)));
+      drawGuideLine(ctx, s1, s2, viewSideZ >= 0 ? g.type === 'mountain' : g.type !== 'mountain', isDark);
+    }
+  }
 
   // Corner-drag target cue (glowing movable corner + curved trajectory arrow to landing spot)
   if (cornerHint && cornerHint.fromPt && cornerHint.toPt && !strokeStart && !matched) {
@@ -3622,50 +3750,16 @@ function drawPracticeOverlay(ctx, width, height, cam, practice, isDark) {
       if (aLen > 24) {
         // The way the paper really goes when known, else a plain arc between the two spots
         const route = Array.isArray(cornerHint.path) && cornerHint.path.length > 2
-          ? cornerHint.path.map(p => projectPoint(worldToCamera(p, cam), width, height))
+          ? cornerHint.path.map(onScreen)
           : Array.from({ length: 25 }, (_, i) => {
               const k = i / 24, j = 1 - k;
               return {
                 x: j * j * sFrom.x + 2 * j * k * ((sFrom.x + sTo.x) * 0.5 - ady * 0.18) + k * k * sTo.x,
                 y: j * j * sFrom.y + 2 * j * k * ((sFrom.y + sTo.y) * 0.5 + adx * 0.18) + k * k * sTo.y,
+                behind: false,
               };
             });
-        const strokeRoute = () => {
-          ctx.beginPath();
-          route.forEach((q, i) => (i ? ctx.lineTo(q.x, q.y) : ctx.moveTo(q.x, q.y)));
-          ctx.stroke();
-        };
-        ctx.save();
-        ctx.lineJoin = 'round';
-        ctx.lineCap = 'round';
-        // Soft contrast halo so the trajectory reads clearly even over red paper
-        ctx.strokeStyle = isDark ? 'rgba(0, 0, 0, 0.55)' : 'rgba(255, 255, 255, 0.86)';
-        ctx.lineWidth = 4.4;
-        strokeRoute();
-        ctx.setLineDash([6, 4]);
-        ctx.strokeStyle = '#0d9488';
-        ctx.lineWidth = 2.3;
-        strokeRoute();
-        ctx.setLineDash([]);
-
-        // Directional arrowhead pointing into the landing ring
-        const back = route[Math.max(0, route.length - 5)];
-        const tx = sTo.x - back.x, ty = sTo.y - back.y;
-        const tLen = Math.hypot(tx, ty);
-        if (tLen > 1) {
-          const tux = tx / tLen, tuy = ty / tLen;
-          const tipX = sTo.x - tux * 8, tipY = sTo.y - tuy * 8;
-          ctx.beginPath();
-          ctx.moveTo(tipX, tipY);
-          ctx.lineTo(tipX - tux * 8 + tuy * 5, tipY - tuy * 8 - tux * 5);
-          ctx.lineTo(tipX - tux * 8 - tuy * 5, tipY - tuy * 8 + tux * 5);
-          ctx.closePath();
-          ctx.fillStyle = '#0d9488';
-          ctx.fill();
-          ctx.strokeStyle = '#ffffff';
-          ctx.lineWidth = 1.1;
-          ctx.stroke();
-        }
+        drawCarryRoute(ctx, route, isDark);
 
         // A hand carries the corner along the arrow, over and over
         const cyc = (pulsePhase / 2.8) % 1;
@@ -3675,25 +3769,24 @@ function drawPracticeOverlay(ctx, width, height, cam, practice, isDark) {
         const r0 = route[Math.floor(at)], r1 = route[Math.min(route.length - 1, Math.floor(at) + 1)];
         const hx = r0.x + (r1.x - r0.x) * (at % 1);
         const hy = r0.y + (r1.y - r0.y) * (at % 1);
-        const handAlpha = Math.min(1, cyc / 0.1) * Math.min(1, Math.max(0, (0.94 - cyc) / 0.14));
-
-        // Target landing ring
-        ctx.beginPath();
-        ctx.arc(sTo.x, sTo.y, 7.5, 0, Math.PI * 2);
-        ctx.fillStyle = 'rgba(13, 148, 136, 0.16)';
-        ctx.fill();
-        ctx.strokeStyle = '#ffffff';
-        ctx.lineWidth = 3.2;
-        ctx.stroke();
-        ctx.strokeStyle = '#0d9488';
-        ctx.lineWidth = 1.9;
-        ctx.stroke();
+        const handAlpha = Math.min(1, cyc / 0.1) * Math.min(1, Math.max(0, (0.94 - cyc) / 0.14)) * (r1.behind ? 0.45 : 1);
 
         // Pulsing corner grab halo
+        ctx.save();
         ctx.beginPath();
         ctx.arc(sFrom.x, sFrom.y, 12 + pulse * 4, 0, Math.PI * 2);
         ctx.fillStyle = `rgba(13, 148, 136, ${(0.20 + pulse * 0.15).toFixed(3)})`;
         ctx.fill();
+        // Another place was taken hold of: "here!"
+        for (const late of [0, 0.32, 0.64]) {
+          const k = (called - late) / 0.9;
+          if (!(k > 0 && k < 1)) continue;
+          ctx.beginPath();
+          ctx.arc(sFrom.x, sFrom.y, 10 + 34 * k, 0, Math.PI * 2);
+          ctx.strokeStyle = `rgba(13, 148, 136, ${(0.95 * (1 - k)).toFixed(3)})`;
+          ctx.lineWidth = 4 - 2 * k;
+          ctx.stroke();
+        }
         ctx.beginPath();
         ctx.arc(sFrom.x, sFrom.y, 6.8, 0, Math.PI * 2);
         ctx.fillStyle = '#0d9488';
@@ -3707,10 +3800,8 @@ function drawPracticeOverlay(ctx, width, height, cam, practice, isDark) {
     }
   }
 
-  for (let i = 0; i < guides.length; i++) {
+  for (let i = 0; i < guides.length && !isCarried; i++) {
     const g = guides[i];
-    // (turned over or pulled open there is no line to fold: the hand shows the way, a line across would look like one)
-    if (g.type === 'action' && cornerHint?.path && !matched) continue;
     const c1 = worldToCamera(g.p1, cam);
     const c2 = worldToCamera(g.p2, cam);
     if (c1.z <= 0.1 || c2.z <= 0.1) continue;

@@ -1396,7 +1396,6 @@ button, summary, label, .topbar, .viewport-wrap {
     pointer-events: auto;
     cursor: pointer;
   }
-  .practice-hud-bar { bottom: var(--over-banner, 48px); }
 
   /* Mobile Thumb Action Bar */
   .mobile-action-bar {
@@ -3320,7 +3319,7 @@ details.panel-fold > summary .fold-summary { margin-left: 0; }
 /* Practice Mode Floating Bar */
 .practice-hud-bar {
   position: absolute;
-  bottom: 48px;
+  bottom: calc(var(--over-banner, 43px) + 4px);
   left: 50%;
   transform: translateX(-50%);
   display: flex;

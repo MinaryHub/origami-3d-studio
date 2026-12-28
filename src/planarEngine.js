@@ -4676,7 +4676,7 @@ function compilePlanarStepRaw(baseState, step) {
         }
       }
       workFaces = nextWork;
-      const lifted = workFaces.filter(f => f.foldIdx === fi), span = pinch && spanOnCrease(lifted, p1, axis, planeNormal);
+      const lifted = workFaces.filter(f => f.foldIdx === fi), span = spanOnCrease(lifted, p1, axis, planeNormal);
       if (!hingeInfo) markAxles(lifted, p1, axis);
       if (pinch && !lifted.length) mfBlocked = 'cross';
       if (span) guides[fi].span = span;
@@ -4943,10 +4943,9 @@ function compilePlanarStepRaw(baseState, step) {
 
     const maxAll = Math.max(...pieces.map(p => p.layer), 0);
     const minAll = Math.min(...pieces.map(p => p.layer), 0);
-    const guides = [
-      { p1, p2, type: firstType },
-      { p1: q1, p2: q2, type: secondType },
-    ];
+    // Both lines lie on the sheet, however high it is, and the second one goes along with the strip
+    const onLine = (p, origin, along) => add(origin, scale(along, dot(sub(p, origin), along)));
+    const first = [p1, p2].map(p => onLine(p, h1o, hAx)), second = [q1, q2].map(p => onLine(p, h2o, hAx2));
 
     const span = maxAll - minAll;
     // The strip lies upside down on the stack (or under it), the far part right side up beyond it
@@ -4990,7 +4989,8 @@ function compilePlanarStepRaw(baseState, step) {
           moving: true,
         };
       });
-      return { faces, guides, landed };
+      const [g1, g2] = second.map(p => rotateAroundAxis(p, h1o, hAx, a1));
+      return { faces, guides: [{ p1: first[0], p2: first[1], type: firstType }, { p1: g1, p2: g2, type: secondType }], landed };
     };
     const zigzag = [];
     for (const [i, a] of pieces.entries()) {
@@ -5301,7 +5301,7 @@ function compilePlanarStepRaw(baseState, step) {
       };
       const baseSign = ((step.foldDir === 'mountain') ? -1 : 1) * (hingeInfo ? hingeInfo.sign : side);
       const targetAngle = baseSign * (angleDeg * Math.PI) / 180;
-      const guides = [{ p1, p2, type: isOutside ? 'valley' : 'mountain' }];
+      const span = spanOnCrease(moveFaces, p1, axis, planeNormal), guides = [{ p1, p2, type: isOutside ? 'valley' : 'mountain', ...(span ? { span } : {}) }];
       const allLayers = baseState.faces.map(f => f.layer);
       const allMin = Math.min(...allLayers), allMax = Math.max(...allLayers);
       const ownLayers = moveFaces.map(f => f.layer), ownMin = Math.min(...ownLayers), ownMax = Math.max(...ownLayers);
@@ -7239,7 +7239,8 @@ function applyRigidOpsToFrame(frame, ops) {
     creases: frame.creases,
     guides: (frame.guides || []).map((g, i) => {
       const own = isPart ? ops.filter(op => op.type !== 'turn' || !op.subs || op.subs.includes(i)) : ops;
-      return { ...g, p1: applyRigidOpsToPoint(g.p1, own), p2: applyRigidOpsToPoint(g.p2, own) };
+      const there = (p) => applyRigidOpsToPoint(p, own);
+      return { ...g, p1: there(g.p1), p2: there(g.p2), ...(g.span ? { span: g.span.map(there) } : {}) };
     }),
   };
 }

@@ -17,6 +17,9 @@ const SLIM_LEGS = {
   ],
 };
 
+// How far the tips of the heart's sheet lie from its middle
+const HEART_TIP = 0.85 * Math.SQRT2;
+
 const PAPER_CRANE_MODEL = {
   id: 'model-crane',
   category: 'model',
@@ -349,45 +352,27 @@ const PLANAR_LIBRARY = [
     enName: 'Origami Heart',
     badge: '완성작 · 8단계',
     difficulty: '초급',
-    summary: '십자 예비선, 뒤집기, 대각선 모으기, 모서리 산 접기로 둥글고 사랑스러운 종이 하트를 3D로 접습니다.',
+    summary: '위아래 꼭짓점을 접고 양옆을 가운데로 올리면 가운데가 쏙 들어간 하트가 나옵니다. 뾰족한 네 끝만 뒤로 넘기면 둥근 하트 완성!',
     defaultCamera: { yaw: 0.25, pitch: 0.34 },
-    paper: { width: 1.9, height: 1.9, rotationDeg: 0 },
+    paper: { width: 1.7, height: 1.7, rotationDeg: 45 },
     steps: [
-      { type: 'precrease', p1: [0, -1], p2: [0, 1], side: -1, label: '세로 중심선 접었다 펴기', technique: '접었다 펴기', desc: '세로 중심선을 접었다 펴서 대칭 기준선을 만듭니다.' },
-      { type: 'precrease', p1: [-1, 0], p2: [1, 0], side: 1, label: '가로 중심선 접었다 펴기', technique: '접었다 펴기', desc: '가로 중심선을 접었다 펴서 십자 기준선을 완성합니다.' },
-      { type: 'valley', p1: [-1, 0.475], p2: [1, 0.475], side: 1, angleDeg: 180, label: '윗변 중심까지 내리기', technique: '계곡 접기', desc: '종이 윗변을 가로 중심선까지 반 접어 내립니다.' },
-      { type: 'flip', axis: 'y', label: '종이 뒤집기', technique: '뒤집기', desc: '종이를 뒤집어 뒷면이 위로 오게 합니다.' },
+      { type: 'flip', axis: 'y', label: '흰 면이 위로 오게 놓기', technique: '뒤집기', desc: '흰 면이 위로 오게 놓습니다. 그래야 다 접었을 때 색깔 면이 겉으로 나옵니다.' },
+      { type: 'precrease', p1: [0, -1.3], p2: [0, 1.3], side: -1, label: '세로로 반 접었다 펴기', technique: '접었다 펴기', desc: '왼쪽과 오른쪽 꼭짓점을 맞춰 접었다 펴서 세로 중심선을 만듭니다.' },
+      { type: 'precrease', p1: [-1.3, 0], p2: [1.3, 0], side: 1, label: '가로로 반 접었다 펴기', technique: '접었다 펴기', desc: '위와 아래 꼭짓점을 맞춰 접었다 펴면 두 선이 만나는 곳이 가운데 점입니다.' },
+      { type: 'valley', p1: [-1.3, HEART_TIP / 2], p2: [1.3, HEART_TIP / 2], side: 1, angleDeg: 180, label: '위 꼭짓점을 가운데로 접기', technique: '계곡 접기', desc: '위쪽 꼭짓점을 두 선이 만나는 가운데 점까지 내려 접습니다.' },
+      { type: 'valley', p1: [-1.3, -HEART_TIP / 4], p2: [1.3, -HEART_TIP / 4], side: -1, angleDeg: 180, label: '아래 꼭짓점을 윗변까지 접기', technique: '계곡 접기', desc: '아래쪽 꼭짓점을 방금 생긴 윗변에 닿도록 올려 접습니다.' },
+      { type: 'valley', p1: [0, -HEART_TIP / 4], p2: [HEART_TIP * 0.7, HEART_TIP * 0.45], side: -1, angleDeg: 180, label: '오른쪽을 중심선으로 올리기', technique: '계곡 접기', desc: '아랫변의 오른쪽 절반을 세로 중심선에 맞춰 올려 접으면 하트의 한쪽 봉우리가 생깁니다.' },
+      { type: 'valley', p1: [0, -HEART_TIP / 4], p2: [-HEART_TIP * 0.7, HEART_TIP * 0.45], side: 1, angleDeg: 180, label: '왼쪽도 똑같이 올리기', technique: '계곡 접기', desc: '왼쪽 절반도 중심선에 맞춰 올려 접으면 가운데가 들어간 하트 모양이 됩니다.' },
       {
         type: 'multiFold',
-        label: '위쪽 양 모서리 중심으로 접기',
-        technique: '대칭 계곡 접기',
-        desc: '위쪽 좌우 모서리를 세로 중심선에 맞춰 대칭으로 접어 내립니다.',
-        folds: [
-          { p1: [0, 0.475], p2: [0.475, 0], side: 1, foldType: 'valley', angleDeg: 180 },
-          { p1: [0, 0.475], p2: [-0.475, 0], side: -1, foldType: 'valley', angleDeg: 180 },
-        ],
-      },
-      { type: 'flip', axis: 'y', label: '다시 앞면으로 뒤집기', technique: '뒤집기', desc: '종이를 다시 앞면으로 뒤집어 하트 형태를 확인합니다.' },
-      {
-        type: 'multiFold',
-        label: '아래쪽 V자 하트 윤곽 접기',
-        technique: '대칭 산 접기',
-        desc: '아래쪽 좌우 모서리를 대각선으로 뒤로 접어 하트의 뾰족한 아래 윤곽을 만듭니다.',
-        folds: [
-          { p1: [0, -0.95], p2: [0.95, 0], side: -1, foldType: 'mountain', angleDeg: 180 },
-          { p1: [0, -0.95], p2: [-0.95, 0], side: 1, foldType: 'mountain', angleDeg: 180 },
-        ],
-      },
-      {
-        type: 'multiFold',
-        label: '상단 모서리 둥글게 다듬기',
+        label: '뾰족한 네 끝 뒤로 넘기기 (완성!)',
         technique: '산 접기 마감',
-        desc: '위쪽 뾰족한 모서리들을 뒤로 살짝 접어 둥근 종이 하트를 완성합니다!',
+        desc: '두 봉우리의 끝과 양옆 끝을 뒤로 조금씩 접으면 둥근 하트가 완성됩니다!',
         folds: [
-          { p1: [0.22, 0.32], p2: [0.72, 0.32], side: 1, foldType: 'mountain', angleDeg: 180 },
-          { p1: [-0.72, 0.32], p2: [-0.22, 0.32], side: 1, foldType: 'mountain', angleDeg: 180 },
-          { p1: [0.76, -0.2], p2: [0.76, 0.3], side: -1, foldType: 'mountain', angleDeg: 180 },
-          { p1: [-0.76, -0.2], p2: [-0.76, 0.3], side: 1, foldType: 'mountain', angleDeg: 180 },
+          { p1: [HEART_TIP * 0.1, HEART_TIP * 0.65], p2: [HEART_TIP * 0.4, HEART_TIP * 0.65], side: 1, xFilter: 'pos', foldType: 'mountain', angleDeg: 180 },
+          { p1: [-HEART_TIP * 0.4, HEART_TIP * 0.65], p2: [-HEART_TIP * 0.1, HEART_TIP * 0.65], side: 1, xFilter: 'neg', foldType: 'mountain', angleDeg: 180 },
+          { p1: [HEART_TIP * 0.525, HEART_TIP * 0.2], p2: [HEART_TIP * 0.525, HEART_TIP * 0.55], side: -1, foldType: 'mountain', angleDeg: 180 },
+          { p1: [-HEART_TIP * 0.525, HEART_TIP * 0.2], p2: [-HEART_TIP * 0.525, HEART_TIP * 0.55], side: 1, foldType: 'mountain', angleDeg: 180 },
         ],
       },
     ],

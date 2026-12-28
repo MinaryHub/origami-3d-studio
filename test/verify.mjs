@@ -16,8 +16,8 @@ import { evenness } from '../src/bag.js';
 import { outcomeOf, picturesOfWays } from '../src/foldPictures.js';
 import { mouthOpen, mouthOf, mouthPulled, mouthBetween, pocketsAtRest } from '../src/pockets.js';
 import { PLEAT_WAYS } from '../src/pleats.js';
-import { extractStepPracticeGuides, matchStrokeToPracticeGuides, extractPracticeCornerHint, matchCornerDragToPracticeGuides } from '../src/practiceMode.js';
-import { PAPER_PATTERNS, computeLayerThick, renderOrigami3D, firstRing, pick3DCreaseAtPoint, sheetsOverlap2D, lineOverSheets, placeBesidePaper, isScreenPointOccluded, markHiddenSheets, linesOfName } from '../src/renderer3d.js';
+import { extractStepPracticeGuides, matchStrokeToPracticeGuides, extractPracticeCornerHint, practiceIntent, leadsBehind, bestPracticeView } from '../src/practiceMode.js';
+import { PAPER_PATTERNS, computeLayerThick, renderOrigami3D, firstRing, pick3DCreaseAtPoint, sheetsOverlap2D, lineOverSheets, placeBesidePaper, isScreenPointOccluded, isBehindPaper, markHiddenSheets, linesOfName } from '../src/renderer3d.js';
 import {
   PAPER_MATERIALS, getPaperMaterial, createSpringState, stepDampedSpring, hasLanded,
   computeSpringbackDeg, applyCreaseMemoryRelief, OrigamiXPBDSolver, solveInextensibleDeform,
@@ -2491,7 +2491,7 @@ console.log('\n=== 31. Stacked Drag Scope: Single-Sheet vs Whole-Stack Unfold Hi
 console.log('\n=== 32. Direct On-Paper Manipulation, Practice Corner-Drag & 3D Surface Realism (v2.9.0) ===');
 {
   const W = 800, H = 600;
-  // 32a. Practice Mode corner-drag hint extraction & gesture matching
+  // 32a. Practice Mode corner hint, and what the hand is up to
   const boat = ORIGAMI_CATALOG.find(m => m.id === 'model-boat');
   const tlBoat = compilePlanarTimeline(boat.paper, boat.steps);
   const boatGuides0 = extractStepPracticeGuides(boat, 0, tlBoat);
@@ -2506,13 +2506,37 @@ console.log('\n=== 32. Direct On-Paper Manipulation, Practice Corner-Drag & 3D S
   };
   assert(dist(midRefl, cornerHint0.footPt) < 1e-5, '32a: Practice cornerHint target is exact reflection across guide');
 
-  const camP = buildCamera(0.0, 0.12, 4.4, { x: 0, y: 0, z: 0 });
-  const sFrom = projectPoint(worldToCamera(cornerHint0.fromPt, camP), W, H);
-  const sTo = projectPoint(worldToCamera(cornerHint0.toPt, camP), W, H);
-  const goodDrag = matchCornerDragToPracticeGuides(sFrom, sTo, boatGuides0, camP, W, H);
-  assert(goodDrag.matched && goodDrag.score >= 0.5, `32a: valid corner drag matches practice guide (score=${goodDrag.score.toFixed(3)})`);
-  const wrongDrag = matchCornerDragToPracticeGuides(sFrom, { x: sFrom.x + 120, y: sFrom.y }, boatGuides0, camP, W, H);
-  assert(!wrongDrag.matched, '32a: dragging perpendicular to required fold direction is rejected');
+  const level = { x: 200, y: 0 };
+  assert(practiceIntent(0, -30, null, 5) === 'carry' && practiceIntent(30, 0, null, 120) === 'carry', '32a: paper that moves goes with the hand, wherever that sets out to');
+  assert(practiceIntent(0, -30, null, null) === 'astray' && practiceIntent(0, 30, level, null) === 'astray', '32a: a place that stays put is no success, beside the line or not');
+  assert(practiceIntent(30, 4, level, null) === 'trace' && practiceIntent(-30, 6, level, 88) === 'trace', '32a: along the dashed line it is traced, either way');
+  assert(practiceIntent(3, -30, level, 10) === 'carry' && practiceIntent(30, 4, level, 20) === 'carry', '32a: beside the line the paper still goes its way');
+
+  // Folds that go behind the sheet are told so, seen from either side
+  const arc = (z) => Array.from({ length: 13 }, (_, i) => v3(Math.cos((i * Math.PI) / 12), 0, z * Math.sin((i * Math.PI) / 12)));
+  const eyeOf = (yaw, pitch) => scale(buildCamera(yaw, pitch, 4).forward, -1);
+  for (const pitch of [HAND_HOME_PITCH, 0.02, 0.38]) {
+    assert(leadsBehind(arc(-1), eyeOf(0, pitch)) && !leadsBehind(arc(1), eyeOf(0, pitch)), `32a: behind the sheet or before it (pitch ${pitch})`);
+    assert(!leadsBehind(arc(-1), eyeOf(Math.PI, pitch)) && leadsBehind(arc(1), eyeOf(Math.PI, pitch)), `32a: the other way round from the back (pitch ${pitch})`);
+  }
+  assert(!leadsBehind(arc(0), eyeOf(0, HAND_HOME_PITCH)) && !leadsBehind(null, eyeOf(0, 0)), '32a: what slides along the desk goes neither way');
+  const downwards = arc(-1).map(p => v3(0, p.x, p.z)); // over the far rim, and down behind the sheet
+  assert(leadsBehind(downwards, eyeOf(0, HAND_HOME_PITCH)) && leadsBehind(downwards.map(p => v3(0, -p.y, p.z)), eyeOf(0, HAND_HOME_PITCH)), '32a: behind the sheet also from the far to the near rim and back');
+  const lowered = arc(-1).slice(0, 7); // a wing folded down until it hangs under the plane
+  assert(leadsBehind(lowered, eyeOf(0, HAND_HOME_PITCH)) && !leadsBehind(lowered.slice().reverse(), eyeOf(0, HAND_HOME_PITCH)), '32a: a wing is folded down behind; raised from there it comes to the front');
+
+  // A step is folded before the hands, unless nothing would be seen to move from there
+  const views = [{ yaw: 0, pitch: HAND_HOME_PITCH, key: 'front' }, { yaw: 0.58, pitch: 0.34, key: '3d' }];
+  const wing = Array.from({ length: 9 }, (_, i) => v3(0, Math.cos((i * Math.PI) / 18), Math.sin((i * Math.PI) / 18)));
+  assert(bestPracticeView(arc(1), views).key === 'front' && bestPracticeView(null, views).key === 'front', '32a: a fold over the desk is seen from the front');
+  assert(bestPracticeView(wing, views).key === '3d', '32a: a wing raised towards the eye is seen from the side');
+  assert(bestPracticeView(arc(1), views, (p, view) => view.key === 'front').key === '3d', '32a: and so is a spot that paper lies over');
+
+  const deskCam = buildCamera(0, HAND_HOME_PITCH, 4.4), sheetPts = [v3(-1, -1, 0), v3(1, -1, 0), v3(1, 1, 0), v3(-1, 1, 0)];
+  const scrPts = sheetPts.map(p => projectPoint(worldToCamera(p, deskCam), W, H)), [xs, ys] = ['x', 'y'].map(c => scrPts.map(p => p[c]));
+  deskCam.paperItems = [{ origFace: { pts: sheetPts }, scrPts, minX: Math.min(...xs), maxX: Math.max(...xs), minY: Math.min(...ys), maxY: Math.max(...ys) }];
+  assert(isBehindPaper(v3(0.2, 0.1, -0.4), deskCam, W, H) && !isBehindPaper(v3(0.2, 0.1, 0.4), deskCam, W, H), '32a: a spot under the sheet is behind it, one above is not');
+  assert(!isBehindPaper(v3(0.2, 0.1, 0), deskCam, W, H) && !isBehindPaper(v3(1.6, 0.1, -0.4), deskCam, W, H), '32a: nor one on it or beside it');
 
   // 32b. pick3DCreaseAtPoint(..., { onlyUnfolded: true }) hits flat pre-creases & skips active folded hinges
   const tlFoldAndPre = compilePlanarTimeline({ width: 2, height: 2 }, [
@@ -6615,6 +6639,38 @@ console.log('\n=== 82. A flap turned over like a page lies flat right beside its
   assert(!there.blocked && turnsPage(base, crease(0), there.movingBase) && there.endState.faces.length === 4, '82b: right on the spine no sliver of paper is left standing between');
   assert(beside.endState.faces.length > 4, '82b: a hair beside it there would be');
   console.log('  [OK] Turned over on its own ridge');
+}
+
+console.log('\n=== 83. The library: its lines lie on the paper, and its heart is a heart ===');
+{
+  // 83a. In every step the lines to fold along are drawn where there is paper to fold
+  const isOn = (p, { pts }) => { const n = polyNormal(pts); return Math.abs(dot(sub(p, pts[0]), n)) < 0.05 && pts.every((a, i) => { const e = sub(pts[(i + 1) % pts.length], a), l = Math.hypot(e.x, e.y, e.z); return l < 1e-6 || dot(cross(e, sub(p, a)), n) / l > -0.05; }); };
+  let lines = 0;
+  for (const m of ORIGAMI_CATALOG.filter(q => typeof q.evaluate !== 'function')) {
+    const plan = compilePlanarTimeline(m.paper || { width: 2, height: 2 }, m.steps);
+    m.steps.forEach((step, i) => {
+      const { faces, guides = [] } = plan.evaluate(i, 0);
+      for (const [k, g] of guides.entries()) {
+        const [a, b] = g.span || [g.p1, g.p2], along = Array.from({ length: 21 }, (_, j) => add(a, scale(sub(b, a), (j + 0.5) / 21)));
+        const share = along.filter(p => faces.some(f => isOn(p, f))).length / 21;
+        assert(share >= (g.span ? 0.9 : 0.25), `83a: ${m.id}, step ${i + 1} (${step.type}), line ${k + 1} lies on the paper (${share.toFixed(2)})`);
+        lines++;
+      }
+    });
+  }
+  assert(lines > 100, `83a: all of them (${lines})`);
+
+  // 83b. Two round humps with a dip between them, a point below, and the coloured side out
+  const heart = ORIGAMI_CATALOG.find(m => m.id === 'model-heart'), { compiledSteps } = compilePlanarTimeline(heart.paper, heart.steps), { faces } = compiledSteps[compiledSteps.length - 1].endState;
+  const over = (x) => { const ys = faces.flatMap(({ pts }) => pts.flatMap((a, i) => { const b = pts[(i + 1) % pts.length]; return (a.x - x) * (b.x - x) > 0 ? [] : [Math.abs(b.x - a.x) < 1e-9 ? Math.max(a.y, b.y) : a.y + ((b.y - a.y) * (x - a.x)) / (b.x - a.x)]; })); return ys.length ? [Math.min(...ys), Math.max(...ys)] : null; };
+  const wide = Math.max(...faces.flatMap(f => f.pts.map(p => p.x))), xs = Array.from({ length: 41 }, (_, i) => (-1 + i / 20) * wide * 0.999), rim = xs.map(over), tall = Math.max(...rim.map(r => r[1])) - Math.min(...rim.map(r => r[0]));
+  assert(compiledSteps.every(c => !c.blocked) && rim.every((r, i) => Math.abs(r[0] - rim[40 - i][0]) < 1e-6 && Math.abs(r[1] - rim[40 - i][1]) < 1e-6), '83b: the heart can be folded, and is the same on both sides');
+  assert(rim[10][1] - rim[20][1] > 0.15 * tall && rim[10][1] > rim[1][1] + 0.05 * tall, `83b: a hump on either side of a dip (${[1, 10, 20].map(i => rim[i][1].toFixed(2)).join(', ')})`);
+  assert(rim.every((r, i) => i === 20 || r[0] > rim[20][0] + 0.02), '83b: it stands on its point');
+  const inFront = (x, y) => faces.filter(({ pts }) => new Set(pts.map((a, i) => { const b = pts[(i + 1) % pts.length]; return Math.sign((b.x - a.x) * (y - a.y) - (b.y - a.y) * (x - a.x)); })).size === 1).reduce((m, f) => (!m || f.layer > m.layer ? f : m), null);
+  const spots = xs.flatMap((x, i) => [0.1, 0.3, 0.5, 0.7, 0.9].map(k => [x * 0.97 + 1e-4, rim[i][0] + (rim[i][1] - rim[i][0]) * k])).map(([x, y]) => inFront(x, y)).filter(Boolean);
+  assert(spots.length > 150 && spots.every(f => polyNormal(f.pts).z > 0.9), `83b: and red all over (${spots.filter(f => polyNormal(f.pts).z < 0.9).length} of ${spots.length} spots are white)`);
+  console.log(`  [OK] ${lines} lines in the library lie on paper, and the heart has two humps`);
 }
 
 console.log(`\nSUMMARY: ${passed} passed, ${failed} failed`);

@@ -1,10 +1,10 @@
 // ============================================================================
 // practiceMode.js — Interactive Library Follow-Along ("따라 접기") Engine
-// Matches user-drawn fold lines against the current step's 3D guide lines
-// across all planar and kinematic origami models.
+// Finds what to fold in the current step of any planar or kinematic model, and reads
+// whether the hand carries the paper that moves, traces its line, or holds another place.
 // ============================================================================
 
-import { v3, worldToCamera, projectPoint } from './math3d.js';
+import { v3, sub, buildCamera, worldToCamera, projectPoint } from './math3d.js';
 
 /**
  * Extract the target 3D guide segment(s) for a given Library step.
@@ -36,6 +36,7 @@ export function extractStepPracticeGuides(model, stepIdx, compiledPlanar) {
         p1: v3(g.p1.x, g.p1.y, g.p1.z || 0),
         p2: v3(g.p2.x, g.p2.y, g.p2.z || 0),
         type: g.type || 'valley',
+        ...(g.span ? { span: g.span } : {}),
       });
     }
   }
@@ -219,81 +220,37 @@ export function extractPracticeCornerHint(frame, guides) {
 }
 
 /**
- * Evaluate whether a user's corner-drag gesture (dragA -> dragB in screen space)
- * folds along any active 3D practice guide (the perpendicular bisector of dragA->dragB
- * aligns with the projected guide line and moves toward/across the guide).
+ * What a hand is up to once it has set out by (dx, dy) on the screen: it carries the paper it holds ('carry'), runs along
+ * the dashed line it began beside ('trace'), or holds a place that stays where it is in this step ('astray').
+ * `line`: the way the dashed line runs that it began beside, or null; `offWay`: how far (deg) it sets out from the way the
+ * paper in the hand goes, or null when that does not move.
  */
-export function matchCornerDragToPracticeGuides(dragA, dragB, guides, cam, width, height) {
-  if (!dragA || !dragB || !cam || !Array.isArray(guides) || guides.length === 0) {
-    return { matched: false, score: 0, guideIndex: -1 };
-  }
-  const ddx = dragB.x - dragA.x;
-  const ddy = dragB.y - dragA.y;
-  const dLen = Math.hypot(ddx, ddy);
-  if (dLen < 24) return { matched: false, score: 0, guideIndex: -1 };
+export function practiceIntent(dx, dy, line, offWay) {
+  const long = Math.hypot(dx, dy) * (line ? Math.hypot(line.x, line.y) : 0);
+  const offLine = long > 1e-9 ? (Math.asin(Math.min(1, Math.abs(dx * line.y - dy * line.x) / long)) * 180) / Math.PI : 90;
+  if (offWay !== null && (offLine > 28 || offWay < 45)) return 'carry';
+  return offLine <= 40 ? 'trace' : 'astray';
+}
 
-  // Implied fold crease is perpendicular to the corner drag vector
-  const cux = -ddy / dLen;
-  const cuy = ddx / dLen;
-  const mid = { x: (dragA.x + dragB.x) * 0.5, y: (dragA.y + dragB.y) * 0.5 };
+/**
+ * The view a step is folded in, out of `views` = [{ yaw, pitch, … }]: the first one, unless from there hardly anything is
+ * seen to move along `path` (a wing that is raised towards the eye) or paper lies over the spot to be taken, see `isHidden(p, view)`.
+ */
+export function bestPracticeView(path, views, isHidden = () => false) {
+  if (!path || path.length < 2) return views[0];
+  const a = path[0], b = path[path.length - 1], way = sub(b, a), far = Math.hypot(way.x, way.y, way.z) || 1;
+  const rated = views.map((view) => {
+    const { right, up } = buildCamera(view.yaw, view.pitch, 1), [across, along] = [right, up].map(d => way.x * d.x + way.y * d.y + way.z * d.z);
+    return { view, k: (Math.hypot(across, along) / far) * (isHidden(a, view) ? 0.4 : 1) };
+  });
+  return rated[0].k >= 0.5 ? views[0] : rated.reduce((m, r) => (r.k > m.k + 0.08 ? r : m)).view;
+}
 
-  let bestScore = 0;
-  let bestIdx = -1;
-
-  for (let i = 0; i < guides.length; i++) {
-    const g = guides[i];
-    const c1 = worldToCamera(g.p1, cam);
-    const c2 = worldToCamera(g.p2, cam);
-    if (c1.z <= 0.1 || c2.z <= 0.1) continue;
-    const p1 = projectPoint(c1, width, height);
-    const p2 = projectPoint(c2, width, height);
-    const gdx = p2.x - p1.x;
-    const gdy = p2.y - p1.y;
-    const gLen = Math.hypot(gdx, gdy);
-    if (gLen < 14) continue;
-
-    if (g.type === 'action') {
-      if (dLen >= 34) {
-        return { matched: true, score: 0.85, guideIndex: i };
-      }
-      continue;
-    }
-
-    const gux = gdx / gLen;
-    const guy = gdy / gLen;
-    const nux = -guy;
-    const nuy = gux;
-
-    // 1. Implied crease direction must align with the target fold line
-    const cosAng = Math.abs(cux * gux + cuy * guy);
-    if (cosAng < 0.78) continue;
-
-    // 2. Drag must start off the guide line and move toward / across it
-    const sdA = (dragA.x - p1.x) * nux + (dragA.y - p1.y) * nuy;
-    const sdB = (dragB.x - p1.x) * nux + (dragB.y - p1.y) * nuy;
-    if (Math.abs(sdA) < 14) continue; // started right on the crease -> that's a trace stroke, not a corner drag
-    const movedToward = (sdA > 0 && sdB < sdA - 16) || (sdA < 0 && sdB > sdA + 16);
-    if (!movedToward) continue;
-
-    // 3. Drag midpoint should sit reasonably close to the projected fold guide
-    const dMid = Math.abs((mid.x - p1.x) * nux + (mid.y - p1.y) * nuy);
-    const maxTolPx = Math.max(46, Math.min(105, gLen * 0.40));
-    if (dMid > maxTolPx) continue;
-
-    const projMid = (mid.x - p1.x) * gux + (mid.y - p1.y) * guy;
-    if (projMid < -gLen * 0.28 || projMid > gLen * 1.28) continue;
-
-    const crossBonus = (sdA * sdB <= 0) ? 0.2 : 0.08;
-    const score = cosAng * 0.48 + Math.max(0, 1 - dMid / maxTolPx) * 0.34 + crossBonus;
-    if (score > bestScore) {
-      bestScore = score;
-      bestIdx = i;
-    }
-  }
-
-  return {
-    matched: bestIdx >= 0 && bestScore >= 0.50,
-    score: bestScore,
-    guideIndex: bestIdx,
-  };
+/** Does this way through space lead around behind the sheet, for an eye in the direction `toEye`? (What hung down and is raised comes to the front.) */
+export function leadsBehind(path, toEye) {
+  if (!path || path.length < 3) return false;
+  const near = path.map(p => p.x * toEye.x + p.y * toEye.y + (p.z || 0) * toEye.z), a = path[0], b = path[path.length - 1], first = near[0], last = near[path.length - 1];
+  const across = Math.hypot(b.x - a.x, b.y - a.y, (b.z || 0) - (a.z || 0));
+  const bulge = near.map((d, i) => d - first - ((last - first) * i) / (path.length - 1)).reduce((m, d) => (Math.abs(d) > Math.abs(m) ? d : m), 0);
+  return bulge < -0.12 * across && last - first < 0.55 * across; // (what goes down the sheet comes nearer to an eye before the desk, too)
 }
