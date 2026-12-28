@@ -6909,6 +6909,20 @@ export function initOrigamiStudio() {
           pocket = openPocket(base);
           if (!pocket) ({ got = got, pocket = null } = takeBothPlies());
         }
+        // At a tip in which all the paper ends a hand that goes on far beyond what the flap allows folds the whole of it
+        // over. (Not when the flap has gone over like a page: then it lies there, however far the hand swings on)
+        const isPageOver = () => {
+          const f = creaseTo(got.landing), { step } = (f && buildAt(f, f.radius)) || {};
+          return !!step && turnsPage(base, plainStep(step), compilePlanarStep(base, step).movingBase);
+        };
+        if (got.limited && !pocket && !picked && heldUV && !tilt && missBy(got) > farShort * 1.4 && paperAngleAt(base.faces, S) < 125 && !isPageOver()) {
+          const alone = got, own = state.dragSheets || [], { step } = buildAt(fold, fold.radius);
+          const all = compilePlanarStep(base, { ...plainStep(step), layerScope: 'all', heldUV: undefined, heldWith: undefined }).movingBase || [];
+          state.dragSheets = onePerSheet(base.faces, [...new Set(all)]).map(i => uvPolyCentroid(base.faces[i].uvs)).map(q => [q.u, q.v]);
+          got = reach();
+          if (got.limited) [got, state.dragSheets] = [alone, own];
+          else Object.assign(state, { dragTook: { all: state.dragSheets, own }, dragPlies: null });
+        }
         if (got.limited && !pocket) {
           if (isSnapped) {
             followFinger();
@@ -9239,6 +9253,11 @@ export function initOrigamiStudio() {
     const hp = handPending;
     const dx = x - hp.sx, dy = y - hp.sy;
     if (Math.hypot(dx, dy) < 7) return;
+    // Set down beside a ridge, farther off than one takes an edge, and drawn right across it: nobody rubs like that, it is to be folded over
+    if (!hp.grab && hp.ridges.length && !isRubMotion(hp.ridges, dx, dy, 0.5)) {
+      if (Math.hypot(dx, dy) < 12) return;
+      hp.grab = findHandGrab(hp.sx, hp.sy, w, h, { corner: 0, edge: withFinger() ? 40 : 30 });
+    }
     // A thumb on the edge close to a corner: which of the two it means shows in the way it pulls
     const nook = e.pointerType !== 'mouse' && hp.grab?.edge && !hp.chosen
       ? besideGrab(hp.sx, hp.sy, x, y, w, h, { corner: thumbReach().corner, edge: 0 }) : null;
@@ -13666,7 +13685,9 @@ export function initOrigamiStudio() {
 
   /** What the hand does in a step, for its picture on the sheet: the way the paper has still to go there, and in words. */
   function handInStep(i) {
-    const step = getActiveModel().steps[i], turns = foldsInTurn(step), frames = sampleHandFrames((k) => evaluateAtPos(i + (k * 0.999) / turns).faces, 20);
+    const step = getActiveModel().steps[i], turns = foldsInTurn(step);
+    if (step.type === 'cut') return null; // (the scrap beside the paper says it all)
+    const frames = sampleHandFrames((k) => evaluateAtPos(i + (k * 0.999) / turns).faces, 20);
     const carry = pickCarryCorner(frames, null, (f, faceIdx, j) => practiceSpotPath(frames, f, faceIdx, f.pts[j], f.uvs?.[j]));
     if (!carry) return null;
     const own = step.folds?.[0] || step, type = own.foldType || own.type, isPlain = /^(valley|mountain)$/.test(type);
