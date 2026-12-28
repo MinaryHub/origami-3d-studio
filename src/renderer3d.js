@@ -1842,10 +1842,10 @@ function drawHandModeCues(ctx, width, height, cam, cues, isDark, layerThick) {
     ctx.save();
     ctx.lineCap = 'round';
     for (const ridge of rubHint) {
-      const { s1, s2 } = ridge, from = along(ridge, 0), tip = along(ridge, go);
+      const [from, tip, to] = [0, go, 1].map(k => along(ridge, k));
       ctx.beginPath();
-      ctx.moveTo(s1.x, s1.y);
-      ctx.lineTo(s2.x, s2.y);
+      ctx.moveTo(from.x, from.y);
+      ctx.lineTo(to.x, to.y);
       ctx.setLineDash([2, 7]);
       ctx.lineWidth = 3;
       ctx.strokeStyle = 'rgba(207, 68, 54, 0.55)';

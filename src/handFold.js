@@ -490,10 +490,11 @@ export function readFlapPull({ home, ends, startX, startY, x, y, was = false, fo
 
 /**
  * A fold just made is still soft. Within this many px its flap only shifts, crease and all; pulled
- * back further it opens. `way`: how far on screen it is to where the flap would lie open.
+ * back further it opens. `way`: how far on screen it is to where the flap would lie open. `isLoose`: laid
+ * down where it lines up with nothing it is still looking for its place, until the hand comes near its old crease.
  */
-export function slideReach(way) {
-  return Math.min(36, way * 0.3);
+export function slideReach(way, isLoose = false) {
+  return isLoose ? way * 0.42 : Math.min(36, way * 0.3);
 }
 
 export const HAND_OPEN_REST_MS = 150;

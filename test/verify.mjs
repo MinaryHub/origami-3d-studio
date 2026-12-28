@@ -6458,5 +6458,22 @@ console.log('\n=== 79. Pleated to the end: the rest of the paper is folded on in
   console.log('  [OK] The rest is pleated in one go');
 }
 
+console.log('\n=== 80. Pulled back halfway: a fold that lined up with nothing is laid elsewhere ===');
+{
+  // The hand takes a fold laid by eye along until it comes near the crease; one that lay right only shifts a little
+  for (const way of [40, 90, 160, 300, 520]) {
+    const loose = slideReach(way, true), exact = slideReach(way);
+    assert(loose >= exact && loose < way / 2 && Math.abs(loose - way * 0.42) < 1e-9, `80a: ${way} px: ${loose.toFixed(1)} and ${exact.toFixed(1)}`);
+    // (let go there a flap that was being opened would fall back anyway)
+    assert(!carriesOver((loose - 0.5) / way) && carriesOver((loose + 0.5) / way), `80a: ${way} px: from there on it opens`);
+  }
+  // It says nothing about the paper itself
+  const ear = { type: 'valley', p1: [-0.4, -1.4], p2: [1.4, 0.4], side: -1, angleDeg: 180, layerScope: 'all' }, paper = { width: 2, height: 2 };
+  const [a, b] = [ear, { ...ear, loose: true }].map(step => compilePlanarTimeline(paper, [step]).finalState.faces);
+  assert(liesAlike(a, b), '80b: folded all the same');
+  assert(['en', 'ko'].every(lang => UI_STRINGS[lang].meantShift && UI_STRINGS[lang].meantElseTitles.shift && UI_STRINGS[lang].toastFellBack), '80c: the offer has a name');
+  console.log('  [OK] What was laid by eye is easily laid elsewhere');
+}
+
 console.log(`\nSUMMARY: ${passed} passed, ${failed} failed`);
 if (failed > 0) process.exit(1);
