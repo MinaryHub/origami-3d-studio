@@ -5889,6 +5889,18 @@ console.log('\nTest Group 72: A Hollow Model Is Blown Up Round');
     assert(top > 0.15 && crest.every(p => Math.abs(p.y) < 1e-6) && crest.some(p => Math.abs(p.x) > 0.1), `72h: turned by ${angleDeg}° it arches the same way`);
   }
 
+  // Two mouths, one on either side: what is even stays even, it does not open at one of them alone
+  const folded = (p1, p2, side, more) => ({ type: 'valley', foldDir: 'valley', p1, p2, side, angleDeg: 180, layerScope: 'all', ...more });
+  const cat = compilePlanarTimeline({ width: 2, height: 2 }, [{ type: 'rotate', angleDeg: 45 }, folded([1.45, 0], [-1.45, 0], 1), folded([-1.45, 1.077], [1.45, 1.077], 1),
+    folded([0.234, -0.062], [-2.261, 1.416], 1, { layerScope: 'top', targetLayer: -0.5, seedPoint: [-1.188, 0.086] }), folded([2.261, 1.416], [-0.234, -0.062], 1, { layerScope: 'top', targetLayer: -0.5, seedPoint: [1.188, 0.086] }), { type: 'flip', axis: 'y' }]);
+  const kabuto = ORIGAMI_CATALOG.find(q => q.id === 'model-kabuto'), helmet = compilePlanarTimeline(kabuto.paper, kabuto.steps.slice(0, 5));
+  for (const [name, { finalState: S, compiledSteps }] of Object.entries({ cat, helmet })) {
+    const puffed = compilePlanarStep(S, blow), spots = puffed.endState.faces.filter(f => f.ups).flatMap(f => f.pts), sides = [spots.filter(p => p.x < 0.01), spots.filter(p => p.x > -0.01)];
+    assert(compiledSteps.every(c => !c.blocked) && !puffed.blocked && Math.max(...spots.map(p => p.z)) > 0.12, `72i: there is room in the ${name}`);
+    const [left, right] = sides.map(half => ({ wide: Math.max(...half.map(p => Math.abs(p.x))), high: Math.max(...half.map(p => p.z)), top: Math.max(...half.map(p => p.y)), low: Math.min(...half.map(p => p.y)) }));
+    for (const key of Object.keys(left)) assert(Math.abs(left[key] - right[key]) < 0.012, `72i: the ${name} comes out the same on both sides (${key}: ${left[key].toFixed(3)}, ${right[key].toFixed(3)})`);
+  }
+
   // Painted half by half: first what is seen from inside, then sheet upon sheet
   for (const faces of [round.faces, over.faces]) {
     for (const [yaw, pitch] of [[0, -0.4], [0.7, -0.9], [-1.2, -0.6]]) {

@@ -131,6 +131,21 @@ function waysThrough({ hull }) {
   return { ways: ways.sort((a, b) => rank(b) - rank(a)), c };
 }
 
+/** The lines through its middle about which a room is even, mouths and all: [{ x, y }]. (Folded by hand it is so but roughly.) */
+function mirrorsOf({ hull, isHeld }, c) {
+  const n = hull.length, spots = hull.map(p => ({ x: p.x - c.x, y: p.y - c.y })), size = Math.max(...spots.map(p => Math.hypot(p.x, p.y))), mirrors = [];
+  for (let sum = 0; sum < n; sum++) {
+    const other = (i) => (sum - i + n) % n;
+    if (isHeld.some((held, i) => held !== isHeld[other(i + 1)])) continue; // (the side from this corner to the next one)
+    // Corner i falls on corner `other(i)`: the line that suits all of them best
+    let x = 0, y = 0;
+    spots.forEach((p, i) => { const q = spots[other(i)]; x += p.x * q.x - p.y * q.y; y += p.x * q.y + p.y * q.x; });
+    const turn = Math.atan2(y, x) / 2, d = { x: Math.cos(turn), y: Math.sin(turn) };
+    if (spots.every((p, i) => { const q = spots[other(i)], k = 2 * (p.x * d.x + p.y * d.y); return Math.hypot(k * d.x - p.x - q.x, k * d.y - p.y - q.y) < size * 0.08; })) mirrors.push(d);
+  }
+  return mirrors;
+}
+
 const STRIPS = 6, UP = v3(0, 0, 1);
 
 /** How high and how far apart an arc over `phi` stands, against half the width of the paper: { squeeze, crown }. */
@@ -329,13 +344,17 @@ function* blowUpRoom(faces, joints, room) {
     const { mean, most } = strainOf(wall, standAt(wall, 0.9));
     return { way, wall, bad: mean > 0.25 || most > 0.8 ? Infinity : mean + most * 0.05 + wall.shut * 0.5 + wall.rows.length * 0.004 };
   };
-  // The best way through is the one on which the paper has to give least, and that does not press the mouth shut
-  let best = { bad: Infinity };
+  // The best way through is the one on which the paper has to give least, and that does not press the mouth shut.
+  // But what is even on both sides stays even: a room with a mouth on either side does not open at one of them alone
+  const mirrors = mirrorsOf(room, c), isEven = (way) => mirrors.some(({ x, y }) => { const on = Math.abs(way.x * x + way.y * y); return on > 0.998 || on < 0.063; });
+  let best = { bad: Infinity }, even = best;
   for (const way of ways) {
     yield;
     const tried = tryWay(way);
     if (tried.bad < best.bad - 1e-6) best = tried;
+    if (tried.bad < even.bad - 1e-6 && isEven(way)) even = tried;
   }
+  if (even.bad < Infinity) best = even;
   if (best.bad === Infinity) return null;
   const { way, wall } = best, { across, rows } = wall;
   const spot = (s, t) => v3(c.x + across.x * s + way.x * t, c.y + across.y * s + way.y * t, 0);
