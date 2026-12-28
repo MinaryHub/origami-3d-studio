@@ -11,6 +11,12 @@ const turnsLeft = (uvs) => uvs.reduce((sum, p, i) => { const q = uvs[(i + 1) % u
 
 const FRONTS = new WeakMap(); // the sheets → { n, mid }
 
+/** Does a spot of the paper lie within this outline? */
+const isWithin = (ring, { u, v }) => ring.reduce((is, p, i) => {
+  const q = ring[(i + 1) % ring.length];
+  return (p.v > v) !== (q.v > v) && u < p.u + (q.u - p.u) * (v - p.v) / (q.v - p.v) ? !is : is;
+}, false);
+
 /** Where the front of a sheet looks, the side that was on top of the blank paper, and its middle: { n, mid }. */
 export function frontOfSheet(f) {
   let front = FRONTS.get(f);
@@ -64,9 +70,10 @@ function linesOfCreases(creases) {
  * it is bent there, or null where it lies open or no two sheets meet (a line that is only drawn on the paper).
  */
 function followCreases(faces, creases, found) {
-  const edges = [], least = foldedFrom(faces);
+  const edges = [], rings = [], least = foldedFrom(faces);
   for (const f of faces) {
     if (!f.uvs || f.uvs.length !== f.pts.length || f.uvs.length < 3) continue;
+    rings.push(f.uvs);
     const mid = f.uvs.reduce((m, q) => ({ u: m.u + q.u / f.uvs.length, v: m.v + q.v / f.uvs.length }), { u: 0, v: 0 });
     f.uvs.forEach((p, i) => edges.push({ f, mid, p, q: f.uvs[(i + 1) % f.uvs.length] }));
   }
@@ -86,6 +93,7 @@ function followCreases(faces, creases, found) {
       if (!run) continue;
       const near = over(beside, t), left = near.find(r => r.isLeft), right = near.find(r => !r.isLeft);
       if (!left !== !right) continue; // (the paper was cut off there)
+      if (!left && rings.length && !rings.some(ring => isWithin(ring, line.spot(t)))) continue; // (and there it was cut out)
       found(line, from, to, run.crease, left && right ? wayBetween(left.f, right.f, least) : null);
     }
   }

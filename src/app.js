@@ -1405,8 +1405,12 @@ export function initOrigamiStudio() {
 
   // How the eye keeps its place while the paper gets another shape: so much larger or smaller than it might be; and so far
   // aside, as a part of the paper's own half width or height (a sheet folded in half is looked at anew, but the first of two
-  // doors, or the first third of a letter, waits for the second one).
-  const EYE_KEEPS = { size: 1.42, aside: 0.62 };
+  // doors, or the first third of a letter, waits for the second one). But what a finger is to take hold of must not be tiny:
+  // paper that looks smaller than so many pixels is brought nearer at once.
+  const EYE_KEEPS = { size: 1.42, aside: 0.62, least: 200, small: 1.12 };
+
+  /** So much nearer than now may the eye go, and still stays: paper seen in the box `[x0, x1, y0, y1]` is large enough for the hand, or it is not. */
+  const mayGrow = ([x0, x1, y0, y1]) => (withFinger() && Math.max(x1 - x0, y1 - y0) < EYE_KEEPS.least ? EYE_KEEPS.small : EYE_KEEPS.size);
 
   /** Does paper that is seen in the box `[x0, x1, y0, y1]` lie far aside of the places where its middle might be (looked at anew, or as it was)? */
   function liesAside([x0, x1, y0, y1], ...places) {
@@ -1449,7 +1453,7 @@ export function initOrigamiStudio() {
     };
     // (from step to step the paper stays where it lies, see studioEyeRest())
     const way = [state.selectedId, w, h, stageShift.to, yaw.toFixed(3), pitch.toFixed(3), (spin || 0).toFixed(3)].join(), was = practiceEye;
-    if (was.way === way && was.distance < distance * EYE_KEEPS.size && was.distance > distance / EYE_KEEPS.size && !look(was.at, was.distance).isOut
+    if (was.way === way && was.distance < distance * mayGrow(asideOf(was)[0]) && was.distance > distance / EYE_KEEPS.size && !look(was.at, was.distance).isOut
       && !liesAside(...asideOf(was))) return (practiceEye = { ...was, key });
     for (let i = 0; i < 12; i++) {
       const { cam, past, isOut } = look(at, distance);
@@ -1551,7 +1555,8 @@ export function initOrigamiStudio() {
       .sort((a, b) => a.distance - b.distance)[0];
     if (kept?.way === way) {
       // (while pieces are cut off one after the other it need not come closer each time)
-      const size = Math.max(far, inBars.distance), isNear = kept.distance < size * (state.freeInteractMode === 'cut' ? 2 : EYE_KEEPS.size) && kept.distance > size / EYE_KEEPS.size;
+      const size = Math.max(far, inBars.distance), most = state.freeInteractMode === 'cut' ? 2 : mayGrow(look(kept.at, kept.distance, kept.shift).box);
+      const isNear = kept.distance < size * most && kept.distance > size / EYE_KEEPS.size;
       // What has come out beyond the stage or under a bar comes back in as the eye moves away a little, on the same spot
       for (let near = isNear ? kept.distance : size, i = 0; i < 4 && (near < size * 1.15 || (isNear && !i)); i++) {
         const { cam, low, free, left, right, box } = look(kept.at, near, kept.shift), { x, y } = projectPoint(worldToCamera(kept.at, cam), w, h), [x0, x1, y0, y1] = box;
@@ -6074,10 +6079,14 @@ export function initOrigamiStudio() {
       const clean = ang?.kind === 1 ? null : ang, aside = ang ? sub(X, lockToDir(X, ang.dir)) : null;
       const byAngle = ang ? snapDoubt(clean ? 'clean' : 'tip', Math.hypot(aside.x, aside.y) * landScale, tremor) : Infinity, straight = clean ? Infinity : byAngle;
       const turnsTip = (q) => !(Math.abs(dot(creaseFromTip(S, v3(q.x, q.y, 0))?.dir || ang.dir, ang.dir)) > Math.cos((1.2 * Math.PI) / 180));
+      // A corner that is led back along its own middle is to be folded evenly: one of its edges alone lines up with something only if the
+      // hand is taken aside to that place
+      const isEven = clean && tip !== null && Math.abs(clean.dir.x * Math.cos(tip) + clean.dir.y * Math.sin(tip)) < 0.02;
+      const evenly = isEven ? snapDoubt('even', Math.hypot(aside.x, aside.y) * landScale, tremor) : Infinity, isLopsided = (tg) => ['edge', 'center', 'third', 'half', 'slant'].includes(tg.kind) && !tg.whole && !tg.isTwin;
       const idOf = (tg) => snapIdOf(kindOf(tg), tg.x, tg.y);
       const align = findAlignTarget(px, py, w, h, snapRadius, tremor, clean, aside ? Math.hypot(aside.x, aside.y) * landScale : 0, tg => idOf(tg) === state.lastSnapId,
         (tg, doubt) => !without.includes(idOf(tg)) && isNudge(creaseFromTip(S, v3(tg.x, tg.y, 0)), false, idOf(tg), turnRoom * (tg.isTwin ? 1.5 : 1))
-          && !(straight < doubt && turnsTip(tg)));
+          && !(straight < doubt && turnsTip(tg)) && !(evenly < doubt && isLopsided(tg) && turnsTip(tg)));
       const aim = { ang, target: null, line: null, doubt: Infinity, byAngle };
       for (const { sp, d } of points) {
         // While the hand aims at a clean angle, a point that would turn the crease has to be hit squarely
@@ -9435,7 +9444,7 @@ export function initOrigamiStudio() {
         canvas.style.cursor = 'grabbing';
         return;
       }
-    }
+    } else if (state.autoOrbit) leaveCamPreset();
 
     // Following along: the paper that moves in this step goes with the hand
     if (state.mode === 'library' && state.practice.active && lastCam && state.practice.animatingTo === null) {

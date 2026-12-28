@@ -62,10 +62,9 @@ const frameOf = (spots) => ({ x0: Math.min(...spots.map(p => p.x)), x1: Math.max
 export function picturesOfWays(ways, { isBack = false, spin = 0, front = '#ffffff', back = '#ffffff', width = 46, height = 36 } = {}) {
   const seen = ways.map(({ faces, moved }) => { const pieces = seenFrom(faces, { isBack, spin }); return pieces.map(q => ({ ...q, isMoved: moved.has(q.f) })); });
   const pieces = seen.flat(), all = frameOf(pieces.flatMap(q => q.spots)), hot = pieces.filter(q => q.isMoved), near = hot.length ? frameOf(hot.flatMap(q => q.spots)) : all;
-  // The flap with some paper around it, but never so near that one no longer knows where that is
-  const whole = Math.max(all.x1 - all.x0, ((all.y1 - all.y0) * width) / height) * 1.14;
-  let wide = Math.max((near.x1 - near.x0) * 1.35, ((near.y1 - near.y0) * 1.35 * width) / height, whole * 0.45);
-  if (wide > whole * 0.8) wide = whole;
+  // The whole paper, by which one knows it again. Only where a small part of it moves does the picture come nearer
+  const widthOf = (b, room) => Math.max(b.x1 - b.x0, ((b.y1 - b.y0) * width) / height) * room;
+  const whole = widthOf(all, 1.14), wide = widthOf(near, 1.35) < whole * 0.3 ? whole * 0.62 : whole;
   const middle = (a, b, from, to, room) => (to - from < room ? (from + to) / 2 : Math.max(from + room / 2, Math.min(to - room / 2, (a + b) / 2)));
   const edge = wide * 0.06, x = middle(near.x0, near.x1, all.x0 - edge, all.x1 + edge, wide), y = middle(near.y0, near.y1, all.y0 - edge, all.y1 + edge, (wide * height) / width);
   const k = width / wide, at = (p) => `${((p.x - x) * k + width / 2).toFixed(1)} ${((p.y - y) * k + height / 2).toFixed(1)}`;

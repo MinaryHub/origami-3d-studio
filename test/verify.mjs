@@ -7339,5 +7339,20 @@ console.log('--- Testing 90: Paper in half, and in half again ---');
   console.log('  [OK] No stray lines while the scissors are at work');
 }
 
+{
+  console.log('\n--- 99. What was cut out of the paper takes its creases along ---');
+  const half = { type: 'valley', side: -1, angleDeg: 180, layerScope: 'all' }, quarter = [{ ...half, p1: [0, -1], p2: [0, 1] }, { ...half, p1: [-1, 0], p2: [1, 0] }];
+  const lies = (steps) => compilePlanarTimeline({ width: 2, height: 2 }, steps).finalState, within = (ring, u, v) => ring.reduce((is, p, i) => { const q = ring[(i + 1) % ring.length]; return (p.v > v) !== (q.v > v) && u < p.u + (q.u - p.u) * (v - p.v) / (q.v - p.v) ? !is : is; }, false);
+  const whole = countCreases(creasePatternOf(lies(quarter)));
+  assert(whole.valleys === 2 && whole.mountains === 1 && whole.flats === 0, `99a: a sheet folded in quarters has a long valley, a short one and a mountain (${JSON.stringify(whole)})`);
+  const point = lies([...quarter, { type: 'cut', lines: [[[-0.5, 0], [0, 0.4]]], isOther: false }]), cutOut = creasePatternOf(point);
+  const { flats, valleys, mountains } = countCreases(cutOut);
+  assert(point.faces.length > 4 || point.cutMasks?.length, '99b: the corner in the middle was snipped off');
+  assert(flats === 0 && valleys === 3 && mountains === 1, `99b: no line is left in the hole, and none turns into one that was opened again (${valleys} ${mountains} ${flats})`);
+  assert(cutOut.every(c => [0.02, 0.5, 0.98].every(t => { const u = c.u1 + (c.u2 - c.u1) * t, v = c.v1 + (c.v2 - c.v1) * t; return [[0, 0], [3e-3, 0], [-3e-3, 0], [0, 3e-3], [0, -3e-3]].some(([du, dv]) => point.faces.some(f => within(f.uvs, u + du, v + dv))); })), '99c: every crease lies on paper that is still there');
+  const open = countCreases(creasePatternOf(lies([...quarter, { type: 'unfoldAll' }])));
+  assert(open.flats > 0 && !open.valleys && !open.mountains, `99d: creases of paper opened again are kept (${JSON.stringify(open)})`);
+}
+
 console.log(`\nSUMMARY: ${passed} passed, ${failed} failed`);
 if (failed > 0) process.exit(1);
