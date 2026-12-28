@@ -918,10 +918,9 @@ export function placeBesidePaper(sheets, { w, h }, at, { left, right, top, botto
 }
 
 /**
- * Topological plane-aware painter's sort (back-to-front).
- * Uses exact 2D SAT overlap filtering + parallel-layer priority + camera-space plane tests.
+ * A crease is a line on paper: what of s1-s2 runs over the sheets drawn, and a little beyond. Or all along the `span`
+ * that is folded, whatever part of it s1 and s2 stand for.
  */
-/** A crease is a line on paper: what of s1-s2 runs over the sheets drawn, or over the `span` that is folded, and a little beyond. */
 export function lineOverSheets(s1, s2, sheets, beyond = 12, span = null) {
   const dx = s2.x - s1.x, dy = s2.y - s1.y, L = Math.hypot(dx, dy);
   let lo = 1, hi = 0;
@@ -942,7 +941,8 @@ export function lineOverSheets(s1, s2, sheets, beyond = 12, span = null) {
   }
   if (hi <= lo) return [s1, s2];
   const at = (k) => ({ x: s1.x + dx * k, y: s1.y + dy * k });
-  return [at(Math.max(0, lo - beyond / L)), at(Math.min(1, hi + beyond / L))];
+  const [from, to] = [lo - beyond / L, hi + beyond / L];
+  return span ? [at(from), at(to)] : [at(Math.max(0, from)), at(Math.min(1, to))];
 }
 
 // Corners of the overlap found last: x, y, x, y … (one picture asks for thousands of them, so nothing is made for each)
@@ -1030,6 +1030,10 @@ export function firstRing(nodes, next, done) {
 /** Two pieces of round paper that can be painted as one sheet, with one shadow. */
 const isOneSheet = (a, b) => Math.round(a.layerKey * 10) === Math.round(b.layerKey * 10) && a.frontFacing === b.frontFacing && a.isInner === b.isInner;
 
+/**
+ * Topological plane-aware painter's sort (back-to-front).
+ * Uses exact 2D SAT overlap filtering + parallel-layer priority + camera-space plane tests.
+ */
 function sortFacesBackToFront(items, view = null) {
   const n = items.length;
   if (n <= 1) return items;
@@ -1069,6 +1073,15 @@ function sortFacesBackToFront(items, view = null) {
     }
     return over ? 1 : under ? -1 : 0; // strictly in front (camera side), strictly behind, coplanar
   };
+
+  // Where a bend turns away from the eye the next strip lies before or behind the last, even if both are mere lines there
+  items.forEach((it, i) => {
+    const last = it.bendsFrom;
+    if (!last || last.frontFacing === it.frontFacing || it.foldPts.filter(p => last.foldPts.some(q => dist(p, q) < 1e-6)).length < 2) return;
+    const side = planeSide(it.foldPts, last.foldPts[0], last.foldNormal);
+    if (side === 1) before(items.indexOf(last), i);
+    if (side === -1) before(i, items.indexOf(last));
+  });
 
   const stackTol = Math.max(0.022, view?.stackTol || 0.022);
   const mainSide = (pts, planeOrig, planeN) => {
@@ -1865,14 +1878,13 @@ function drawHandModeCues(ctx, width, height, cam, cues, isDark, layerThick) {
     ctx.restore();
   }
 
-  // Ridge that is still springy: a fingertip slides along it to show what to do.
-  // It keeps off the ends: there the corners are, and who takes hold of one folds it
+  // Ridge that is still springy: a fingertip slides along it, from end to end, to show what to do
   if (rubHint && rubHint.length && !hoverEdge) {
     const cyc = (clock / 2.6) % 1;
     const go = Math.max(0, Math.min(1, (cyc - 0.12) / 0.6));
     const fade = Math.min(1, cyc / 0.1) * Math.min(1, Math.max(0, (0.92 - cyc) / 0.14));
     const along = ({ s1, s2 }, k) => {
-      const off = Math.min(0.24, 44 / (Math.hypot(s2.x - s1.x, s2.y - s1.y) || 1)), q = off + (1 - 2 * off) * k;
+      const off = Math.min(0.1, 12 / (Math.hypot(s2.x - s1.x, s2.y - s1.y) || 1)), q = off + (1 - 2 * off) * k;
       return { x: s1.x + (s2.x - s1.x) * q, y: s1.y + (s2.y - s1.y) * q };
     };
     ctx.save();
@@ -2141,7 +2153,9 @@ function drawPaper(ctx, width, height, cam, frameData, options) {
       if (z > wzMax) wzMax = z;
     }
 
+    const last = renderItems[renderItems.length - 1];
     renderItems.push({
+      bendsFrom: f.bent && last?.origFace.bent ? last : null, // (the pieces of a bent sheet come one after the other)
       worldPts,
       worldNormal: normal,
       camFacingWorldNormal: nCam,
@@ -3648,8 +3662,13 @@ function drawGuideLine(ctx, s1, s2, isMountain, isDark) {
 }
 
 /** The way a spot of the paper goes: dashes, faint dots where it runs behind the paper, an arrowhead and a ring where it is put down. */
-function drawCarryRoute(ctx, route, isDark, alpha = 1) {
-  const last = route.length - 1, sTo = route[last];
+function drawCarryRoute(ctx, whole, isDark, alpha = 1, isAgain = false) {
+  const sTo = whole[whole.length - 1], off = (q) => Math.hypot(q.x - sTo.x, q.y - sTo.y), HEAD = 14;
+  // (the line goes as far as the arrowhead)
+  let cut = whole.length - 1;
+  while (cut > 0 && off(whole[cut]) < HEAD) cut--;
+  const a = whole[cut], b = whole[cut + 1] || a, k = off(a) > off(b) ? Math.min(1, Math.max(0, (off(a) - HEAD) / (off(a) - off(b)))) : 0;
+  const route = [...whole.slice(0, cut + 1), { x: a.x + (b.x - a.x) * k, y: a.y + (b.y - a.y) * k, behind: b.behind }], last = route.length - 1;
   ctx.save();
   ctx.lineJoin = 'round';
   ctx.lineCap = 'round';
@@ -3659,7 +3678,9 @@ function drawCarryRoute(ctx, route, isDark, alpha = 1) {
     while (j < last && route[j + 1].behind === behind) j++;
     const strokeRun = () => {
       ctx.beginPath();
-      for (let k = i; k <= j; k++) (k > i ? ctx.lineTo(route[k].x, route[k].y) : ctx.moveTo(route[k].x, route[k].y));
+      ctx.moveTo(route[i].x, route[i].y);
+      for (let k = i + 1; k < j; k++) ctx.quadraticCurveTo(route[k].x, route[k].y, (route[k].x + route[k + 1].x) / 2, (route[k].y + route[k + 1].y) / 2);
+      ctx.lineTo(route[j].x, route[j].y);
       ctx.stroke();
     };
     // Soft contrast halo so the way reads clearly even over red paper
@@ -3679,13 +3700,15 @@ function drawCarryRoute(ctx, route, isDark, alpha = 1) {
   ctx.globalAlpha = alpha * (sTo.behind ? 0.6 : 1);
 
   // Directional arrowhead pointing into the landing ring (paper may swing a little too far and settle back)
-  let from = last;
-  while (from > 0 && Math.hypot(route[from].x - sTo.x, route[from].y - sTo.y) < 20) from--;
-  const tx = sTo.x - route[from].x, ty = sTo.y - route[from].y;
-  const tLen = Math.hypot(tx, ty);
-  if (tLen > 1) {
+  const drawHead = (way, gap) => {
+    const to = way[way.length - 1];
+    let from = way.length - 1;
+    while (from > 0 && Math.hypot(way[from].x - to.x, way[from].y - to.y) < 20) from--;
+    const tx = to.x - way[from].x, ty = to.y - way[from].y;
+    const tLen = Math.hypot(tx, ty);
+    if (tLen < 1) return;
     const tux = tx / tLen, tuy = ty / tLen;
-    const tipX = sTo.x - tux * 8, tipY = sTo.y - tuy * 8;
+    const tipX = to.x - tux * gap, tipY = to.y - tuy * gap;
     ctx.beginPath();
     ctx.moveTo(tipX, tipY);
     ctx.lineTo(tipX - tux * 8 + tuy * 5, tipY - tuy * 8 - tux * 5);
@@ -3696,7 +3719,9 @@ function drawCarryRoute(ctx, route, isDark, alpha = 1) {
     ctx.strokeStyle = '#ffffff';
     ctx.lineWidth = 1.1;
     ctx.stroke();
-  }
+  };
+  drawHead(whole, 8);
+  if (isAgain) drawHead([...whole].reverse(), -6); // (and back it goes)
 
   // Target landing ring
   ctx.beginPath();
@@ -3714,14 +3739,14 @@ function drawCarryRoute(ctx, route, isDark, alpha = 1) {
 }
 
 function drawPracticeOverlay(ctx, width, height, cam, practice, isDark, viewSideZ = 1) {
-  const { guides = [], cornerHint = null, strokeStart = null, strokeEnd = null, matched = false, pulsePhase = 0, label = '', called = Infinity, ahead = null } = practice;
+  const { guides = [], cornerHint = null, strokeStart = null, strokeEnd = null, matched = false, pulsePhase = 0, label = '', called = Infinity, ahead = null, isAgain = false } = practice;
   ctx.save();
   const pulse = 0.5 + 0.5 * Math.sin(pulsePhase * 4.5);
   const onScreen = (p) => ({ ...projectPoint(worldToCamera(p, cam), width, height), behind: isBehindPaper(p, cam, width, height) });
 
   // In the hand: only what is left of the way, and where it ends
   if (ahead) {
-    if (ahead.length > 1) drawCarryRoute(ctx, ahead.map(onScreen), isDark, 0.8);
+    if (ahead.length > 1) drawCarryRoute(ctx, ahead.map(onScreen), isDark, 0.8, isAgain);
     ctx.restore();
     return;
   }

@@ -1,17 +1,20 @@
 import fs from 'fs';
 import { ORIGAMI_CATALOG } from '../src/kinematicModels.js';
 import { compilePlanarTimeline, blowsUp, comesOutOver, sheetsGoneAlong, turnsPage, bodyBehind, sheetsEndingAt, tipOfGrip, compactLayers, computeSnapPoints, computeAngleBisectorTargets, getScaleTicks, analyzeLineFoldSides, compilePlanarStep, foldWithPile, seekPairVariants, createInitialPaper, estimateBendRadius, bendTipOffset, paperAreaBySide, suggestGrabLayer, analyzeGrabPoint, findUnfoldTargetForUV,
-  findHeldFace, reachPinchedPaper, limitFoldReach, sheetsLiftedWith, twinGap, sheetsBoundTo, paperPassesThroughItself, coversStandingFlap, stackOrderBroken, listSheetsAt, sheetAndCovers, withoutStep, foldedLast, stepsWithout, stepsWith, sheetsOverlap, isFlatPaper,
+  findHeldFace, reachPinchedPaper, limitFoldReach, sheetsLiftedWith, twinGap, sheetsBoundTo, paperPassesThroughItself, coversStandingFlap, stackOrderBroken, listSheetsAt, sheetAndCovers, withoutStep, foldedLast, stepsWithout, stepsWith, asSavedThen, sheetsOverlap, isFlatPaper,
   bodiesAtTip, bodiesBeside, closeStackRules, foldVariants, ridgesOfSheet, sheetsOverRidge, wanderingCreases, tipAxis, otherPlies, endOfBox, repeatBehind, flapBehind, pleatOn, foldsInTurn } from '../src/planarEngine.js';
 import { localizeModel } from '../src/i18n.js';
 import { GifEncoder, buildGifWorkerSource } from '../src/gifEncoder.js';
 import { analyzeCreasePatternKawasaki, checkFlatFoldable, buildFoldFileObject, parseFoldFileText, hitTestCrease2D } from '../src/origamiAnalysis.js';
 import { creasePatternOf, countCreases } from '../src/creasePattern.js';
-import { v3, add, scale, norm, dist, polyNormal, polyCentroid, polyArea3D, convexOutline, dot, sub, cross, rotationAbout, rotateAroundAxis, buildCamera, worldToCamera, projectPoint, screenToPlane, turnFlat } from '../src/math3d.js';
-import { encodeWorkShareHash, decodeWorkShareHash, parseWorkJsonText, undoDepth } from '../src/studioStorage.js';
+import { v3, add, scale, lerp3, norm, dist, polyNormal, polyCentroid, polyArea3D, convexOutline, dot, sub, cross, rotationAbout, rotateAroundAxis, buildCamera, worldToCamera, projectPoint, screenToPlane, turnFlat } from '../src/math3d.js';
+import {
+  encodeWorkShareHash, decodeWorkShareHash, parseWorkJsonText, undoDepth, saveDraftToStorage, loadDraftFromStorage, saveOwnPaper, loadOwnPaper,
+  loadGalleryWorks, saveWorkToGallery, deleteWorkFromGallery, isInGallery, foldsAreSame, nameInGallery, renameInGallery,
+} from '../src/studioStorage.js';
 import { squeezeJs, squeezeCss } from '../tools/squeeze.js';
 import { createPaperAudio } from '../src/paperAudio.js';
-import { buildCreasePatternSvg, renderInstructionSheetCanvas } from '../src/studioExporters.js';
+import { buildCreasePatternSvg, renderInstructionSheetCanvas, isCreasedOnly, sheetMoment } from '../src/studioExporters.js';
 import { evenness } from '../src/bag.js';
 import { outcomeOf, picturesOfWays } from '../src/foldPictures.js';
 import { mouthOpen, mouthOf, mouthPulled, mouthBetween, pocketsAtRest } from '../src/pockets.js';
@@ -32,7 +35,7 @@ import {
   trackHandRest, thirdLineAlong, middlesAlong, cornerHalves, slantLandings, mirrorLines, halvingSpots, landingsOnMiddle, halfBeside, twinCreases, slideReach, swingUnderHand,
   layOnTable, twinsOnSheet, hingeOfArc, endUnderHand, withoutDrift, wayOfCorner, askewOfSwing, widthAt,
   trackStillness, thinkAgain, HAND_AGAIN_MS, asksWhereStill, standsAbove, HAND_BACK_REST_MS, HAND_BACK_STAY_MS, HAND_BACK_STOP_MS, HAND_BACK_SURE_MS, HAND_BACK_STAND_MS, HAND_STAND_MS, wholeEdgeLandings, showsBeside,
-  paperAngleAt, goesOnBehind, pushOver, tookAim
+  paperAngleAt, goesOnBehind, pushOver, tookAim, restsOnDesk, carryInWords,
 } from '../src/handFold.js';
 import { UI_STRINGS } from '../src/i18n.js';
 
@@ -430,8 +433,9 @@ console.log('\n=== 7. Verifying Double-Sided Folding (Front vs Back, Back Pleat,
     { type: 'precrease', foldDir: 'mountain', creaseType: 'mountain', p1: [0, -1], p2: [0, 1], side: -1 },
   ]);
   const preSwingZs = tlBackPre.evaluate(0, 0.24).faces.flatMap(f => f.pts.map(p => p.z));
-  const prePeakZs = tlBackPre.evaluate(0, 0.5).faces.flatMap(f => f.pts.map(p => p.z));
-  assert(Math.min(...preSwingZs) < -0.7 && Math.min(...prePeakZs) < -0.35, 'Back-side pre-crease folds into -Z');
+  const prePeak = tlBackPre.evaluate(0, 0.5).faces, [over, under] = [true, false].map(isOver => prePeak.find(f => !!f.moving === isOver));
+  assert(Math.min(...preSwingZs) < -0.7, 'Back-side pre-crease folds into -Z');
+  assert(prePeak.every(f => f.pts.every(p => Math.abs(p.z) < 1e-6)) && over.layer < under.layer, 'Back-side pre-crease is folded right over, it lies flat behind the sheet for a moment');
   assert(tlBackPre.finalState.creases[0]?.type === 'mountain', 'Back-side pre-crease leaves mountain crease');
 
   // 4. Back Layer only ('bottom') after stacking 2 layers
@@ -2152,13 +2156,61 @@ console.log('\n=== 29. Paper Boat & Paper Crane Complete Free-Fold Techniques (v
       assert(err < 1e-4, `29d: model-boat pocketOpen step ${poIdx} t=${t} rigid isometric (err=${err.toFixed(6)})`);
     }
   }
-  const boatZs = tlBoat.finalState.faces.flatMap(f => f.pts.map(p => p.z || 0));
-  assert(Math.max(...boatZs) - Math.min(...boatZs) > 0.65, `29d: model-boat hull opens wide in 3D (zSpan=${(Math.max(...boatZs) - Math.min(...boatZs)).toFixed(3)})`);
-  const centerZs = tlBoat.finalState.faces.flatMap(f => f.pts.filter(p => Math.abs(p.x) < 0.05).map(p => p.z || 0));
-  assert(Math.max(...centerZs) - Math.min(...centerZs) > 0.60, `29d: model-boat hull is widest at center beam (not pinched waist; centerZSpan=${(Math.max(...centerZs) - Math.min(...centerZs)).toFixed(3)})`);
-  const boatEnd = Math.max(...tlBoat.finalState.faces.flatMap(f => f.pts.map(p => Math.abs(p.x))));
-  const tipZs = tlBoat.finalState.faces.flatMap(f => f.pts.filter(p => Math.abs(p.x) > boatEnd - 0.05).map(p => Math.abs(p.z || 0)));
-  assert(tipZs.length > 0 && Math.max(...tipZs) < 1e-3, '29d: model-boat bow and stern taper to crisp points on z=0');
+  // How wide a boat is, across its hull, at some places on the way from the middle to the tip
+  const beamsOf = (faces, places) => {
+    const end = Math.max(...faces.flatMap(f => f.pts.map(p => Math.abs(p.x)))), at = places.map(q => q * end);
+    return at.map(x => {
+      const zs = faces.flatMap(f => f.pts.flatMap((p, i) => { const q = f.pts[(i + 1) % f.pts.length], t = (x - p.x) / (q.x - p.x); return t >= 0 && t <= 1 ? [p.z + (q.z - p.z) * t] : []; }));
+      return Math.max(...zs) - Math.min(...zs);
+    });
+  };
+  // Pulling it open stretches nothing, tears nothing and takes no sheet through another
+  const isRealBoat = (tl, k, paper, name) => {
+    for (const e of [0, 0.02, 0.1, 0.2, 0.28, 0.3, 0.32, 0.4, 0.55, 0.7, 0.85, 1]) {
+      const { faces } = tl.evaluate(k, e, { progress: e, bend: false }), err = maxEdgeErr(faces, paper.width, paper.height), at = new Map();
+      assert(err < 1e-9, `29d: ${name}: every edge keeps its length at ${e} (off by ${err})`);
+      const apart = Math.max(...faces.flatMap(f => f.uvs.map((q, i) => { const key = `${q.u.toFixed(4)},${q.v.toFixed(4)}`, was = at.get(key); at.set(key, was || f.pts[i]); return was ? dist(was, f.pts[i]) : 0; })));
+      assert(apart < 1e-3, `29d: ${name}: the paper is in one piece at ${e} (${apart})`);
+      assert(e === 0 || !paperPassesThroughItself(faces), `29d: ${name}: no paper through paper at ${e}`);
+    }
+    const { faces } = tl.compiledSteps[k].endState, [tip, bow, waist, middle] = beamsOf(faces, [0.999, 0.6, 0.25, 0.001]);
+    assert(tip < 0.01 && bow > 0.15 && waist > bow + 0.1 && middle > bow + 0.05 && waist > 0.5, `29d: ${name}: pointed at both ends, wide in the middle (${[tip, bow, waist, middle].map(v => v.toFixed(3))})`);
+    const [low, high] = [Math.min(...faces.flatMap(f => f.pts.map(p => p.y))), Math.max(...faces.flatMap(f => f.pts.map(p => p.y)))], end = faces.flatMap(f => f.pts).reduce((a, p) => (p.x > a.x ? p : a));
+    assert(end.y > low + 0.2 * (high - low) && end.y < low + 0.6 * (high - low), `29d: ${name}: its tips are raised, the sail stands above them`);
+  };
+  const boatStep = boatModel.steps.findIndex(q => q.mode === 'boatHull');
+  isRealBoat(tlBoat, boatStep, boatModel.paper, 'model-boat');
+  // Turned on the desk or turned over before: the same boat
+  const boatAlone = (more) => { const tl = compilePlanarTimeline(boatModel.paper, [...boatModel.steps.slice(0, boatStep), ...more, boatModel.steps[boatStep]]), k = boatStep + more.length; return { tl, k, st: tl.compiledSteps[k] }; };
+  const spreadOf = (faces) => { const pts = faces.flatMap(f => f.pts); let far = 0; for (const p of pts) for (const q of pts) far = Math.max(far, dist(p, q)); return far; };
+  for (const more of [[{ type: 'flip', axis: 'y' }], [{ type: 'rotate', angleDeg: 90 }], [{ type: 'rotate', angleDeg: 45 }, { type: 'flip', axis: 'y' }], [{ type: 'rotate', angleDeg: -135 }]]) {
+    const { tl, k, st } = boatAlone(more), name = more.map(q => q.type + (q.angleDeg || '')).join(' + ');
+    assert(!st.blocked && maxEdgeErr(tl.evaluate(k, 0.5, { progress: 0.5, bend: false }).faces, boatModel.paper.width, boatModel.paper.height) < 1e-9, `29d: after ${name} it is still a boat`);
+    assert(Math.abs(spreadOf(st.endState.faces) - spreadOf(tlBoat.finalState.faces)) < 1e-6, `29d: after ${name} it is as long as ever`);
+  }
+  // The boat a hand folds from a letter-like sheet: the ends of its brims stick out beside the hat. When the hat is opened, each
+  // brim stays on the outside of the sheet it was turned up on
+  const a4 = { width: 1.6817, height: 2.3785 }, up = (p1, p2, heldUV, more = {}) => ({ type: 'valley', foldDir: 'valley', p1, p2, side: 1, angleDeg: 180, heldUV, layerScope: 'top', ...more });
+  const byHand = [
+    up([-1.45, 0], [1.45, 0], [0.5, 0.985], { layerScope: 'all' }),
+    up([-0.41702756, 0.41702756], [1.25787756, -1.25787756], [0.985, 0.5075], { targetLayer: 0.5, seedPoint: [0.7063, -0.0951], heldWith: [[0.5, 0.25]] }),
+    up([-1.25787756, -1.25787756], [0.41702756, 0.41702756], [0.015, 0.50812113], { targetLayer: -0.5, seedPoint: [-0.7063, -0.103], heldWith: [[0.5, 0.2293]] }),
+    up([1.18433676, -0.84085], [-1.18433676, -0.84085], [0.5, 0.99524225], { targetLayer: -0.5, seedPoint: [0, -1.1289] }),
+    { type: 'flip', axis: 'y' },
+    up([1.18433676, -0.84085], [-1.18433676, -0.84085], [0.5, 0.00475775], { layerScope: 'all', pile: true }),
+    { type: 'pocketOpen' },
+    up([0.9669775, -0.59457074], [-0.9669775, -0.59457074], [0.9925, 0.85571831], { targetLayer: 4.5, seedPoint: [-0.0279, -1.1219] }),
+    { type: 'flip', axis: 'y' },
+    up([0.9669775, -0.59457074], [-0.9669775, -0.59457074], [0.0075, 0.85571831], { targetLayer: 6.5, seedPoint: [0.0279, -1.1219] }),
+    { type: 'pocketOpen' },
+    { type: 'shape3d', mode: 'boatHull' },
+  ], tlHand = compilePlanarTimeline(a4, byHand);
+  byHand.forEach((q, k) => assert(!tlHand.compiledSteps[k].blocked, `29d: by hand: step ${k + 1} (${q.type}) is possible (${tlHand.compiledSteps[k].blocked})`));
+  const rimV = 0.5 - a4.width / a4.height / 2, isBrim = (f) => f.uvs.every(q => q.v < rimV + 1e-6) || f.uvs.every(q => q.v > 1 - rimV - 1e-6);
+  const openedHat = tlHand.compiledSteps[6].endState.faces, isFarther = (f, g) => (f.layer > 0 ? f.layer > g.layer : f.layer < g.layer);
+  const brimPairs = openedHat.filter(isBrim).flatMap(f => openedHat.filter(g => !isBrim(g) && f.layer * g.layer > 0 && sheetsOverlap(f.pts, g.pts)).map(g => [f, g]));
+  assert(brimPairs.length >= 8 && brimPairs.every(([f, g]) => isFarther(f, g)), `29d: by hand: the brims of the opened hat stay outside (${brimPairs.length} places)`);
+  isRealBoat(tlHand, 11, a4, 'a boat folded by hand');
 
   // 29e. shape3d/pocketOpen guard against flat single-layer paper
   const tlFlatPocket = compilePlanarTimeline({ width: 2, height: 2 }, [{ type: 'pocketOpen' }]);
@@ -2761,6 +2813,23 @@ console.log('\n=== 33. Fold by Hand: Pinch, Align, Swing, Rub, Turn & Carry-Alon
     const g = got && restingEdgeGrab(got, drawnFaces, tlBook.finalState.faces, 1);
     assert(g && Math.abs(g.a.x) + Math.abs(g.b.x) < 1e-6 && Math.abs(g.pt.y - y) < 0.05, `33e: the ridge of a springy fold is pinched (${dx}, ${y})`);
   }
+  // Where the round back of a fold turns away from the eye, the strip in front is painted last: the inside never shines through below it
+  let rims = 0, askew = 0;
+  for (const type of ['valley', 'mountain']) for (const [x, y] of [[1, 0], [0, 1], [-1, 0], [0, -1], [k2, k2]]) {
+    const turned = compilePlanarTimeline(flat, [{ ...inwards(x, y, 0, 'all'), type, foldDir: type }]).compiledSteps[0];
+    for (const [yaw, pitch] of [[0, HAND_HOME_PITCH], [0.38, -0.66], [0, -1.12]]) for (let t = 0.05; t < 1; t += 0.05) {
+      const { eye, paperItems: items } = draw(turned.evaluate(0, { progress: t, bend: true }), { camera: { yaw, pitch, distance: 4.4, target: v3(0, 0, 0) } });
+      items.forEach((b, place) => {
+        const a = b.bendsFrom, edge = a && b.origFace.pts.filter(p => a.origFace.pts.some(q => dist(p, q) < 1e-6));
+        if (!a || a.frontFacing === b.frontFacing || edge.length !== 2) return;
+        const at = lerp3(edge[0], edge[1], 0.5), along = norm(sub(edge[1], edge[0])), aside = (p) => { const d = sub(p, at); return norm(sub(d, scale(along, dot(d, along)))); };
+        const [toA, toB, toEye] = [polyCentroid(a.origFace.pts), polyCentroid(b.origFace.pts), eye].map(aside);
+        rims++;
+        if (dot(toB, toEye) > dot(toA, toEye) !== place > items.indexOf(a)) askew++;
+      });
+    }
+  }
+  assert(rims > 200 && askew === 0, `33e: ${askew} of ${rims} bends are painted inside out at their rim`);
 
   // 33f. Rubbing along the ridge
   const ridge = ridgeOnPaper({ p1: { x: 0, y: 9, z: 0 }, p2: { x: 0, y: -9, z: 0 } }, tlBook.finalState.faces);
@@ -2796,6 +2865,9 @@ console.log('\n=== 33. Fold by Hand: Pinch, Align, Swing, Rub, Turn & Carry-Alon
   for (const ms of [170, 220, 250]) assert(flickOver(strokeOf(190, 20, ms, minJerk), 1000 + ms + 8) === 0, `33g: a quick fold is no flick (${ms} ms)`);
   assert(deskVisibility(desk) > 0.99 && deskVisibility(buildCamera(Math.PI, HAND_HOME_PITCH, 4.4)) > 0.99, '33g: desk under both sides');
   assert(deskVisibility(buildCamera(Math.PI / 2, 0, 4.4)) === 0, '33g: no desk when the sheet is held edge-on');
+  // From the chair it stays in sight with the head down low, to whatever side the sheet itself is turned
+  const low = [0, 0.7, -Math.PI / 2].map(spin => deskVisibility(buildCamera(0, -1.12, 4.4, v3(0, 0, 0), undefined, spin)));
+  assert(low.every(v => v > 0.99) && deskVisibility(buildCamera(0, 1.32, 4.4)) < 0.05, `33g: … and with the head low (${low.map(v => v.toFixed(2))})`);
 
   // 33h. Every catalogue step can be carried through by hand: a straight stroke from the glowing corner completes it
   let carried = 0, still = 0;
@@ -4973,6 +5045,10 @@ console.log('\n=== 52. The Ends of a Box Go Up Between Its Walls ===');
   const turned = rice.finalState.faces.map(f => ({ ...f, pts: f.pts.map(p => ({ x: (p.x + p.y) * k, y: (p.x - p.y) * k, z: p.z })) }));
   assert(measures(turned, half, half, half) && turned.some(f => f.pts.every(p => near(p.z, 0)) && f.pts.some(p => near(p.x, 0) && near(p.y, 0))), '52b: a square box, the tips meet in the middle of the bottom');
 
+  // … it stands on the desk with its bottom, and so does a flat sheet, but not a boat or a crane
+  const [stands, lies, floats, flies] = [tray.finalState, createInitialPaper(2, 2), ...['model-boat', 'model-crane'].map(id => { const { paper, steps } = ORIGAMI_CATALOG.find(m => m.id === id); return compilePlanarTimeline(paper, steps).finalState; })].map(q => restsOnDesk(q.faces));
+  assert(stands.rests && Math.abs(stands.tall - 0.4) < 1e-6 && lies.rests && lies.tall < 1e-6 && !floats.rests && !flies.rests, `52a: what rests on the desk (${[stands, lies, floats, flies].map(q => q.rests)})`);
+
   // 52c. Walls left leaning come upright with it: the same tray in the end, and opened they lean again
   for (const [a, b] of [[80, 110], [105, 90], [60, 120], [45, 135], [90.0002, 90.04]]) {
     const t = run([stand(X, 0.6, a), stand(X, -0.6, b), ...ends]);
@@ -5416,6 +5492,8 @@ console.log('\nTest Group 61: Only What the Hand Holds Is Folded');
   assert(Math.abs(len(pile.fold) - 0.24) < 1e-3 && len(all.fold) > 1, `61d: the crease is as long as the paper that turns about it (${len(pile.fold).toFixed(3)}, ${len(all.fold).toFixed(3)})`);
   const [a, b] = lineOverSheets({ x: 0, y: 50 }, { x: 400, y: 50 }, [{ scrPts: [{ x: 10, y: 0 }, { x: 390, y: 0 }, { x: 390, y: 99 }, { x: 10, y: 99 }] }], 12, [{ x: 150, y: 50 }, { x: 250, y: 50 }]);
   assert(Math.abs(a.x - 138) < 1e-6 && Math.abs(b.x - 262) < 1e-6, `61d: … and drawn a little beyond that (${a.x}, ${b.x})`);
+  const [lineFrom, lineTo] = lineOverSheets({ x: 180, y: 50 }, { x: 300, y: 50 }, [], 12, [{ x: 150, y: 50 }, { x: 250, y: 50 }]);
+  assert(Math.abs(lineFrom.x - 138) < 1e-6 && Math.abs(lineTo.x - 262) < 1e-6, `61d: … also where the line that was laid begins farther in (${lineFrom.x}, ${lineTo.x})`);
 
   // The end of a doubled strip folded over: opened, it becomes the roof of a house, alike on both sides of its crease
   const strip = compilePlanarTimeline({ width: 2, height: 2 }, [{ type: 'valley', p1: [-1.4, 0], p2: [1.4, 0], side: 1, angleDeg: 180, layerScope: 'all' }]).finalState;
@@ -6673,6 +6751,100 @@ console.log('\n=== 83. The library: its lines lie on the paper, and its heart is
   const spots = xs.flatMap((x, i) => [0.1, 0.3, 0.5, 0.7, 0.9].map(k => [x * 0.97 + 1e-4, rim[i][0] + (rim[i][1] - rim[i][0]) * k])).map(([x, y]) => inFront(x, y)).filter(Boolean);
   assert(spots.length > 150 && spots.every(f => polyNormal(f.pts).z > 0.9), `83b: and red all over (${spots.filter(f => polyNormal(f.pts).z < 0.9).length} of ${spots.length} spots are white)`);
   console.log(`  [OK] ${lines} lines in the library lie on paper, and the heart has two humps`);
+}
+
+console.log('\n=== 84. A step in words, as the printed instructions say it ===');
+{
+  const carry = (faces, p, to, edge = null, lift = 0.3) => ({ p, path: { samples: [0, 0.5, 1].map(t => ({ t, p: add(add(p, scale(sub(to, p), t)), v3(0, 0, lift * Math.sin(Math.PI * t))) })), travel: dist(p, to) }, edge });
+  const { faces } = createInitialPaper(2, 2), { ko, en } = UI_STRINGS, corner = v3(1, -1, 0), says = (own, kind, side = 1, words = ko) => words.handWords({ ...carryInWords(faces, own, side), kind }, 'Squash Fold');
+  assert(says(carry(faces, corner, v3(-1, 1, 0)), 'fold') === '오른쪽 아래 모서리를 왼쪽 위로 넘겨 접어요.', `84a: ${says(carry(faces, corner, v3(-1, 1, 0)), 'fold')}`);
+  assert(says(carry(faces, corner, v3(-1, 1, 0)), 'fold', 1, en) === 'Fold the bottom right corner up and to the left.', '84a: in English');
+  assert(says(carry(faces, corner, v3(0, 0, 0)), 'fold') === '오른쪽 아래 모서리를 한가운데로 넘겨 접어요.', '84a: to the middle');
+  assert(says(carry(faces, corner, v3(1, 1, 0), v3(0, -1, 0)), 'mark') === '아래쪽 가장자리를 위로 넘겨 접었다 펴요.', '84a: an edge, creased only');
+  // Seen from behind left is right, and up is still up
+  assert(says(carry(faces, corner, v3(-1, 1, 0), null, -0.3), 'fold', -1) === '왼쪽 아래 모서리를 오른쪽 위로 넘겨 접어요.', '84b: from behind');
+  assert(says(carry(faces, corner, v3(1, 1, 0), null, -0.3), 'fold') === '오른쪽 아래 모서리를 뒤에서 위로 넘겨 접어요.', '84b: folded away from the eye');
+  assert(isCreasedOnly({ type: 'precrease' }) && isCreasedOnly({ type: 'valley', isPrecrease: true }) && !isCreasedOnly({ type: 'valley' }) && !isCreasedOnly(undefined), '84c: what is opened again');
+  assert(sheetMoment({ type: 'precrease' }) < sheetMoment({ type: 'valley' }) && sheetMoment({ type: 'inTurn', folds: [{}, {}] }) < sheetMoment({ type: 'valley' }), '84c: its picture shows the first fold half over');
+  // Creased and opened again the paper goes right over like any other fold: there it lies on top
+  const { evaluate, endState } = compilePlanarStep(createInitialPaper(2, 2), { type: 'precrease', foldDir: 'valley', p1: [-2, 0], p2: [2, 0], side: -1, angleDeg: 180, layerScope: 'all' });
+  const [over, still] = [true, false].map(moves => evaluate(0.53, { bend: false }).faces.find(f => !!f.moving === moves));
+  assert(over && still && over.pts.every(p => Math.abs(p.z || 0) < 1e-6) && over.layer > still.layer && endState.faces.every(f => f.pts.every(p => Math.abs(p.z || 0) < 1e-6)) && endState.faces.length === 2, '84d: a precrease lies flat over the paper for a moment');
+  console.log('  [OK] The sheet says which corner goes where');
+}
+
+console.log('\n=== 85. The box of works ===');
+{
+  const kept = new Map(), hadWindow = globalThis.window;
+  globalThis.window = { localStorage: { getItem: k => kept.get(k) ?? null, setItem: (k, v) => kept.set(k, String(v)), removeItem: k => kept.delete(k) } };
+  const paper = { presetId: 'a4', width: 1.68, height: 2.38, rotationDeg: 0, cmW: 21, cmH: 29.7 };
+  const fold = (x) => ({ type: 'valley', p1: [x, -2], p2: [x, 2], side: 1, angleDeg: 180, layerScope: 'all' }), work = (title, ...xs) => ({ title, paper, steps: xs.map(fold), paperMaterial: 'foil' });
+  const boat = saveWorkToGallery(work('배', 0.1));
+  assert(boat && loadGalleryWorks().length === 1 && boat.paperMaterial === 'foil', '85a: saved');
+  assert(nameInGallery('배') === '배 2' && nameInGallery('배', boat.id) === '배' && nameInGallery('학') === '학', '85a: another one of that name gets a number');
+  saveWorkToGallery(work('배 2', 0.2));
+  assert(nameInGallery('배') === '배 3' && nameInGallery('배 2') === '배 3', '85a: … the next free one');
+  assert(isInGallery({ ...work('?', 0.1), id: boat.id }) && !isInGallery({ ...work('?', 0.1, 0.3), id: boat.id }) && !isInGallery(work('?', 0.1)), '85b: are these very folds saved?');
+  assert(foldsAreSame(work('x', 0.1), work('y', 0.1)) && !foldsAreSame(work('x', 0.1), { ...work('x', 0.1), paper: { ...paper, width: 2 } }), '85b: the same folds under another name, but not on other paper');
+  assert(renameInGallery(boat.id, '돛단배').title === '돛단배' && loadGalleryWorks().find(w => w.id === boat.id).title === '돛단배' && renameInGallery('none', 'x') === null, '85b: renamed');
+  // What something else took the place of is kept without being asked, the last three; what was saved stays as it was saved
+  for (const x of [0.31, 0.32, 0.33, 0.34, 0.34]) saveWorkToGallery(work('접던 종이', x), { aside: true });
+  assert(loadGalleryWorks().filter(w => w.aside).map(w => w.steps[0].p1[0]).join() === '0.34,0.33,0.32' && loadGalleryWorks().length === 5, `85c: three put aside (${loadGalleryWorks().filter(w => w.aside).map(w => w.steps[0].p1[0])})`);
+  saveWorkToGallery({ ...work('돛단배', 0.1, 0.5), id: boat.id }, { aside: true });
+  const [now, own] = [loadGalleryWorks()[0], loadGalleryWorks().find(w => w.id === boat.id)];
+  assert(now.aside && now.id !== boat.id && now.steps.length === 2 && own.steps.length === 1 && !own.aside, '85c: the saved work is left alone');
+  const again = saveWorkToGallery({ ...now, title: '배 3' });
+  assert(again.id === now.id && !loadGalleryWorks().find(w => w.id === now.id).aside, '85c: saved after all it takes the place of what was put aside');
+  for (let i = 0; loadGalleryWorks().filter(w => !w.aside).length < 60; i++) saveWorkToGallery(work(`n${i}`, i / 100));
+  assert(saveWorkToGallery(work('zu viel', 0.77)) === null && saveWorkToGallery({ ...work('배', 0.78), id: boat.id })?.steps[0].p1[0] === 0.78, '85d: a full box takes no more, but what is in it can be saved again');
+  assert(!!saveWorkToGallery(work('접던 종이', 0.79), { aside: true }) && loadGalleryWorks().filter(w => !w.aside).length === 60, '85d: nor does it lose any for a sheet put aside');
+  assert(deleteWorkFromGallery(boat.id).every(w => w.id !== boat.id) && loadGalleryWorks().filter(w => !w.aside).length === 59, '85d: thrown away');
+  // The paper on the desk is there again the next day, and so is the kind of sheet that was taken last
+  saveDraftToStorage(work('초안', 0.2));
+  assert(loadDraftFromStorage().paperMaterial === 'foil' && loadDraftFromStorage().steps.length === 1, '85e: the draft knows what paper it is made of');
+  assert(loadOwnPaper() === null, '85e: nobody has chosen any yet');
+  saveOwnPaper(paper);
+  assert(JSON.stringify(loadOwnPaper()) === JSON.stringify(paper), '85e: A4 again');
+  kept.set('origami3d_paper', '{"width":"2","height":900}');
+  assert(loadOwnPaper() === null, '85e: nonsense is none');
+  if (hadWindow === undefined) delete globalThis.window; else globalThis.window = hadWindow;
+  console.log('  [OK] Nothing is lost, nothing is mixed up');
+}
+
+console.log('\n=== 86. Folds that went through two flaps, and works from long ago ===');
+{
+  const fold = (type, p1, p2, side, more = {}) => ({ type, foldDir: type, p1, p2, side, angleDeg: 180, layerScope: 'all', ...more });
+  const torn = (faces) => { const at = new Map(); let worst = 0; for (const f of faces) f.uvs.forEach((q, i) => { const k = `${q.u.toFixed(5)},${q.v.toFixed(5)}`, o = at.get(k); if (o) worst = Math.max(worst, dist(o, f.pts[i])); else at.set(k, f.pts[i]); }); return worst; };
+  // 86a. Two ears lie on each other, their tips folded over together. Both ears opened, the tips go along, each with its own
+  const diamond = { width: 1.72, height: 1.72, rotationDeg: 45 }, ear = (x) => ({ foldType: 'valley', p1: [0, 0], p2: [x, -0.608], side: Math.sign(x), angleDeg: 180, layerScope: 'all' });
+  const ears = [fold('valley', [-1.3, 0], [1.3, 0], 1), { type: 'multiFold', folds: [ear(0.608), ear(-0.608)] }, fold('valley', [-0.8, -0.608], [0.8, -0.608], -1, { layerScope: 'top' })];
+  for (const more of [[{ type: 'unfoldTarget', targetFoldId: 1 }, { type: 'unfoldLast' }], [{ type: 'unfoldTarget', targetFoldId: 1 }, { type: 'flip', axis: 'y' }, { type: 'unfoldAll' }], [{ type: 'stand', targetFoldId: 1, angleDeg: 90 }, { type: 'unfoldLast' }]]) {
+    const t = compilePlanarTimeline(diamond, [...ears, ...more]), worst = Math.max(...t.compiledSteps.flatMap((_, i) => [0.2, 0.5, 0.8, 1].map(k => torn(t.evaluate(i, k, { progress: k, bend: false }).faces))));
+    assert(t.compiledSteps.every(c => !c.blocked) && worst < 1e-3, `86a: opened with ${more.map(s => s.type).join(', ')} the paper stays in one piece (torn by ${worst.toFixed(3)})`);
+  }
+  // 86b. The hand may reach for the paper right on its rim
+  const half = compilePlanarTimeline({ width: 2, height: 2 }, [fold('valley', [0, -2], [0, 2], 1)]).finalState;
+  for (const heldUV of [[1, 0.5], [0.5, 1], [0, 0], [0.98, 0.5]]) for (const plies of [1, 2]) {
+    const made = compilePlanarStep(half, { type: 'petal', pull: true, foldDir: 'valley', p1: [-0.5, -2], p2: [-0.5, 2], side: 1, angleDeg: 180, layerScope: 'bottom', targetLayer: 0, heldUV, heldWith: [], plies });
+    assert(typeof made.blocked === 'string' && made.endState.faces.length > 0, `86b: held at ${heldUV}, ${plies} sheets`);
+  }
+  // 86c. Pleats pulled apart open like a fan today. A work that was cut after that, back then, keeps the shape it was cut in
+  const sheet = { width: 2, height: 2 }, pleats = [fold('valley', [-3, -0.5], [3, -0.5], -1), fold('mountain', [-3, 0], [3, 0], -1), fold('valley', [-3, 0.5], [3, 0.5], -1)], pull = { type: 'physicsDeform', mode: 'pullApart' }, cut = { type: 'cut', p1: [0.3, -3], p2: [0.3, 3], side: 1 };
+  const [opened, wasCut] = [[pull], [pull, cut]].map(more => compilePlanarTimeline(sheet, asSavedThen([...pleats, ...more])));
+  assert(opened.pleats && !asSavedThen([...pleats, pull]).some(s => s.asThen), '86c: pleats still open like pleats');
+  assert(!wasCut.compiledSteps[4].blocked && wasCut.finalState.faces.every(f => f.pts.every(p => p.x > 0.3 - 1e-6)), `86c: the cut is still a cut (${wasCut.compiledSteps[4].blocked})`);
+  for (const more of [[{ type: 'flip', axis: 'y' }], [{ type: 'shape3d', mode: 'pleats', as: 'fan' }], [{ type: 'unfoldLast' }, cut]]) assert(!asSavedThen([...pleats, pull, ...more]).some(s => s.asThen), `86c: … and nothing changes if it was only ${more.map(s => s.mode || s.type).join(', then ')}`);
+  console.log('  [OK] They go along in one piece');
+}
+
+// 87. Whatever the page says or reads out is there in both languages
+{
+  const page = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  const keys = [...page.matchAll(/data-i18n(?:-title|-placeholder|-aria)?="([^"]+)"/g)].map(m => m[1]);
+  assert(keys.length > 200, `87a: the page takes its words from the dictionary (${keys.length})`);
+  for (const key of new Set(keys)) assert(UI_STRINGS.en[key] && UI_STRINGS.ko[key], `87a: "${key}" is there in both languages`);
+  const read = [...page.matchAll(/<[^>]*\saria-label="([^"]*)"[^>]*>/g)];
+  assert(read.length >= 30 && read.every(m => m[0].includes('data-i18n-aria=')), `87b: names read out are translated too (${read.filter(m => !m[0].includes('data-i18n-aria=')).map(m => m[1])})`);
 }
 
 console.log(`\nSUMMARY: ${passed} passed, ${failed} failed`);

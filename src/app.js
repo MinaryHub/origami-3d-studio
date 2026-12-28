@@ -7,7 +7,7 @@
 
 import { buildCamera, focalPixels, turnFlat, v3, add, sub, scale, dot, cross, norm, dist, polyNormal, polyCentroid, polyArea3D, screenToPlane, worldToCamera, projectPoint, splitPolygonByPlane, convexOutline } from './math3d.js';
 import { outcomeOf, picturesOfWays } from './foldPictures.js';
-import { BEND_FACE_BUDGET, compilePlanarTimeline, compilePlanarStep, computeSnapPoints, computeAngleBisectorTargets, getScaleTicks, analyzeLineFoldSides, createInitialPaper, paperAreaBySide, findHeldFace, reachPinchedPaper, foldsAsFarAs, sheetsLiftedWith, bodyBehind, sheetsEndingAt, twinGap, bodiesAtTip, bodiesBeside, tipAxis, wanderingCreases, sheetsBoundTo, sheetsGoneAlong, turnsPage, seekFoldVariants, seekPairVariants, foldWithPile, repeatBehind, flapBehind, isFlatPaper, analyzeGrabPoint, suggestGrabLayer, listSheetsAt, sheetAndCovers, sheetsOverlap, findUnfoldTargetForUV, uvPolyCentroid, blowsUp, withoutStep, foldedLast, stepsWithout, stepsWith, ridgesOfSheet, sheetsOverRidge, otherPlies, endOfBox, pleatOn, foldsInTurn } from './planarEngine.js';
+import { BEND_FACE_BUDGET, compilePlanarTimeline, compilePlanarStep, computeSnapPoints, computeAngleBisectorTargets, getScaleTicks, analyzeLineFoldSides, createInitialPaper, paperAreaBySide, findHeldFace, reachPinchedPaper, foldsAsFarAs, sheetsLiftedWith, bodyBehind, sheetsEndingAt, twinGap, bodiesAtTip, bodiesBeside, tipAxis, wanderingCreases, sheetsBoundTo, sheetsGoneAlong, turnsPage, seekFoldVariants, seekPairVariants, foldWithPile, repeatBehind, flapBehind, isFlatPaper, analyzeGrabPoint, suggestGrabLayer, listSheetsAt, sheetAndCovers, sheetsOverlap, findUnfoldTargetForUV, uvPolyCentroid, blowsUp, withoutStep, foldedLast, stepsWithout, stepsWith, asSavedThen, ridgesOfSheet, sheetsOverRidge, otherPlies, endOfBox, pleatOn, foldsInTurn } from './planarEngine.js';
 import { evenness } from './bag.js';
 import { pocketsAtRest, mouthOpen, mouthOf, mouthPulled } from './pockets.js';
 import { ORIGAMI_CATALOG, PAPER_PRESETS } from './kinematicModels.js';
@@ -20,15 +20,15 @@ import { UI_STRINGS, getInitialLang, saveLang, localizeModel } from './i18n.js';
 import { createPaperAudio } from './paperAudio.js';
 import { getPaperMaterial, createSpringState, stepDampedSpring, hasLanded, computeSpringbackDeg } from './paperPhysics.js';
 import {
-  saveDraftToStorage, loadDraftFromStorage, clearDraftFromStorage, savePlace, loadPlace,
-  loadGalleryWorks, saveWorkToGallery, deleteWorkFromGallery,
+  saveDraftToStorage, loadDraftFromStorage, clearDraftFromStorage, savePlace, loadPlace, saveOwnPaper, loadOwnPaper,
+  loadGalleryWorks, saveWorkToGallery, deleteWorkFromGallery, isInGallery, foldsAreSame, nameInGallery, renameInGallery,
   buildPortableWorkPayload, encodeWorkShareHash, decodeWorkShareHash, parseWorkJsonText,
   getSavedThemePref, saveThemePref, hasSeenCoachmark, markCoachmarkSeen, loadTips, saveTips, undoDepth,
 } from './studioStorage.js';
 import {
   renderSnapshotPng, downloadDataUrl, downloadCreasePatternSvg, downloadWorkJson, downloadFoldFile,
   pickBestVideoMimeType, downloadVideoBlob, renderInstructionSheetCanvas, downloadInstructionSheetPng,
-  printInstructionSheetPdf, slugifyFilename,
+  printInstructionSheetPdf, slugifyFilename, sheetMoment, isCreasedOnly,
 } from './studioExporters.js';
 import {
   extractStepPracticeGuides, matchStrokeToPracticeGuides,
@@ -38,8 +38,8 @@ import {
   HAND_HOME_PITCH, findPaperEdgeGrab, restingEdgeGrab, coverTest, showsBeside, paperAngleAt, goesOnBehind, collectFlatPaperLines, endsBehind, pleatEnds, isPleatedAlong, computeHandAlignTargets, edgesMeetingAt, marksAcross, materialPointAt,
   materialUVOnFace, mirroredSpot, shapeBetween, sampleMaterialPath, projectHandPath, closestOnHandPath, handPathSag, resolveHingeRelease, trackStillness, thinkAgain, asksWhereStill, standsAbove, staysUp, HAND_STAND_MS, HAND_BACK_REST_MS, HAND_BACK_STOP_MS, HAND_BACK_STAND_MS, shareOfSwing, trackCarry, carriesOver,
   snapStandingAngle, snapDoubt, cleanPullTolerance, createCreaseRub, advanceCreaseRub, rubbedSpans, isRubMotion, resolveTurnRelease, flickOver, letGoOnTheWay, pushOver, tookAim,
-  deskVisibility, paperOutlineAngles, settleSpin, landingsAhead, layOnTable, trackHandRest, middlesAlong, halvingSpots, landingsOnMiddle, halfBeside,
-  handAngleBetween, askewOfSwing, widthAt, ridgeOnPaper, middleLineAlong, thirdLineAlong, cornerHalves, wholeEdgeLandings, slantLandings, twinCreases, twinsOnSheet, sampleHandFrames, trackSpotPath, pickCarryCorner, wayOfCorner,
+  deskVisibility, restsOnDesk, paperOutlineAngles, settleSpin, landingsAhead, layOnTable, trackHandRest, middlesAlong, halvingSpots, landingsOnMiddle, halfBeside,
+  handAngleBetween, askewOfSwing, widthAt, ridgeOnPaper, middleLineAlong, thirdLineAlong, cornerHalves, wholeEdgeLandings, slantLandings, twinCreases, twinsOnSheet, sampleHandFrames, trackSpotPath, pickCarryCorner, carryInWords, wayOfCorner,
   outwardPath, carriedFraction, trackHandSwing, withoutDrift, swingRouteGap, swingUnderHand, endUnderHand, readFlapPull, trackFlapOpening, HAND_OPEN_REST_MS, hingeOfArc, liesAlike, pullsOffPaper, isDrawnAside, pullsTipAside, takesHingeAlong, isWithinPile, slideReach,
 } from './handFold.js';
 
@@ -85,6 +85,7 @@ export function initOrigamiStudio() {
     camera: { yaw: 0.58, pitch: 0.34, distance: 4.8, target: v3(0, 0, 0), spin: 0, zoom: 1 },
     lookAt: null, // the spot of the paper brought to the middle of the stage, null = the whole paper
     spinRest: 0, // how far the sheet lies turned on the desk
+    walked: null, // ({ from, to }: only because it is looked at from the side)
     deskAt: { x: 0, y: 0 }, // the middle of the desk mat in sheet coordinates: it stays put while the sheet turns
     targetCamera: null,
     userZoomScale: 1.0,
@@ -92,6 +93,7 @@ export function initOrigamiStudio() {
     // Free Fold Studio state
     freeTitle: UI_STRINGS[initLang].defaultFreeTitle,
     freePaper: { presetId: 'square', width: 2.0, height: 2.0, rotationDeg: 0, cmW: 15, cmH: 15 },
+    ownPaper: null, // the paper last chosen by hand: new sheets are of that kind, whatever a model was folded from
     freeSteps: [],
     freeRedo: [],
     activeWorkId: null,
@@ -123,6 +125,7 @@ export function initOrigamiStudio() {
       strokeEnd: null,
       calledAt: 0, // when the hand took another place, and the glowing spot called it back
       view: null, // { yaw, pitch, key } the paper was laid in for this step
+      doneWith: '', // the model that has just been folded along to its end
       matchedFlashUntil: 0,
     },
     restoredStepCount: 0,
@@ -325,6 +328,10 @@ export function initOrigamiStudio() {
       const val = t(el.dataset.i18nPlaceholder);
       if (typeof val === 'string') el.placeholder = val;
     });
+    document.querySelectorAll('[data-i18n-aria]').forEach((el) => {
+      const val = t(el.dataset.i18nAria);
+      if (typeof val === 'string') el.setAttribute('aria-label', val);
+    });
     document.querySelectorAll('[data-i18n-count]').forEach((el) => {
       el.textContent = t('countUnit', el.dataset.i18nCount);
     });
@@ -464,20 +471,23 @@ export function initOrigamiStudio() {
   let toastTimer = null;
   let joinedTold = false;
   function showToast(msg, durationMs = 2000) {
-    const el = $('studio-toast');
+    // (over an open window, where the foot of the stage lies in the dark)
+    const el = $(document.querySelector('.modal-backdrop.open') ? 'window-toast' : 'studio-toast');
     if (!el || !msg) return;
+    hideToast();
     el.textContent = withFinger() ? msg.replace(/\s?\(Ctrl[^)]*\)/, '') : msg; // (a phone has no such keys)
     // It takes the place of the advice at the foot of the stage, where it hides no paper (on a phone it goes to the top
     // while the hand itself is down there)
-    const low = canvas.getBoundingClientRect().height * 0.56;
-    el.classList.toggle('at-top', [...activePointers.values()].some(p => p.y > low));
+    const stage = canvas.getBoundingClientRect(), cards = stageBars.top.filter(q => q?.offsetHeight).map(q => q.getBoundingClientRect().bottom - stage.top);
+    el.style.setProperty('--below-cards', `${Math.round(Math.max(0, ...cards)) + 6}px`);
+    el.classList.toggle('at-top', [...activePointers.values()].some(p => p.y > stage.height * 0.56));
     el.classList.add('show');
     if (toastTimer) clearTimeout(toastTimer);
     toastTimer = setTimeout(hideToast, durationMs);
   }
 
   function hideToast() {
-    $('studio-toast')?.classList.remove('show');
+    for (const id of ['studio-toast', 'window-toast']) $(id)?.classList.remove('show');
   }
 
   // Some things are explained the first times only, and no more once the hand has done them
@@ -599,6 +609,14 @@ export function initOrigamiStudio() {
     if (old) old.back = null;
   }
 
+  /** Folds on the desk that nobody has saved go into the box before the `next` work takes their place. Were there any? */
+  function keepWhatLies(next = null) {
+    const work = workOnDesk();
+    if (!work.steps.length || isInGallery(work) || (next?.paper && foldsAreSame(work, next))) return false;
+    const sheet = state.mode === 'free' ? null : compilePlanarTimeline(state.freePaper, state.freeSteps);
+    return !!saveWorkToGallery({ ...work, thumb: captureWorkThumbnail(sheet) }, { aside: true });
+  }
+
   function bringBackWork(snap) {
     state.freeResetBackup = snap.back || null;
     state.freeSteps = [...snap.steps];
@@ -632,10 +650,12 @@ export function initOrigamiStudio() {
       frontColor: state.frontColor,
       backColor: state.backColor,
       paperPattern: state.paperPattern,
+      paperMaterial: state.paperMaterial,
       customFrontTexUrl: state.customFrontTexUrl,
       customBackTexUrl: state.customBackTexUrl,
       mirror: state.freeMirror,
       foldDir: state.freeFoldDir,
+      workId: state.activeWorkId,
     });
   }
 
@@ -652,13 +672,15 @@ export function initOrigamiStudio() {
     if (!data) return false;
     // A saved or shared work that belongs to a moving Library model opens there and leaves the free fold alone
     const match = switchToFree && typeof data.libraryModelId === 'string' && ORIGAMI_CATALOG.find(m => m.id === data.libraryModelId);
-    const steps = JSON.parse(JSON.stringify(data.steps || []));
+    const steps = asSavedThen(JSON.parse(JSON.stringify(data.steps || [])));
     if (!match && !canBeFolded(data.paper, steps)) {
       showToast(t('toastWorkDamaged'), 3600);
       return false;
     }
+    let isKept = false;
     if (switchToFree && !match) {
       putPaperDown();
+      isKept = keepWhatLies(data);
       if (state.freeSteps.length > 0) setWorkAside();
     }
     if (typeof data.frontColor === 'string') {
@@ -672,6 +694,7 @@ export function initOrigamiStudio() {
     if (typeof data.paperPattern === 'string') {
       state.paperPattern = data.paperPattern;
     }
+    state.paperMaterial = getPaperMaterial(data.paperMaterial).id;
     hydrateCustomTexture('front', data.customFrontTexUrl || '');
     hydrateCustomTexture('back', data.customBackTexUrl || '');
     if (match) {
@@ -696,6 +719,7 @@ export function initOrigamiStudio() {
     if (switchToFree) {
       exitPracticeMode(false);
       state.mode = 'free';
+      state.autoOrbit = false;
       state.playing = false;
       clearInteractiveDraft();
       rebuildCompiledTimeline();
@@ -707,14 +731,17 @@ export function initOrigamiStudio() {
       saveFreeDraft();
       syncUI();
     }
-    if (notify) showToast(notify, 2400);
+    if (notify) showToast(isKept ? `${notify} · ${t('toastKeptAside')}` : notify, isKept ? 4200 : 2400);
     return true;
   }
 
   function loadFreeDraft() {
-    const data = loadDraftFromStorage();
-    if (!data) return;
-    if (applyLoadedWorkData(data, { switchToFree: false })) state.restoredStepCount = data.steps.length;
+    const data = loadDraftFromStorage(), own = state.ownPaper = loadOwnPaper();
+    if (!data) {
+      if (own) state.freePaper = { ...own };
+      return;
+    }
+    if (applyLoadedWorkData(data, { workId: data.workId || null })) state.restoredStepCount = data.steps.length;
   }
 
   function clearFreeDraft() {
@@ -1201,6 +1228,7 @@ export function initOrigamiStudio() {
   }
 
   let rubToldAt = -1; // after how many steps the hand was last asked to rub the ridge
+  const SPRING_MOST = 0.07; // no higher than this the end of a fresh fold springs up: it lies where the hand laid it
   function maybeArmSpringbackForLastStep() {
     if (state.mode !== 'free' || !state.paperPhysics || state.freeSteps.length === 0) return;
     const step = state.freeSteps[state.freeSteps.length - 1];
@@ -1214,7 +1242,10 @@ export function initOrigamiStudio() {
     }
     if (deg < 165 || isTuckedIn(step, state.compiledPlanar)) return;
     const stackDepth = Math.max(1, Math.min(8, state.compiledPlanar?.finalState?.faces?.length || 1));
-    const sbDeg = computeSpringbackDeg(state.paperMaterial, stackDepth, deg);
+    const poseAt = (progress) => lastCompiled.evaluate(1, { progress, bend: false }).faces;
+    const freely = computeSpringbackDeg(state.paperMaterial, stackDepth, deg), lying = poseAt(1), sprung = poseAt(1 - freely / 180);
+    const up = Math.max(...sprung.flatMap(({ pts }, i) => pts.map((p, j) => dist(p, lying[i].pts[j]))));
+    const sbDeg = freely * Math.min(1, SPRING_MOST / (up || 1));
     if (sbDeg <= 1.0) return;
     const targetP = Math.max(0.82, 1 - sbDeg / 180);
     if (isToTell('rub') && rubToldAt !== state.freeSteps.length) {
@@ -1393,6 +1424,20 @@ export function initOrigamiStudio() {
    * turn over to one side), a finger finds room around the corner it carries, and no card or bar lies over them.
    */
   let practiceEye = { key: '' };
+
+  // How the eye keeps its place while the paper gets another shape: so much larger or smaller than it might be; and so far
+  // aside, as a part of the paper's own half width or height (a sheet folded in half is looked at anew, but the first of two
+  // doors waits for the second one).
+  const EYE_KEEPS = { size: 1.3, aside: 0.48 };
+
+  function liesAside(faces, at, cam, w, h) {
+    const mid = projectPoint(worldToCamera(at, cam), w, h), seen = faces.flatMap(f => f.pts.map(p => projectPoint(worldToCamera(p, cam), w, h)));
+    return ['x', 'y'].some((k) => {
+      const from = Math.min(...seen.map(q => q[k])), to = Math.max(...seen.map(q => q[k]));
+      return Math.abs((from + to) / 2 - mid[k]) > EYE_KEEPS.aside * Math.max(20, (to - from) / 2);
+    });
+  }
+
   function practiceEyeRest() {
     if (state.mode !== 'library' || !state.practice.active || state.lookAt || state.userZoomScale < 0.95) return null;
     const w = canvas.clientWidth, h = canvas.clientHeight, { yaw, pitch, spin } = { ...state.camera, ...state.targetCamera };
@@ -1408,8 +1453,7 @@ export function initOrigamiStudio() {
     const spots = [frames[0], frames[frames.length - 1]].flatMap(faces => faces.flatMap(f => f.pts.map(p => ({ p, m: 8 }))));
     if (hint) spots.push({ p: hint.fromPt, m: finger }, { p: hint.toPt, m: finger }, ...(hint.path || []).map(p => ({ p, m: 8 })));
     const focal = focalPixels(w, h), lift = isMobileViewport() ? 0 : 0.03; // (as eyePose() looks at the desk)
-    let distance = libraryDistanceAt(state.practice.stepIdx), at = computePaperBounds(frames[0]).center;
-    for (let i = 0; i < 12; i++) {
+    const look = (at, distance) => {
       const cam = buildCamera(yaw, pitch, distance, sub(at, turnFlat(v3(0, lift * distance, 0), -(spin || 0))), -stageShift.to / focal, spin || 0);
       const past = { left: -Infinity, right: -Infinity, top: -Infinity, bottom: -Infinity }; // so far beyond each side (below 0: so much is free)
       for (const { p, m } of spots) {
@@ -1420,51 +1464,112 @@ export function initOrigamiStudio() {
           past[b.side] = Math.max(past[b.side], m + ((isLevel ? q.y : q.x) - b.edge) * out);
         }
       }
-      if (Math.max(past.left, past.right, past.top, past.bottom) < 0.5) break;
+      return { cam, past, isOut: Math.max(past.left, past.right, past.top, past.bottom) >= 0.5 };
+    };
+    let distance = libraryDistanceAt(state.practice.stepIdx), at = computePaperBounds(frames[0]).center;
+    // (from step to step the paper stays where it lies, see studioEyeRest())
+    const way = [state.selectedId, w, h, stageShift.to, yaw.toFixed(3), pitch.toFixed(3), (spin || 0).toFixed(3)].join(), was = practiceEye;
+    if (was.way === way && was.distance < distance * EYE_KEEPS.size && was.distance > distance / EYE_KEEPS.size && !look(was.at, was.distance).isOut
+      && !liesAside(frames[0], was.at, look(was.at, was.distance).cam, w, h)) return (practiceEye = { ...was, key });
+    for (let i = 0; i < 12; i++) {
+      const { cam, past, isOut } = look(at, distance);
+      if (!isOut) break;
       const lacks = Math.max((past.left + past.right) / w, (past.top + past.bottom) / h), px = distance / focal;
       if (lacks > 0.001) distance = Math.min(8.4, distance * (1 + 1.3 * lacks));
       const shift = (lo, hi) => (lo + hi > 0 ? (lo - hi) / 2 : Math.max(0, lo) - Math.max(0, hi));
       at = add(at, add(scale(cam.right, -shift(past.left, past.right) * px), scale(cam.up, shift(past.top, past.bottom) * px)));
     }
-    return (practiceEye = { key, at, distance });
+    return (practiceEye = { key, way, at, distance });
   }
 
   /**
    * A sheet that stands up comes nearer to the eye and looks larger than one lying on the desk. If it would
    * reach down behind the bars, where no hand can take hold of it, the eye rests a little lower or further off.
+   *
+   * And paper on a desk stays where it lies while its corners are folded over: the next one is where the hand saw it.
+   * So the eye keeps the place it had, too, as long as all of the paper is in reach from there, looks nearly as large
+   * as it might and does not lie far to one side.
    */
   let studioEye = { key: '' };
   function studioEyeRest(bounds) {
-    if (state.mode !== 'free' || state.playing || state.autoOrbit || !showsWholePaper()) return null;
-    const w = canvas.clientWidth, h = canvas.clientHeight, m = withFinger() ? 14 : 8, { bars } = stageShift;
+    // (a step that is just being done is looked at from where its end will be seen)
+    const isDone = state.playing && state.playPos > state.freeSteps.length - 1, pos = isDone ? state.freeSteps.length : state.playPos;
+    if (state.mode !== 'free' || (state.playing && !isDone) || state.autoOrbit || !showsWholePaper()) return void (state.eyeKept = null);
+    // (m: a fingertip that misses a corner by this much must not land on a button)
+    const w = canvas.clientWidth, h = canvas.clientHeight, m = withFinger() ? 20 : 14, { bars, best } = stageShift;
     const { yaw, pitch, spin, zoom } = { ...state.camera, ...state.targetCamera }, sheet = state.compiledPlanar;
+    if (isDone) bounds = computePaperBounds(evaluateAtPos(pos).faces, state.spinRest);
     const far = comfortableDistance(bounds), focal = focalPixels(w, h), lift = isHandMode() && !isMobileViewport() ? 0.03 : 0;
-    const key = [state.playPos, w, h, far.toFixed(3), stageShift.to, ...[yaw, pitch, spin, zoom].map(a => a.toFixed(3)), ...bars.flatMap(b => [b.left, b.right, b.top, b.edge])].join();
+    if (state.targetCamera || !isHandMode()) state.eyeKept = null; // (it is on its way to another view)
+    const key = [pos, w, h, far.toFixed(3), best, !!state.eyeKept, ...[yaw, pitch, spin, zoom].map(a => a.toFixed(3)), ...bars.flatMap(b => [b.left, b.right, b.top, b.edge])].join();
     if (studioEye.key === key && studioEye.sheet === sheet) return studioEye.rest;
-    const spots = evaluateAtPos(state.playPos).faces.flatMap(f => f.pts);
-    let at = bounds.center, distance = far, rest = null;
-    for (let i = 0; i < 8; i++) {
-      const cam = buildCamera(yaw, pitch, distance, sub(at, turnFlat(v3(0, (lift * distance) / zoom, 0), -spin)), -stageShift.to / focal, spin, zoom);
+    const { faces } = evaluateAtPos(pos), spots = faces.flatMap(f => f.pts);
+    const look = (at, distance, shift, walls = bars) => {
+      const cam = buildCamera(yaw, pitch, distance, sub(at, turnFlat(v3(0, (lift * distance) / zoom, 0), -spin)), -shift / focal, spin, zoom);
       let low = -Infinity, free = Infinity; // so far below the bars at the bottom, so much room at the top
       let left = 0, right = 0; // so far under what stands at the side
+      const box = [Infinity, -Infinity, Infinity, -Infinity];
       for (const p of spots) {
-        const q = projectPoint(worldToCamera(p, cam), w, h), near = bars.filter(b => q.x > b.left - m && q.x < b.right + m);
+        const q = projectPoint(worldToCamera(p, cam), w, h), near = walls.filter(b => q.x > b.left - m && q.x < b.right + m);
         low = Math.max(low, q.y + m - Math.min(h, ...near.filter(b => b.side === 'bottom').map(b => b.edge)));
         free = Math.min(free, q.y - m - Math.max(0, ...near.filter(b => b.side === 'top').map(b => b.edge)));
-        for (const b of bars) {
+        box[0] = Math.min(box[0], q.x);
+        box[1] = Math.max(box[1], q.x);
+        box[2] = Math.min(box[2], q.y);
+        box[3] = Math.max(box[3], q.y);
+        for (const b of walls) {
           if (q.y < b.top - m || q.y > b.bottom + m) continue;
           if (b.side === 'left') left = Math.max(left, b.edge + m - q.x);
           if (b.side === 'right') right = Math.max(right, q.x + m - b.edge);
         }
       }
-      if (low < 0.5 && Math.max(left, right) < 0.5) break;
-      const narrow = Math.min(left, right), px = distance / (focal * zoom);
-      if (low >= 0.5 && free < low) distance = Math.min(far * 1.6, distance * (1 + (1.15 * (low - free)) / h));
-      else if (narrow > 0.5) distance = Math.min(far * 1.6, distance * (1 + (2.3 * narrow) / w));
-      if (low >= 0.5) at = add(at, scale(cam.up, -(free < low ? (low + free) / 2 : low) * px));
-      at = add(at, scale(cam.right, (narrow > 0.5 ? (right - left) / 2 : right - left) * px));
-      rest = { at, distance };
+      return { cam, low, free, left, right, box };
+    };
+    const way = [w, h, ...[yaw, pitch, spin, zoom].map(a => a.toFixed(3))].join(), { center } = bounds;
+    // (turned over or round as a whole, the paper does so where it lies)
+    const turns = state.freeSteps.slice(0, Math.ceil(pos - 1e-6)).filter(q => q.type === 'flip' || q.type === 'rotate').length;
+    let kept = state.eyeKept;
+    if (kept && kept.turns !== turns) kept = { ...kept, at: add(kept.at, sub(center, kept.center)) };
+    if (kept?.way === way) {
+      const isNear = kept.distance < far * EYE_KEEPS.size && kept.distance > far / EYE_KEEPS.size;
+      // What has come out beyond the stage or under a bar comes back in as the eye moves away a little, on the same spot
+      for (let near = isNear ? kept.distance : far, i = 0; i < 4 && near < far * EYE_KEEPS.size; i++) {
+        const { cam, low, free, left, right, box: [x0, x1, y0, y1] } = look(kept.at, near, kept.shift), { x, y } = projectPoint(worldToCamera(kept.at, cam), w, h);
+        if (liesAside(faces, kept.at, cam, w, h)) break;
+        if (Math.max(low, -free, left, right, m - x0, x1 + m - w) < m * 0.3) {
+          stageShift.to = kept.shift;
+          state.eyeKept = { ...kept, distance: near, turns, center };
+          studioEye = { key, sheet, rest: state.eyeKept };
+          return state.eyeKept;
+        }
+        const out = (reach, room) => (room > 20 ? reach / room : 9);
+        near *= 1.01 * Math.max(1, out(x - x0, x - Math.max(m, x0 + left)), out(x1 - x, Math.min(w - m, x1 - right) - x), out(y1 - y, y1 - low - y), out(y - y0, y - y0 + free));
+      }
     }
+    stageShift.to = best;
+    const fit = (walls) => {
+      let at = center, distance = far;
+      for (let i = 0; i < 8; i++) {
+        const { cam, low, free, left, right } = look(at, distance, best, walls);
+        if (low < 0.5 && Math.max(left, right) < 0.5) {
+          // (it lies high for the sake of the buttons that come after a fold, but not under what stands above it)
+          const down = Math.min(-free, -low);
+          if (down > 0.5) at = add(at, scale(cam.up, (down * distance) / (focal * zoom)));
+          break;
+        }
+        const narrow = Math.min(left, right), px = distance / (focal * zoom);
+        if (low >= 0.5 && free < low) distance = Math.min(far * 1.6, distance * (1 + (1.15 * (low - free)) / h));
+        else if (narrow > 0.5) distance = Math.min(far * 1.6, distance * (1 + (2.3 * narrow) / w));
+        if (low >= 0.5) at = add(at, scale(cam.up, -(free < low ? (low + free) / 2 : low) * px));
+        at = add(at, scale(cam.right, (narrow > 0.5 ? (right - left) / 2 : right - left) * px));
+      }
+      return { at, distance };
+    };
+    // Where the buttons that come after a fold will stand is kept free, too, if the paper need not be much smaller for it
+    const wall = { side: 'bottom', left: 0, right: w, top: h - ROOM_FOR_WAYS, bottom: h, edge: h - ROOM_FOR_WAYS };
+    const clear = isHandMode() && isMobileViewport() && h > w ? fit([...bars, wall]) : null;
+    const rest = { ...(clear?.distance < far * 1.1 ? clear : fit(bars)), shift: best, way, turns, center };
+    if (!state.targetCamera && isHandMode()) state.eyeKept = rest;
     studioEye = { key, sheet, rest };
     return rest;
   }
@@ -1572,6 +1677,7 @@ export function initOrigamiStudio() {
     state.practice.strokeEnd = null;
     state.practice.matchedFlashUntil = 0;
     state.practice.view = null;
+    state.practice.doneWith = '';
     refreshPracticeGuides();
     if (isMobileViewport()) closeSheet();
     syncUI();
@@ -1620,21 +1726,34 @@ export function initOrigamiStudio() {
     syncPracticeHud();
   }
 
+  /**
+   * At the foot of the library's stage: what can be done about the step being folded along. On a phone, whose list
+   * of models is shut, also the way into that; and once a model is finished, what may come next.
+   */
   function syncPracticeHud() {
     const bar = $('practice-hud-bar');
     if (!bar) return;
-    const active = state.mode === 'library' && state.practice.active;
-    bar.style.display = active ? 'flex' : 'none';
-    if (!active) return;
-    const model = getActiveModel();
-    const total = model.steps.length;
-    const cur = Math.min(total, state.practice.stepIdx + 1);
-    const lbl = $('practice-progress-lbl');
-    if (lbl) lbl.textContent = `${t('practiceTitle')} ${cur}/${total}`;
-    const toFreeBtn = $('btn-practice-to-free');
-    if (toFreeBtn) {
-      toFreeBtn.style.display = typeof model.evaluate !== 'function' ? '' : 'none';
-    }
+    const { active, stepIdx } = state.practice, model = getActiveModel(), total = model.steps.length;
+    const isDone = !active && isPracticeDone();
+    const isShown = state.mode === 'library' && total > 0 && (active || isDone || isMobileViewport());
+    bar.style.display = isShown ? 'flex' : 'none';
+    if (!isShown) return;
+    const put = (id, isIn, text) => {
+      const el = $(id);
+      if (!el) return;
+      el.style.display = isIn ? '' : 'none';
+      if (text && el.textContent !== text) el.textContent = text;
+    };
+    put('practice-progress-lbl', active, `${t('practiceTitle')} ${Math.min(total, stepIdx + 1)}/${total}`);
+    put('btn-practice-start', !active, t(isDone ? 'btnPracticeAgain' : 'btnPracticeStart'));
+    put('btn-practice-auto', active);
+    put('btn-practice-to-free', (active || isDone) && typeof model.evaluate !== 'function');
+    put('btn-practice-exit', active);
+  }
+
+  /** The model lies there finished, just as it was folded along. */
+  function isPracticeDone() {
+    return state.practice.doneWith === state.selectedId && !state.playing && state.playPos >= getActiveModel().steps.length - 0.001;
   }
 
   function syncPracticeToPlayPos() {
@@ -1689,6 +1808,7 @@ export function initOrigamiStudio() {
     }
     exitPracticeMode(false);
     state.mode = newMode;
+    state.autoOrbit = false;
     resetLook();
     clearInteractiveDraft();
     rebuildCompiledTimeline();
@@ -1736,8 +1856,9 @@ export function initOrigamiStudio() {
     const mp = model.paper || { width: 2, height: 2, rotationDeg: 0 };
     const isSq = Math.abs((mp.width || 2) - (mp.height || 2)) < 1e-3;
     const rot = mp.rotationDeg || 0;
+    const isKept = keepWhatLies();
     if (state.freeSteps.length > 0) setWorkAside();
-    state.freeTitle = `${loc.displayName} ${t('customSuffix')}`;
+    state.freeTitle = t('myOwnTitle', loc.displayName);
     state.freePaper = {
       presetId: mp.presetId || (isSq ? (rot === 45 ? 'diamond' : 'square') : 'custom'),
       width: mp.width || 2,
@@ -1758,6 +1879,7 @@ export function initOrigamiStudio() {
     state.freeRedo = [];
     state.activeWorkId = null;
     state.mode = 'free';
+    state.autoOrbit = false;
     resetLook();
     clearInteractiveDraft();
     rebuildCompiledTimeline();
@@ -1772,6 +1894,7 @@ export function initOrigamiStudio() {
     saveFreeDraft();
     if (isMobileViewport()) closeSheet();
     syncUI();
+    showToast(t(isKept ? 'toastKeptAside' : 'toastContinuedInFree'), isKept ? 3600 : 2400);
   }
 
   let angleHoldTimer = null;
@@ -2281,7 +2404,7 @@ export function initOrigamiStudio() {
     if (glance) return look();
     const { compiledPlanar, snapPoints, lineSnapPoints, freeSteps, playPos } = state;
     Object.assign(state, shownSheet());
-    glance = { told: false };
+    glance = { told: false, isPast: state.freeSteps !== freeSteps };
     try {
       return look();
     } finally {
@@ -2408,8 +2531,9 @@ export function initOrigamiStudio() {
 
   function setFreePaperSize(paperSpec, toastLabel = '') {
     putPaperDown();
-    if (state.freeSteps.length > 0) setWorkAside();
-    state.freePaper = { ...paperSpec };
+    layAsideForNewSheet();
+    state.freePaper = state.ownPaper = { ...paperSpec };
+    saveOwnPaper(paperSpec);
     state.freeSteps = [];
     state.freeRedo = [];
     state.activeWorkId = null;
@@ -2432,11 +2556,22 @@ export function initOrigamiStudio() {
     if (isMobileViewport()) closeSheet();
   }
 
-  function applyPaperSizePreset(presetId) {
+  const presetSpec = ({ cmW, cmH, rotationDeg, id }) => makePaperSpec(cmW, cmH, rotationDeg, id);
+
+  function applyPaperSizePreset(presetId, isQuiet = false) {
     const preset = PAPER_SIZE_PRESETS[presetId];
     if (!preset) return;
-    const spec = makePaperSpec(preset.cmW, preset.cmH, preset.rotationDeg, preset.id);
-    setFreePaperSize(spec, `${t(preset.nameKey)} (${formatRatioLabel(spec)})`);
+    const spec = presetSpec(preset);
+    setFreePaperSize(spec, isQuiet ? '' : `${t(preset.nameKey)} (${formatRatioLabel(spec)})`);
+  }
+
+  /** Before the first fold a phone shows the sheets there are to take one from: the drawer has them far down. */
+  const PAPERS_AT_HAND = ['square', 'a4', 'letter', 'rect21', 'bill'];
+  function paperChips() {
+    return PAPERS_AT_HAND.map((id) => {
+      const { nameKey } = PAPER_SIZE_PRESETS[id], { width, height } = presetSpec(PAPER_SIZE_PRESETS[id]), w = width * 12, h = height * 12;
+      return `<button class="ctx-chip has-pic" data-ctx-paper="${id}"><svg class="way-pic" viewBox="0 0 46 36" aria-hidden="true"><rect x="${23 - w / 2}" y="${18 - h / 2}" width="${w}" height="${h}" fill="${state.frontColor}"/></svg><span>${t(nameKey)}</span></button>`;
+    }).join('');
   }
 
   function swapPaperOrientation() {
@@ -2452,9 +2587,17 @@ export function initOrigamiStudio() {
     setFreePaperSize(spec, formatRatioLabel(spec));
   }
 
+  /** The next sheet is another work, with a name of its own (one that was given before the first fold stays). */
+  function layAsideForNewSheet() {
+    if (!state.freeSteps.length) return;
+    setWorkAside();
+    state.freeTitle = t('defaultFreeTitle');
+  }
+
   function resetFreeStudio() {
     putPaperDown();
-    if (state.freeSteps.length > 0) setWorkAside();
+    layAsideForNewSheet();
+    state.freePaper = { ...(state.ownPaper || makePaperSpec(15, 15, 0, 'square')) };
     state.freeSteps = [];
     state.freeRedo = [];
     state.activeWorkId = null;
@@ -3075,7 +3218,7 @@ export function initOrigamiStudio() {
 
     const isPre = toolType === 'precrease';
     const subFoldType = isPre ? foldDir : toolType;
-    const subAngle = isPre ? 155 : angleDeg;
+    const subAngle = isPre ? 180 : angleDeg;
     const mSeed = seedPoint ? [2 * mx - seedPoint[0], seedPoint[1]] : null;
     const mirrorStep = namedAsPair({
       type: 'multiFold',
@@ -3935,7 +4078,8 @@ export function initOrigamiStudio() {
     const { initState, compiledSteps } = state.compiledPlanar, out = [];
     for (let i = compiledSteps.length - 1; i >= 0 && out.length < most; i--) {
       const { step } = compiledSteps[i], { faces } = i ? compiledSteps[i - 1].endState : initState;
-      for (const { type, foldType, p1, p2, side, angleDeg = 180, heldUV, planeNormal } of isPairOfFolds(step) ? step.folds : [step]) {
+      // (several made at once count one by one, and those repeated behind are made at once as well)
+      for (const { type, foldType, p1, p2, side, angleDeg = 180, heldUV, planeNormal } of (step.type === 'multiFold' || step.behind) && step.folds || [step]) {
         if (!['valley', 'mountain', 'precrease'].includes(foldType || type) || !p1 || !p2 || angleDeg < 170) continue;
         out.push({ faces, p1: v3(...p1), p2: v3(...p2), side, heldUV, isRaised: !!planeNormal, from: heldUV && materialPointAt(faces, { u: heldUV[0], v: heldUV[1] }) });
       }
@@ -4559,7 +4703,7 @@ export function initOrigamiStudio() {
   function untilItStands() {
     const { dragStill: still } = state;
     if (gestureMode !== 'drag-fold' || !mayStandThere()) return null;
-    const share = (performance.now() - still.at) / HAND_BACK_STAND_MS, progress = Math.min(1, (share - 0.55) / 0.45);
+    const share = (performance.now() - still.at) / HAND_BACK_STAND_MS, progress = Math.min(1, (share - 0.25) / 0.75);
     return progress > 0 ? { pointer: state.dragFinger, progress, label: t('handStandLabel', standingDeg()), isBelow: !withFinger() } : null;
   }
 
@@ -4780,9 +4924,8 @@ export function initOrigamiStudio() {
     const ways = isPile && frontOpens.get(uv), wide = ways ? (withFinger() ? 48 : 38) : 16;
     const hg = ways ? ways.hinge : state.dragHinge;
     if (hg) hg.openAt ||= materialPointAt(hg.compiled.evaluate(0, { progress: 0, bend: false }).faces, state.dragHeldSpot || uv, 0.05);
-    if (ways && ((hg?.openAt && near(hg.openAt, wide)) || ways.pairs.some(g => near(g.pair.unfolded, wide)))) {
-      Object.assign(state, { dragScopeMode: 'single', dragHinge: hg, dragGrabPairs: ways.pairs, dragWayBack: ways.back });
-    }
+    const takeFront = () => ways && Object.assign(state, { dragScopeMode: 'single', dragHinge: hg, dragGrabPairs: ways.pairs, dragWayBack: ways.back });
+    if (ways && ((hg?.openAt && near(hg.openAt, wide)) || ways.pairs.some(g => near(g.pair.unfolded, wide)))) takeFront();
     if (hg?.openAt && near(hg.openAt, wide)) {
       hg.t = 0;
       hg.arcT = 0;
@@ -4797,6 +4940,7 @@ export function initOrigamiStudio() {
     if (X && dot(sub(X, foot), norm(sub(foot, state.dragStart))) * paperPixelScale(foot, w, h) > (withFinger() ? 30 : 24)) {
       const hit = closestOnHandPath(projectHandPath(hg.path, lastCam, w, h), sx, sy, 1, 1);
       Object.assign(hg, { t: hit.t, arcT: hit.t, opening: null, seen: hg.t0 });
+      takeFront();
       Object.assign(state, { dragHingeActive: true, dragMotion: 'swing', dragFrame: { still: true } });
       return;
     }
@@ -4936,23 +5080,26 @@ export function initOrigamiStudio() {
   const lastAgain = new WeakMap(); // sheet -> Map(index of a step -> how it looks when that one is folded last, or null)
 
   /**
-   * The fold because of which the sheet held at `uv` lies where it lies: { step, sheet, others }, with the
-   * `others` folded before it. One made earlier will do as well if nothing was laid over it since.
+   * The fold because of which the sheet held at `uv` lies where it lies: { step, sheet, others, from }, with the
+   * `others` folded before it. One made earlier (step number `from`) will do as well if nothing was laid over it since.
    */
   function foldLaidAt(uv) {
     const { freeSteps: steps, compiledPlanar: now } = state;
     const made = now.activeFolds.filter(f => isInSheets(f.movingUVs, uv)).pop(), step = made?.step;
     // A tip turned inside or around can be set at another angle just as well, a squashed one cannot
     if (!step || step.planeNormal || !(step.type === 'wall' ? step.over : step.way ? step.way !== 'squash' : editableAngleOf(step) >= 168)) return null;
-    if (step === steps[steps.length - 1]) return { step, sheet: now, others: steps.slice(0, -1) };
+    if (step === steps[steps.length - 1]) return { step, sheet: now, others: steps.slice(0, -1), from: steps.length - 1 };
     if (!lastAgain.has(now)) lastAgain.set(now, new Map());
     const known = lastAgain.get(now), id = made.foldId;
     if (!known.has(id)) {
       const last = foldedLast(state.freePaper, steps, id, now);
-      known.set(id, last && liesAlike(last.sheet.finalState.faces, now.finalState.faces, 2e-3) ? last : null);
+      known.set(id, last && liesAlike(last.sheet.finalState.faces, now.finalState.faces, 2e-3) ? { ...last, from: id } : null);
     }
     return known.get(id);
   }
+
+  /** Number `from` of the steps is about to be made anew elsewhere: how undoing puts it back, to where and when it was folded. */
+  const asItLay = (steps, from) => (from < steps.length - 1 ? { ...steps[from], at: from } : steps[from]);
 
   /** That takes a moment to find out: it is done as soon as the hand has come down, before it pulls. */
   function lookAtFoldOf(grab) {
@@ -4970,7 +5117,7 @@ export function initOrigamiStudio() {
   function softFoldAt(uv) {
     const laid = foldLaidAt(uv);
     if (!laid) return null;
-    const { step, sheet, others: rest } = laid, hint = sheet.topUnfoldHint;
+    const { step, sheet, others: rest, from } = laid, hint = sheet.topUnfoldHint;
     const [a, b, more] = step.folds || [plainFoldOf(step)], type = step.type === 'wall' ? step.foldDir : a.foldType || a.type;
     // Both ears folded at once go on moving alike, and so do a flap in front and the one behind it
     const alike = b && (step.behind || Math.hypot(a.p1[1] - b.p1[1], a.p2[1] - b.p2[1], a.p1[0] + b.p1[0] - a.p2[0] - b.p2[0]) < 1e-6);
@@ -4990,7 +5137,7 @@ export function initOrigamiStudio() {
     // (the end of a neck goes along when it is pulled aside; towards the neck it is folded over, for a head)
     const { evaluate } = sheet.compiledSteps[rest.length], before = (sheet.compiledSteps[rest.length - 1]?.endState || sheet.initState).faces;
     return {
-      step, hint, flap, type, evaluate, before, others: rest, mirror: !!b && !step.behind, behind: !!step.behind, scope: a.layerScope === 'all' ? 'all' : 'top',
+      step, from, hint, flap, type, evaluate, before, others: rest, mirror: !!b && !step.behind, behind: !!step.behind, scope: a.layerScope === 'all' ? 'all' : 'top',
       open, tip, aside: !!step.way, isLoose: !!step.loose && !step.way,
     };
   }
@@ -5234,7 +5381,7 @@ export function initOrigamiStudio() {
     const re = state.dragReopened;
     if (!re) return null;
     state.dragReopened = null;
-    if (state.dragSlid) return { ...re.before, slid: state.dragSlid.step };
+    if (state.dragSlid) return { ...re.before, slid: state.dragSlid.from };
     state.freeRedo = [];
     saveFreeDraft();
     syncUI();
@@ -5244,10 +5391,9 @@ export function initOrigamiStudio() {
   /** Add the fold just made, unless it only put an opened flap back where it had been. */
   function addDraggedFold(step, endState, before) {
     if (step.type === 'reangle') return addTurn(step, endState.faces);
-    const { slid } = before || {}, at = slid ? before.steps.indexOf(slid) : -1;
+    const slid = before && before.slid >= 0 ? asItLay(before.steps, before.slid) : null;
     if (!before || !liesAlike(endState?.faces, before.faces)) {
-      const was = slid && at < before.steps.length - 1 ? { ...slid, at } : slid;
-      const added = addFreeStep(slid ? { ...step, ...(slid.note ? { note: slid.note } : {}), was } : step, 0, true);
+      const added = addFreeStep(slid ? { ...step, ...(slid.note ? { note: slid.note } : {}), was: slid } : step, 0, true);
       if (added !== false || !slid) return added;
     }
     state.freeSteps = before.steps;
@@ -5329,6 +5475,7 @@ export function initOrigamiStudio() {
   /** Screen-space ridges of the last fold that still spring open and can be rubbed flat. */
   function getSpringyRidges(w, h) {
     if (!state.unpressedSpringback || !state.paperPhysics || !lastCam || state.playPos < state.freeSteps.length) return [];
+    if (glance?.isPast || laterFolds) return []; // (the paper lies there as it was before that fold)
     const segs = [];
     try {
       const fr = state.unpressedSpringback.compiled.evaluate(1, { progress: 1, bend: false });
@@ -7537,7 +7684,7 @@ export function initOrigamiStudio() {
     const nrm = sides.planeNormal || computeLinePlaneNormal(p1, p2, surfNormal);
     const needs3DPlane = Math.abs(nrm.z) > 1e-3 || Math.abs(p1.z || 0) > 1e-3 || Math.abs(p2.z || 0) > 1e-3;
     const isPreTool = uiTool === 'precrease';
-    const effAngleDeg = isPreTool ? 155 : angleDeg;
+    const effAngleDeg = isPreTool ? 180 : angleDeg;
     const angSuffix = isPreTool ? '' : ` (${effAngleDeg}°)`;
     const paperBounds = computePaperBounds(state.compiledPlanar.finalState.faces);
     const built = buildFoldStepWithMirror({
@@ -8320,16 +8467,25 @@ export function initOrigamiStudio() {
     syncPlaybackControls();
   }
 
+  /** The hand that follows along has other things to do: the paper falls back to where it lay. */
+  function dropPracticePull() {
+    practiceHeld = null;
+    if (!state.practice.pull) return;
+    state.practice.pull = null;
+    state.practice.returning = true;
+  }
+
   function releasePracticePull(at, w, h) {
     const pull = state.practice.pull;
     state.practice.pull = null;
     paperAudio.stopRustle();
     canvas.style.cursor = '';
-    // On a short way the hand's own wobble counts for more: less of it has to be covered
-    const px = Math.hypot(pull.far.x, pull.far.y);
+    // Paper that stands upright has come this share of its way; let go beyond that it falls over, before that it falls
+    // back. On a short way the hand's own wobble counts for more: less of it has to be covered
+    const px = Math.hypot(pull.far.x, pull.far.y), least = Math.SQRT1_2 - 0.35 * Math.max(0, Math.min(1, (90 - px) / 60));
     const share = carriedFraction(pull.path, pull.goal ?? pull.t);
     // (a hand that runs along the dashed line may set out askew, too)
-    if (share >= 0.5 - 0.2 * Math.max(0, Math.min(1, (90 - px) / 60)) || isLineTraced({ x: dragStartX, y: dragStartY }, at, w, h)) {
+    if (share >= least || isLineTraced({ x: dragStartX, y: dragStartY }, at, w, h)) {
       advancePracticeStep(false);
     } else {
       // Not carried far enough: the paper falls back open
@@ -8456,14 +8612,18 @@ export function initOrigamiStudio() {
   }
 
   function stepMouth(now) {
+    dropLostToy();
     const { mouth } = state;
     if (!mouth || mouth.held) return;
-    if (mouth.of !== state.compiledPlanar || !mouthHere()) state.mouth = null;
-    else {
-      const t01 = Math.min(1, Math.max(0, now - mouth.since) / mouth.dur), k = t01 * t01 * (3 - 2 * t01);
-      showMouth(mouth.from + (mouth.to - mouth.from) * k, 1 - k);
-      if (t01 === 1) keepMouth();
-    }
+    const t01 = Math.min(1, Math.max(0, now - mouth.since) / mouth.dur), k = t01 * t01 * (3 - 2 * t01);
+    showMouth(mouth.from + (mouth.to - mouth.from) * k, 1 - k);
+    if (t01 === 1) keepMouth();
+  }
+
+  /** Someone pressed a key and looks at an earlier step now, or the fold is undone: then there is nothing left in the hand. */
+  function dropLostToy() {
+    if (state.mouth && (state.mouth.of !== state.compiledPlanar || !mouthHere())) state.mouth = null;
+    if (state.pleat && (state.pleat.of !== state.compiledPlanar || !pleatsHere())) state.pleat = null;
   }
 
   /** As it is now it stays. That is no fold of its own: undoing lays the paper flat again. */
@@ -8557,12 +8717,9 @@ export function initOrigamiStudio() {
   function stepPleats(now) {
     const { pleat } = state;
     if (!pleat || pleat.held) return;
-    if (pleat.of !== state.compiledPlanar || !pleatsHere()) state.pleat = null;
-    else {
-      const t01 = Math.min(1, Math.max(0, now - pleat.since) / pleat.dur);
-      showPleats(pleat.of.pleats.between(pleat.from, pleat.to, t01 * t01 * (3 - 2 * t01)));
-      if (t01 === 1) keepPleats();
-    }
+    const t01 = Math.min(1, Math.max(0, now - pleat.since) / pleat.dur);
+    showPleats(pleat.of.pleats.between(pleat.from, pleat.to, t01 * t01 * (3 - 2 * t01)));
+    if (t01 === 1) keepPleats();
   }
 
   /** As it is now it stays. That is no fold of its own: undoing lays the paper flat again. */
@@ -8860,9 +9017,12 @@ export function initOrigamiStudio() {
    * very tip in which a ridge ends is there to be folded over, and so is a corner closer to the finger
    * than the ridge. (But nobody folds a blunt corner along its own ridge: who sets off there rubs it from
    * end to end.) An edge that is closer is pulled, unless the way goes straight along the ridge.
+   * Who has just been asked to rub it begins at its very end, corner or not.
    */
-  function rubsRidge({ grab, ridges, sx, sy }, dx, dy, w, h) {
+  function rubsRidge({ grab, ridges, sx, sy, wants }, dx, dy, w, h) {
+    if (wants === 'paper') return false;
     if (!ridges.length || !grab) return ridges.length > 0;
+    if (state.unpressedSpringback?.isTold && isRubMotion(ridges, dx, dy, 0.92)) return true;
     const at = projectPoint(worldToCamera(grab.pt, lastCam), w, h), off = Math.hypot(at.x - sx, at.y - sy);
     const isCloser = !ridgesNear(ridges, sx, sy, off + 5).length;
     const longest = Math.max(...ridges.map(({ s1, s2 }) => Math.hypot(s2.x - s1.x, s2.y - s1.y)));
@@ -8891,7 +9051,7 @@ export function initOrigamiStudio() {
       gestureMode = 'crease-rub';
       state.hoverEdge = null;
       state.hoverCorner = null;
-      state.creaseRub = { ...createCreaseRub(getSpringyRidges(w, h)), restP: state.unpressedSpringback.targetP, pointer: { x, y } };
+      state.creaseRub = { ...createCreaseRub(getSpringyRidges(w, h)), restP: state.unpressedSpringback.targetP, pointer: { x, y }, hp };
       paperAudio.startRustle();
       rubCreaseTo(hp.sx, hp.sy);
       rubCreaseTo(x, y);
@@ -8909,6 +9069,19 @@ export function initOrigamiStudio() {
       hp.grab = cornerWithin(hp, x, y, w, h, opened) || opened || hp.grab;
     }
     liftPaper(hp, useAll, e, x, y, w, h);
+  }
+
+  /** The hand set off along the ridge and then left it without having rubbed much: it is the paper it wants. */
+  function liftsFromRidge(e, x, y, w, h) {
+    const { hp, segs, coverage, restP } = state.creaseRub;
+    if (!hp?.grab || coverage > 0.3 || ridgesNear(segs, x, y, withFinger() ? 40 : 30).length) return false;
+    state.unpressedSpringback.targetP = restP;
+    state.creaseRub = null;
+    paperAudio.stopRustle();
+    gestureMode = 'hand-pending';
+    handPending = Object.assign(hp, { wants: 'paper' });
+    commitHandPending(e, x, y, w, h);
+    return true;
   }
 
   /** Does this pull fold the next strip of pleated paper? All that lies pleated there is between the fingers then. */
@@ -8960,6 +9133,7 @@ export function initOrigamiStudio() {
   function beginTwoFingers(w, h) {
     paperAudio.stopRustle();
     canvas.style.cursor = '';
+    dropPracticePull();
     clearInteractiveDraft();
     lastLineTapFold = null;
     lineReadyHold = null;
@@ -9502,7 +9676,7 @@ export function initOrigamiStudio() {
       return;
     }
     if (gestureMode === 'crease-rub' && state.creaseRub) {
-      rubCreaseTo(x, y);
+      if (!liftsFromRidge(e, x, y, w, h)) rubCreaseTo(x, y);
       return;
     }
 
@@ -9531,6 +9705,7 @@ export function initOrigamiStudio() {
 
     // 2a-pull. Live interactive 3D Pull / Open Pocket / Boat Hull dragging on paper!
     if (gestureMode === 'mouth') {
+      dropLostToy();
       if (state.mouth?.held) pullMouth(x, y);
       else if (state.pleat?.held) pullPleats(x, y);
       return;
@@ -9930,9 +10105,11 @@ export function initOrigamiStudio() {
   }
 
   const isAmidPaper = (pt, r) => Array.from({ length: 12 }, (_, i) => (i * Math.PI) / 6).every(a => isPointOnPaper(v3(pt.x + r * Math.cos(a), pt.y + r * Math.sin(a), 0)));
-  /** How far the flap in the hand has been opened. */
+  /** How far to the right the hand has gone since it came down (what it took hold of may have been laid under it since). */
+  const sweptBy = () => handTrail[handTrail.length - 1].x - handTrail[0].x;
   /** Did the finger come down only somewhere near what it took hold of? */
   const isBesideGrip = ({ dx, dy }) => Math.hypot(dx, dy) > (withFinger() ? 14 : 9);
+  /** How far the flap in the hand has been opened. */
   const openedSoFar = () => (state.dragHingeActive ? 1 - state.dragProgress : state.dragProgress);
 
   /**
@@ -10009,10 +10186,15 @@ export function initOrigamiStudio() {
 
   /** A sheet on its way over lies there at once: something else is to be done with it. */
   function finishTurnOver() {
-    if (!turnsOver) return;
+    if (turnsOver) finishLook();
+  }
+
+  /** … and so does whatever the eye was on its way to. */
+  function finishLook() {
+    if (!state.targetCamera) return;
     Object.assign(state.camera, state.targetCamera);
     state.targetCamera = null;
-    keepTurnedOver();
+    if (turnsOver) keepTurnedOver();
     renderAll(); // (the hand that comes now goes by what is drawn)
   }
 
@@ -10026,7 +10208,7 @@ export function initOrigamiStudio() {
     if (mode !== 'free' || !isHandMode() || half % 2 === 0 || playPos < freeSteps.length || !compiledPlanar.finalState.faces.every(f => f.pts.every(p => Math.abs(p.z || 0) < 0.04))) return;
     const over = (p) => v3(-p.x, p.y, -(p.z || 0));
     Object.assign(cam, { yaw: cam.yaw - half * Math.PI, target: over(cam.target), spin: -cam.spin });
-    Object.assign(state, { spinRest: -state.spinRest, deskAt: { x: -deskAt.x, y: deskAt.y }, lookAt: lookAt && { at: over(lookAt.at), from: over(lookAt.from) }, activeCamPreset: showsWholePaper() ? 'front' : '' });
+    Object.assign(state, { spinRest: -state.spinRest, walked: null, deskAt: { x: -deskAt.x, y: deskAt.y }, lookAt: lookAt && { at: over(lookAt.at), from: over(lookAt.from) }, activeCamPreset: showsWholePaper() ? 'front' : '' });
     lastCam = { ...lastCam, ...eyeAt(canvas.clientWidth, canvas.clientHeight) };
     state.settle = null;
     noteTurnOver(true);
@@ -10052,6 +10234,7 @@ export function initOrigamiStudio() {
     if (gestureMode === 'mouth') {
       if (activePointers.size === 0) gestureMode = 'none';
       canvas.style.cursor = '';
+      dropLostToy();
       if (state.mouth?.held) letMouthGo(x, y);
       else if (state.pleat?.held) letPleatsGo(x, y);
       return;
@@ -10338,7 +10521,7 @@ export function initOrigamiStudio() {
       if (flick) {
         letFallBack();
         const { yaw, pitch } = state.camera;
-        comeToRest(resolveTurnRelease({ yaw, pitch, startYaw: yaw, vx: flick, vy: 0, dx: x - dragStartX, flat: true }));
+        comeToRest(resolveTurnRelease({ yaw, pitch, startYaw: yaw, vx: flick, vy: 0, dx: sweptBy(), flat: true }));
         if (!flickHintShown) {
           flickHintShown = true;
           showToast(t('toastFlickHint'), 3600);
@@ -10360,7 +10543,7 @@ export function initOrigamiStudio() {
         const stale = handAt - turn.at > 90, flick = flickOver(handTrail, handAt) || pushOver(handTrail, handAt);
         const rest = resolveTurnRelease({
           yaw: state.camera.yaw, pitch: state.camera.pitch, startYaw: turn.startYaw, startPitch: turn.startPitch,
-          vx: flick || (stale ? 0 : turn.vx), vy: flick || stale ? 0 : turn.vy, dx: x - dragStartX,
+          vx: flick || (stale ? 0 : turn.vx), vy: flick || stale ? 0 : turn.vy, dx: flick ? sweptBy() : x - dragStartX,
           flat: (state.compiledPlanar?.finalState?.faces || []).every(f => f.pts.every(p => Math.abs(p.z || 0) < 0.04)),
         });
         if (rest) comeToRest(rest);
@@ -10409,11 +10592,7 @@ export function initOrigamiStudio() {
       paperAudio.stopRustle();
       canvas.style.cursor = '';
       restSheet();
-      if (state.practice.pull) {
-        state.practice.pull = null;
-        state.practice.returning = true;
-      }
-      practiceHeld = null;
+      dropPracticePull();
       clearInteractiveDraft();
       updateFreeBanner();
     }
@@ -10422,6 +10601,7 @@ export function initOrigamiStudio() {
   canvas.addEventListener('wheel', (e) => {
     e.preventDefault();
     if (activePointers.size > 0) return; // the hand holds the paper right now
+    finishLook();
     const { x, y, w, h } = getCanvasCoords(e);
     // Two fingers spread on a trackpad arrive as small steps with the Ctrl key
     const by = e.deltaY * (e.deltaMode === 1 ? 30 : 1) * (e.ctrlKey ? 0.01 : 0.001);
@@ -10536,9 +10716,9 @@ export function initOrigamiStudio() {
     } else if (key === '2') {
       applyCameraPreset(0.0, deskPitchOr(0.02), 'front');
     } else if (key === '3') {
-      applyCameraPreset(1.48, 0.22);
+      lookFromTheSide();
     } else if (key === '4') {
-      applyCameraPreset(0.0, 1.32);
+      lookFromAbove();
     } else if (key === '5') {
       applyCameraPreset(Math.PI, deskPitchOr(0.04), 'back');
     } else if (state.mode === 'free') {
@@ -10695,10 +10875,13 @@ export function initOrigamiStudio() {
       const hasNote = !!(s.displayNote && s.displayNote.trim());
       pill.innerHTML = `
         <span class="step-num">${idx + 1}</span>
-        <span class="step-txt">${s.displayLabel || s.displayTech}</span>
-        ${hasNote ? `<span class="step-pill-note-dot" title="${s.displayNote.replace(/"/g, '&quot;')}"></span>` : ''}
+        <span class="step-txt"></span>
+        ${hasNote ? '<span class="step-pill-note-dot"></span>' : ''}
         ${state.mode === 'free' ? `<button class="step-del" title="${t('stepDeleteTitle')}" data-del="${idx}">×</button>` : ''}
       `;
+      // (words out of a file or a link are never read as markup)
+      pill.querySelector('.step-txt').textContent = s.displayLabel || s.displayTech;
+      if (hasNote) pill.querySelector('.step-pill-note-dot').title = s.displayNote;
       pill.addEventListener('click', (ev) => {
         if (ev.target.dataset.del !== undefined) {
           ev.stopPropagation();
@@ -10814,8 +10997,8 @@ export function initOrigamiStudio() {
     return namedAsPair({ ...step, way, folds }, folds[0]);
   }
 
-  /** Which of the ways below the paper this fold was made: '' if its tip was simply folded over. */
-  const wayOfFold = (step) => step?.way || (step?.pull ? handsOwn(step).type : '');
+  /** Which of the ways below the paper this fold was made: '' if its tip was simply folded over, 'stand' if the flap stands there instead. */
+  const wayOfFold = (step) => step?.way || (step?.type === 'stand' ? 'stand' : step?.pull ? handsOwn(step).type : '');
 
   /** The plain fold along the hinge a corner was pulled over until its pocket opened: all that hangs on it goes along. */
   function plainFoldOfPull({ was, pull, plies, heldWith, ...fold }, base) {
@@ -10870,7 +11053,8 @@ export function initOrigamiStudio() {
 
   /** How else the crease just made can be folded: [{ way, step, done }], the plain fold first (`done`: see outcomeOf). Null while there is nothing to choose. */
   function waysOfLastFold() {
-    const last = state.freeSteps[state.freeSteps.length - 1], step = frontOf(last), simple = !step || step.pull ? null : plainFoldOf(step);
+    const last = state.freeSteps[state.freeSteps.length - 1];
+    const step = wayOfFold(last) === 'stand' ? waysKnown.get(last)?.found?.[0].step : frontOf(last), simple = !step || step.pull ? null : plainFoldOf(step);
     if (!step || (!step.pull && ((simple?.type !== 'valley' && simple?.type !== 'mountain' && !isPairOfFolds(simple)) || simple.isPrecrease))) return null;
     return aboutLast(waysKnown, base => seekWays(base, step, simple));
   }
@@ -11062,9 +11246,21 @@ export function initOrigamiStudio() {
 
   /** The flap whose end was just folded back stands over that place instead, like the wall of a box. A wing is raised as it is folded. */
   function standLastInstead() {
-    const to = standInsteadOfLast(), toast = to && t('handStandToast', to.deg);
-    if (!to) return;
-    if (!to.own) { foldLastAs(makeStandStep(to.flap, to.deg), { toast, at: 0.05 }); return; }
+    const to = standInsteadOfLast(), toast = to && t('handStandToast', to.deg), index = state.freeSteps.length - 1, last = state.freeSteps[index];
+    if (!to || wayOfFold(last) === 'stand') return;
+    if (!to.own) {
+      const seen = standSeen.get(last)?.found, list = waysOfLastFold()
+        || [{ way: '', step: withoutPast(last), done: outcomeOf(sheetBefore(index).faces, state.compiledPlanar.finalState.faces) }];
+      foldLastAs(makeStandStep(to.flap, to.deg), {
+        toast, at: 0.05,
+        keep: (now, base) => {
+          standsAs.set(now, to);
+          waysKnown.set(now, { base, found: list });
+          if (seen) standSeen.set(now, { base, found: seen });
+        },
+      });
+      return;
+    }
     finishSettleNow();
     if (addFreeStep(wingToStand(to.deg)) !== false) showToast(toast, 2200);
   }
@@ -11094,8 +11290,9 @@ export function initOrigamiStudio() {
     const look = () => {
       if (state.freeSteps[index] !== step || state.compiledPlanar !== cp) return;
       if (activePointers.size || state.settle) { setTimeout(look, 200); return; }
-      const { topUnfoldHint, unfoldHints } = pull.held.compiledPlanar;
-      const flap = step.targetFoldId === undefined ? topUnfoldHint : unfoldHints.find(q => q.foldId === step.targetFoldId);
+      const { topUnfoldHint, unfoldHints, wholeUnfoldHints } = pull.held.compiledPlanar;
+      const flap = step.targetFoldId === undefined ? topUnfoldHint : [...unfoldHints, ...wholeUnfoldHints].find(q => q.foldId === step.targetFoldId); // (both of a pair at once)
+      if (!flap && !fellBack) return;
       const ways = otherMeaningsOf(pull, flap, !fellBack && /^unfold/.test(step.type), fellBack);
       if (!ways.length) return;
       meantElse.set(step, { steps: pull.steps, ways, fellBack });
@@ -11150,7 +11347,7 @@ export function initOrigamiStudio() {
   /** The flap that fell back, laid instead where the hand let go of it: folded elsewhere, if it was folded last. */
   function shiftedTo(held, sx, sy, w, h) {
     Object.assign(state, held, { dragHingeActive: false, dragIsUnfold: false, dragUnfoldArc: null, dragUnfoldGhost: null, dragBack: null, dragSlid: null });
-    const { dragSoft: soft } = state;
+    const { dragSoft: soft, freeSteps: had } = state;
     if (!soft || soft.aside || !holdAnew(soft.others, soft.flap, w, h)) return null;
     state.dragReopened.left = true;
     Object.assign(state, { dragMotion: 'fold', dragSlid: { ...soft, at: held.dragStart, held, sheet: [], reach: Infinity }, dragLiveKey: '' });
@@ -11158,7 +11355,7 @@ export function initOrigamiStudio() {
     const { dragLiveStep: step, dragLiveCompiled: made, dragCancelZone } = state;
     if (!step || !made || made.blocked || dragCancelZone || !foldsAlike(soft, 0) || gapToLanding(sx, sy, w, h) > (withFinger() ? 30 : 22)) return null;
     return {
-      way: 'shift', step: { ...asLaid(step), ...(soft.step.note ? { note: soft.step.note } : {}), was: soft.step }, steps: soft.others,
+      way: 'shift', step: { ...asLaid(step), ...(soft.step.note ? { note: soft.step.note } : {}), was: asItLay(had, soft.from) }, steps: soft.others,
       done: outcomeOf(state.compiledPlanar.finalState.faces, made.endState.faces),
     };
   }
@@ -11270,7 +11467,7 @@ export function initOrigamiStudio() {
       step.type = 'precrease';
       step.foldDir = prevDir;
       step.creaseType = prevDir;
-      step.angleDeg = 155;
+      step.angleDeg = 180;
       step.labelEn = prevDir === 'mountain' ? 'Back Pre-crease' : 'Pre-crease';
       step.labelKo = prevDir === 'mountain' ? '뒤로 접었다 펴기' : '접었다 펴기';
       step.techniqueEn = step.labelEn;
@@ -11405,6 +11602,23 @@ export function initOrigamiStudio() {
       const last = state.freeSteps[state.freeSteps.length - 1], meant = whatElseWasMeant(), more = pleatsLeft();
       if (ctxPlaces?.folds !== state.freeSteps.length) ctxPlaces = null;
       const all = { ways: waysOfLastFold(), stands: standInsteadOfLast(), other: otherPileOfLast(), behind: behindOfLast() }, standing = all.stands && standOfLast(all.stands);
+      if (!state.freeSteps.length && !armedPre && isMobileViewport()) {
+        const wasShut = bar.style.display === 'none', sig = `papers:${state.lang}:${state.frontColor}`;
+        bar.style.display = 'flex';
+        if (sig !== lastCtxBarSig) {
+          lastCtxBarSig = sig;
+          bar.classList.remove('is-low');
+          bar.innerHTML = `<span class="ctx-ways" role="group" aria-label="${t('papersTitle')}">${paperChips()}</span>`;
+        }
+        if (wasShut) comesUp(bar);
+        bar.querySelectorAll('[data-ctx-paper]').forEach(b => {
+          const on = b.dataset.ctxPaper === state.freePaper.presetId;
+          b.classList.toggle('active', on);
+          b.setAttribute('aria-pressed', String(on));
+        });
+        syncPressCreaseButton();
+        return;
+      }
       if (!canSwing && !armedPre && !meant) {
         bar.style.display = 'none';
         syncPressCreaseButton();
@@ -11469,6 +11683,11 @@ export function initOrigamiStudio() {
       }
       bar.querySelectorAll('[data-ctx-way]').forEach(b => {
         const on = b.dataset.ctxWay === wayOfFold(state.freeSteps[state.freeSteps.length - 1]);
+        b.classList.toggle('active', on);
+        b.setAttribute('aria-pressed', String(on));
+      });
+      bar.querySelectorAll('[data-ctx-stand]').forEach(b => {
+        const on = !!stands && !stands.own && wayOfFold(last) === 'stand';
         b.classList.toggle('active', on);
         b.setAttribute('aria-pressed', String(on));
       });
@@ -11549,7 +11768,7 @@ export function initOrigamiStudio() {
           ` : ''}
           <button class="ctx-chip" data-ctx-skill="swivel">${t('ctxSkillSwivel')}</button>
           <button class="ctx-chip" data-ctx-skill="pleat">${t('ctxSkillPleat')}</button>
-          <button class="ctx-chip ctx-cancel" data-ctx-clear="1" aria-label="Cancel">✕</button>
+          <button class="ctx-chip ctx-cancel" data-ctx-clear="1" aria-label="${t('ariaCancel')}">✕</button>
         `;
       }
       const dirChip = bar.querySelector('[data-ctx-dir]');
@@ -11593,7 +11812,7 @@ export function initOrigamiStudio() {
           ${!isPresetDeg ? `<span class="ctx-chip active">${lastEdit.deg}°</span>` : ''}
           ${isQuickFix ? `<span class="ctx-sep"></span><button class="ctx-chip" data-ctx-to-precrease="1">${t('ctxToPrecrease')}</button>` : ''}
           ${armedSkillLbl ? `<span class="ctx-sep"></span><button class="ctx-chip active-skill" data-ctx-reset-tool="1">${armedSkillLbl} ✕</button>` : ''}
-          <button class="ctx-chip ctx-cancel" data-ctx-dismiss-post="1" aria-label="Dismiss">✕</button>
+          <button class="ctx-chip ctx-cancel" data-ctx-dismiss-post="1" aria-label="${t('ariaClose')}">✕</button>
         `;
       }
       bar.querySelectorAll('[data-ctx-last-angle]').forEach(b => {
@@ -11676,8 +11895,8 @@ export function initOrigamiStudio() {
         const isActionStep = state.practice.guides.length > 0 && state.practice.guides[0].type === 'action';
         const turnsOver = getActiveModel().steps[cur - 1].type === 'flip';
         banner.style.display = 'flex';
-        const isPlain = !isActionStep && ['valley', 'mountain', 'precrease', 'multiFold'].includes(getActiveModel().steps[cur - 1].type);
-        sayHint(t(turnsOver ? 'practiceFlipBanner' : !isPlain ? 'practiceActionBanner' : foldsBehind() ? 'practiceBehindBanner' : 'practiceBanner', cur, total));
+        const { type } = getActiveModel().steps[cur - 1], isPlain = !isActionStep && ['valley', 'mountain', 'precrease', 'multiFold'].includes(type);
+        sayHint(t(turnsOver ? 'practiceFlipBanner' : !isPlain ? 'practiceActionBanner' : foldsBehind() ? 'practiceBehindBanner' : 'practiceBanner', cur, total, type === 'multiFold'));
       } else {
         banner.style.display = 'none';
       }
@@ -11709,7 +11928,7 @@ export function initOrigamiStudio() {
       } else if (state.creaseRub) {
         sayHint(t('bannerHandRubbing'));
       } else if (!state.playing && shownSteps() < state.freeSteps.length) {
-        sayHint(t('bannerLookingBack', shownSteps()));
+        sayHint(t('bannerLookingBack', shownSteps(), state.freeSteps.length - shownSteps()));
       } else if (shapingStep()) {
         sayHint(t('bannerHandShaped'));
       } else if (state.paperPhysics && state.unpressedSpringback?.isTold && !state.playing) {
@@ -11739,17 +11958,17 @@ export function initOrigamiStudio() {
           sayHint(t('bannerTurn'));
         } else {
           const note = state.dragLiveCompiled?.physicsNote;
-          const blockedNote = state.dragLiveCompiled?.blocked;
+          const blockedNote = state.dragLiveCompiled?.blocked, mayStand = mayStandThere();
           const base = blockedNote
             ? t(blockedNote === 'cross' ? 'bannerBlockedCross' : 'bannerBlockedCollide')
             : note
             ? t(note === 'tear' ? 'bannerPhysTear' : 'bannerPhysCollide')
-            : mayStandThere()
+            : mayStand
               ? t('bannerFoldBack')
             : state.dragSnapLabel
               ? t('bannerDragActiveSnap', state.dragSnapLabel)
               : t('bannerDragActiveNoSnap');
-          sayHint(withFinger()
+          sayHint(withFinger() || mayStand
             ? base
             : `${base} · ${t(state.dragStackedCorner && !holdsAllThere() ? 'bannerDragLayerHint' : 'bannerDragShiftHint')}`);
         }
@@ -11926,7 +12145,7 @@ export function initOrigamiStudio() {
     if (state.mode === 'free') {
       if (state.playing) updateFreeContextBar();
       else updateFreeBanner();
-    }
+    } else syncPracticeHud();
   }
 
   function syncWorksBadge() {
@@ -12201,13 +12420,23 @@ export function initOrigamiStudio() {
     return state.freeTool;
   }
 
+  const loupe = { R: 52, side: 0 }; // `side` of the paper it is on, -1 or 1, as long as the hand folds
+  /** Above the fingertip. Where the stage is too low for that it would cover half the paper: there it goes beside it, across from the hand. */
+  function loupePlace(x, y, w, h) {
+    const { R } = loupe, least = R + 8, within = (v, room) => Math.max(least, Math.min(room - least, v));
+    if (h < 420) {
+      const all = lastCam.paperItems || [], left = Math.min(x - 104, ...all.map(it => it.minX - R - 12)), right = Math.max(x + 104, ...all.map(it => it.maxX + R + 12));
+      const sides = [left >= least && -1, right <= w - least && 1].filter(Boolean);
+      if (!sides.includes(loupe.side)) loupe.side = sides.length === 2 ? (x - left > right - x ? -1 : 1) : sides[0] || 0;
+      if (loupe.side) return { cx: loupe.side < 0 ? left : right, cy: within(y, h) };
+    }
+    const above = y - 150 > least;
+    return { cx: within(above ? x : x + (x < w / 2 ? 104 : -104), w), cy: above ? y - 128 : Math.max(least, y - 30) };
+  }
+
   /** A fingertip hides exactly the spot that has to line up, so show it magnified beside it. */
   function drawTouchLoupe(w, h) {
-    const { x, y } = state.dragPointer;
-    const R = 52, ZOOM = 1.55;
-    const above = y - 150 > R + 8;
-    const cx = Math.max(R + 8, Math.min(w - R - 8, above ? x : x + (x < w / 2 ? 104 : -104)));
-    const cy = above ? y - 128 : Math.max(R + 8, y - 30);
+    const { x, y } = state.dragPointer, { R } = loupe, ZOOM = 1.55, { cx, cy } = loupePlace(x, y, w, h);
     const dpr = canvas.width / w;
     const src = (R / ZOOM) * 2;
     ctx.save();
@@ -12242,7 +12471,8 @@ export function initOrigamiStudio() {
     top: [$('work-card'), document.querySelector('.cam-bar'), $('free-quick-rail')],
     bottom: [$('free-context-bar'), $('btn-press-crease'), $('practice-hud-bar'), $('free-guide-banner')],
   };
-  const stageShift = { px: 0, to: 0, k: 1, was: null, checked: 0, w: 0, room: null, bars: [] }; // (px: moved up or down, k: enlarged)
+  const ROOM_FOR_WAYS = 142; // the hint at the bottom of a phone's stage and both rows of buttons above it
+  const stageShift = { px: 0, to: 0, best: 0, k: 1, was: null, checked: 0, w: 0, room: null, bars: [] }; // (px: moved up or down, k: enlarged; best: in the middle of the room)
 
   function findStageShift() {
     const stage = canvas.getBoundingClientRect();
@@ -12269,7 +12499,9 @@ export function initOrigamiStudio() {
     stageShift.room = { top: top + 6, bottom: bottom - (withFinger() ? 14 : 6) };
     // Seen from above the desk the near half of the sheet reaches down further than the far half up
     const low = isAtDesk() ? stage.width * 0.025 : stage.width > stage.height ? stage.height * 0.04 : 0;
-    return (top + bottom - stage.height) / 2 - low;
+    // (the buttons that come after a fold find their room free, and the paper need not make way for them)
+    const free = state.mode === 'free' && isHandMode() && stage.height > stage.width ? Math.min(bottom, stage.height - ROOM_FOR_WAYS) : bottom;
+    return (top + free - stage.height) / 2 - low;
   }
 
   /** The little crease map keeps to a corner of the stage where it hides neither paper nor the handle
@@ -12313,7 +12545,8 @@ export function initOrigamiStudio() {
     if (busy || handPending || activePointers.size) return;
     if (now - stageShift.checked > 160) {
       stageShift.checked = now;
-      stageShift.to = findStageShift();
+      stageShift.best = findStageShift();
+      stageShift.to = (state.mode === 'free' ? state.eyeKept?.shift : null) ?? stageShift.best;
       if (!isMobileViewport()) placeCreaseMap();
     }
     const jump = stageShift.w !== canvas.width; // first picture, or the screen was turned
@@ -12888,7 +13121,7 @@ export function initOrigamiStudio() {
       updateFreeContextBar();
     }
 
-    if (state.dragFoldActive && state.dragTouch && state.dragPointer && !state.settle) drawTouchLoupe(w, h);
+    if (state.dragFoldActive && state.dragTouch && state.dragPointer && !state.settle) drawTouchLoupe(w, h); else loupe.side = 0;
 
     if (state.showCP && !isMobileViewport() && $('cp-overlay').dataset.at !== 'none') {
       renderCreasePattern2D(cpCtx, cpCanvas.width, patternNow(frame), state.isDark, pAspectCur, frame.faces, frame.cuts, {
@@ -12955,6 +13188,7 @@ export function initOrigamiStudio() {
         const totalP = getActiveModel().steps.length;
         if (targetPos >= totalP) {
           state.practice.active = false;
+          state.practice.doneWith = state.selectedId;
           state.practice.guides = [];
           leaveDesk();
           syncUI();
@@ -13092,9 +13326,8 @@ export function initOrigamiStudio() {
           if (turnsOver) keepTurnedOver();
         }
       } else {
-        if (state.autoOrbit) {
-          state.camera.yaw += dt * 0.48;
-        }
+        if (state.autoOrbit && state.onTurntable) setSpin(state.spinRest += dt * 0.48);
+        else if (state.autoOrbit) state.camera.yaw += dt * 0.48;
         // Keep the paper smoothly centered as folds shift its centroid
         const kCenter = 1 - Math.exp(-dt * 6.5);
         state.camera.target.x += (rest.x - state.camera.target.x) * kCenter;
@@ -13180,19 +13413,14 @@ export function initOrigamiStudio() {
     }
   }
 
-  function refreshPngExportPreview() {
-    const img = $('png-preview-img');
-    if (!img) return;
-    const [pw, ph] = ($('png-resolution')?.value || '1280x960').split('x').map(Number);
-    const transparentBg = !!$('png-transparent')?.checked;
-    const frame = evaluateAtPos(state.playPos);
-    const previewW = 520;
-    const previewH = Math.round((previewW * ph) / pw);
-    const snap = renderSnapshotPng(frame, {
-      width: previewW,
-      height: previewH,
+  /** All of the paper as it lies on the stage, in a picture of whatever shape. */
+  function pictureOfStage(width, height) {
+    const transparentBg = !!$('png-transparent')?.checked, frame = evaluateAtPos(state.playPos);
+    return renderSnapshotPng(frame, {
+      width,
+      height,
       transparentBg,
-      camera: state.camera,
+      camera: wholeView(frame.faces, state.playPos),
       frontColor: state.frontColor,
       backColor: state.backColor,
       paperPattern: state.paperPattern,
@@ -13204,8 +13432,29 @@ export function initOrigamiStudio() {
       showWireframe: state.showWireframe,
       showXRay: state.showXRay,
       showShadow: !transparentBg,
-    });
-    img.src = snap.dataUrl;
+    }).dataUrl;
+  }
+
+  const pngSize = () => ($('png-resolution')?.value || '1280x960').split('x').map(Number);
+
+  function refreshPngExportPreview() {
+    const img = $('png-preview-img');
+    if (!img) return;
+    const [pw, ph] = pngSize();
+    img.src = pictureOfStage(520, Math.round((520 * ph) / pw));
+  }
+
+  /** What the hand does in a step, for its picture on the sheet: the way the paper has still to go there, and in words. */
+  function handInStep(i) {
+    const step = getActiveModel().steps[i], turns = foldsInTurn(step), frames = sampleHandFrames((k) => evaluateAtPos(i + (k * 0.999) / turns).faces, 20);
+    const carry = pickCarryCorner(frames, null, (f, faceIdx, j) => practiceSpotPath(frames, f, faceIdx, f.pts[j], f.uvs?.[j]));
+    if (!carry) return null;
+    const own = step.folds?.[0] || step, type = own.foldType || own.type, isPlain = /^(valley|mountain)$/.test(type);
+    // (the name of that way stands above already)
+    const inWay = t('foldWayTitles')[own.way || { insideReverse: 'inside', outsideReverse: 'outside' }[type] || type]?.replace(/ \([^)]*\)$/, '');
+    const kind = step.pleats ? '' : /^unfold/.test(type) ? 'open' : type === 'stand' ? 'stand' : isCreasedOnly(step) ? 'mark' : isPlain ? 'fold' : inWay ? 'way' : '';
+    const words = kind && t('handWords', { kind, ...carryInWords(frames[0], carry, Math.cos(state.camera.yaw) * Math.cos(state.camera.pitch) < 0 ? -1 : 1) }, inWay);
+    return { ahead: carry.path.samples.filter(q => q.t > sheetMoment(step) * turns - 0.026).map(q => q.p), isAgain: kind === 'mark', words: words && `${words}${step.folds?.length > 1 ? ` ${t(step.behind ? 'handBehindToo' : 'handOtherToo')}` : ''}` };
   }
 
   function refreshSheetExportPreview() {
@@ -13215,6 +13464,7 @@ export function initOrigamiStudio() {
     const pSpec = state.mode === 'free' ? state.freePaper : (getActiveModel().paper || { width: 2, height: 2 });
     state.sheetCanvas = renderInstructionSheetCanvas(model, evaluateAtPos, {
       camera: wholeView,
+      handIn: handInStep,
       frontColor: state.frontColor,
       backColor: state.backColor,
       paperPattern: state.paperPattern,
@@ -13316,6 +13566,7 @@ export function initOrigamiStudio() {
       flatLabel: t('cpFlat'),
       ratioLabel: formatRatioLabel(pSpec),
     });
+    showToast(t('toastFileSaved'), 2200);
   }
 
   function exportCurrentFoldFile() {
@@ -13331,6 +13582,7 @@ export function initOrigamiStudio() {
         ? buildPortableWorkPayload(getCurrentPortableWork(), { includeTextures: false })
         : null,
     });
+    showToast(t('toastFileSaved'), 2200);
   }
 
   // ---- 2D CREASE PATTERN ZOOM MODAL (Desktop & Mobile) ----
@@ -13358,15 +13610,17 @@ export function initOrigamiStudio() {
   }
 
   // ---- MY ORIGAMI WORKS GALLERY & SHARING ----
-  function captureWorkThumbnail() {
+  /** A small picture of the finished work, whichever step is on the desk; `sheet`: of one that is not looked at just now. */
+  function captureWorkThumbnail(sheet = null) {
     try {
-      const at = getActiveModel().steps.length; // (the finished work, whichever step is on the desk)
-      const frame = evaluateAtPos(at);
+      const at = getActiveModel().steps.length;
+      const frame = sheet ? sheet.evaluate(sheet.compiledSteps.length - 1, 1) : evaluateAtPos(at);
+      const { center, radius } = computePaperBounds(frame.faces);
       const snap = renderSnapshotPng(frame, {
         width: 240,
         height: 150,
         transparentBg: false,
-        camera: wholeView(frame.faces, at),
+        camera: sheet ? { ...getFreeHomeView(), spin: 0, target: center, distance: idealDistanceForRadius(radius) } : wholeView(frame.faces, at),
         frontColor: state.frontColor,
         backColor: state.backColor,
         paperPattern: state.paperPattern,
@@ -13383,23 +13637,17 @@ export function initOrigamiStudio() {
     }
   }
 
+  /** The work of one's own, whether it is looked at just now or a model of the library. */
+  function workOnDesk() {
+    const { frontColor, backColor, paperPattern, paperMaterial, customFrontTexUrl, customBackTexUrl } = state, steps = wholeSteps();
+    return {
+      id: state.activeWorkId, title: state.freeTitle || t('defaultFreeTitle'), libraryModelId: null, stepCount: steps.length, paper: state.freePaper,
+      frontColor, backColor, paperPattern, paperMaterial, customFrontTexUrl, customBackTexUrl, steps,
+    };
+  }
+
   function getCurrentPortableWork() {
-    if (state.mode === 'free') {
-      return {
-        id: state.activeWorkId,
-        title: state.freeTitle || t('defaultFreeTitle'),
-        libraryModelId: null,
-        stepCount: wholeSteps().length,
-        paper: state.freePaper,
-        frontColor: state.frontColor,
-        backColor: state.backColor,
-        paperPattern: state.paperPattern,
-      paperMaterial: state.paperMaterial,
-        customFrontTexUrl: state.customFrontTexUrl,
-        customBackTexUrl: state.customBackTexUrl,
-        steps: wholeSteps(),
-      };
-    }
+    if (state.mode === 'free') return workOnDesk();
     const model = getActiveModel();
     const loc = getLocalizedActiveModel();
     const isKinematic = typeof model.evaluate === 'function';
@@ -13436,14 +13684,14 @@ export function initOrigamiStudio() {
       const count = w.libraryModelId
         ? (ORIGAMI_CATALOG.find(m => m.id === w.libraryModelId)?.steps?.length || w.stepCount || 0)
         : (w.steps || []).length;
-      const meta = t('worksStepsMeta', count, ratio);
+      const meta = `${w.aside ? `${t('worksAside')} · ` : ''}${t('worksStepsMeta', count, ratio)}`;
       const thumbHtml = w.thumb
         ? `<img class="work-thumb" src="${w.thumb}" alt="" />`
         : `<div class="work-thumb-placeholder">❖</div>`;
       card.innerHTML = `
         ${thumbHtml}
         <div class="work-item-body">
-          <div class="work-item-title"></div>
+          <button class="work-item-title" title="${t('worksRename')}"></button>
           <div class="work-item-meta">${meta}</div>
           <div class="work-item-actions">
             <button class="btn-primary" data-work-load="${w.id}">${t('worksLoad')}</button>
@@ -13451,22 +13699,63 @@ export function initOrigamiStudio() {
           </div>
         </div>
       `;
-      card.querySelector('.work-item-title').textContent = w.title || t('defaultFreeTitle');
+      const name = card.querySelector('.work-item-title');
+      name.textContent = w.title || t('defaultFreeTitle');
+      name.addEventListener('click', () => renameWork(name, w));
       card.querySelector('[data-work-load]').addEventListener('click', () => {
         if (applyLoadedWorkData(w, { workId: w.id, switchToFree: true, notify: t('toastWorkLoaded', w.title) })) closeWorksModal();
       });
-      card.querySelector('[data-work-del]').addEventListener('click', () => {
+      // (thrown away it is gone for good: only the second tap does it)
+      const del = card.querySelector('[data-work-del]');
+      del.addEventListener('click', () => {
+        if (!del.classList.contains('confirming')) {
+          del.classList.add('confirming');
+          del.textContent = t('worksDeleteSure');
+          setTimeout(() => { del.classList.remove('confirming'); del.textContent = t('worksDelete'); }, 3000);
+          return;
+        }
         deleteWorkFromGallery(w.id);
         if (state.activeWorkId === w.id) state.activeWorkId = null;
         renderWorksList();
+        showToast(t('toastWorkDeleted', name.textContent), 2000);
       });
       listEl.appendChild(card);
     }
   }
 
+  /** A work in the box gets its name where it stands. */
+  function renameWork(name, work) {
+    const field = document.createElement('input');
+    Object.assign(field, { className: 'inline-title-input', type: 'text', maxLength: 80, value: name.textContent });
+    field.setAttribute('aria-label', t('worksName'));
+    name.replaceWith(field);
+    field.focus();
+    field.select();
+    let isOver = false;
+    const finish = (isMeant) => {
+      if (isOver) return;
+      isOver = true;
+      const title = field.value.trim();
+      if (isMeant && title && title !== work.title && renameInGallery(work.id, title)) {
+        if (state.activeWorkId === work.id) {
+          state.freeTitle = title;
+          saveFreeDraft();
+          syncUI();
+        }
+      }
+      renderWorksList();
+    };
+    field.addEventListener('keydown', (e) => {
+      if (e.isComposing) return;
+      if (e.key === 'Enter' || e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); finish(e.key === 'Enter'); }
+    });
+    field.addEventListener('blur', () => finish(true));
+  }
+
   function openWorksModal() {
     putPaperDown();
     closeSheet();
+    if ($('works-name')) $('works-name').value = getCurrentPortableWork().title;
     renderWorksList();
     $('works-modal')?.classList.add('open');
   }
@@ -13962,10 +14251,14 @@ export function initOrigamiStudio() {
   }
 
   // Camera presets (always re-center & auto-frame the current paper!)
-  function applyCameraPreset(yaw, pitch, presetKey = '') {
+  function applyCameraPreset(yaw, pitch, presetKey = '', walk = 0) {
     state.autoOrbit = false;
     state.activeCamPreset = presetKey;
     resetLook(presetKey !== 'front' && !(presetKey === 'back' && isViewingBackSide())); // pressed for the side in view: lay it straight
+    // `walk`: that far around the desk (back again with the next button, unless the sheet was turned by hand since then)
+    const { walked, spinRest } = state, own = walked && walked.to === spinRest ? walked.from : spinRest;
+    state.walked = walk ? { from: own, to: own + walk } : null;
+    state.spinRest = own + walk;
     const bounds = getCurrentPaperBounds();
     state.targetCamera = { yaw, pitch, distance: comfortableDistance(bounds) };
     syncCamButtons();
@@ -13985,15 +14278,29 @@ export function initOrigamiStudio() {
   function lookAcross() {
     applyCameraPreset(...(isAtDesk() ? [(isViewingBackSide() ? Math.PI : 0) + 0.38, -0.66] : [0.52, 0.38]), '3d');
   }
+  /** What lies on the desk is seen as from there: from the side with the head low, or from straight above. */
+  function onTheDesk() {
+    const lies = state.mode === 'free' && isHandMode() ? restsOnDesk(evaluateAtPos(state.playPos).faces) : null;
+    return lies?.rests ? lies : { rests: false, tall: 0 };
+  }
+  function lookFromTheSide() {
+    applyCameraPreset(...(onTheDesk().rests ? [0.0, -1.12, 'side', -Math.PI / 2] : [1.48, 0.22, 'side']));
+  }
+  function lookFromAbove() {
+    applyCameraPreset(0.0, onTheDesk().rests ? 0.0 : 1.32, 'top');
+  }
   $('cam-3d').addEventListener('click', lookAcross);
   const deskPitchOr = (pitch) => (isAtDesk() ? HAND_HOME_PITCH : pitch);
   $('cam-front').addEventListener('click', () => applyCameraPreset(0.0, deskPitchOr(0.02), 'front'));
   if ($('cam-back')) $('cam-back').addEventListener('click', () => applyCameraPreset(Math.PI, deskPitchOr(0.04), 'back'));
-  $('cam-side').addEventListener('click', () => applyCameraPreset(1.48, 0.22, 'side'));
-  $('cam-top').addEventListener('click', () => applyCameraPreset(0.0, 1.32, 'top'));
+  $('cam-side').addEventListener('click', lookFromTheSide);
+  $('cam-top').addEventListener('click', lookFromAbove);
   $('cam-spin').addEventListener('click', () => {
     // (it stops as it is seen at that moment, which is not the view it started from)
     if (state.autoOrbit) { leaveCamPreset(); return; }
+    // A box is turned on the desk; what is drawn upright, or has a back to show, turns before the eye
+    state.onTurntable = onTheDesk().tall > 0.15;
+    if (state.onTurntable) applyCameraPreset(0.0, Math.max(-1.05, Math.min(-0.85, state.camera.pitch)));
     state.autoOrbit = true;
     syncCamButtons();
   });
@@ -14001,14 +14308,10 @@ export function initOrigamiStudio() {
   // Playback controls
   $('btn-play').addEventListener('click', togglePlay);
   $('btn-restart').addEventListener('click', () => {
-    if (state.practice.active) {
-      state.playPos = 0;
-      state.playing = false;
-      syncPlaybackControls();
-      syncPracticeToPlayPos();
-      return;
-    }
-    state.playPos = 0; state.playing = true; state.stepHoldTimer = 0; state.loopHoldTimer = 0; syncPlaybackControls();
+    const goesOn = state.playing && !state.practice.active;
+    jumpToStep(0);
+    if (goesOn) Object.assign(state, { playing: true, stepHoldTimer: 0, loopHoldTimer: 0 });
+    syncPlaybackControls();
   });
   $('btn-prev').addEventListener('click', () => jumpToStep(Math.max(0, Math.ceil(state.playPos) - 1)));
   $('btn-next').addEventListener('click', () => jumpToStep(Math.min(getActiveModel().steps.length, Math.floor(state.playPos) + 1)));
@@ -14024,12 +14327,11 @@ export function initOrigamiStudio() {
   if ($('btn-loop')) $('btn-loop').addEventListener('click', toggleLoopPlay);
 
   // Practice Mode floating HUD buttons
+  if ($('btn-practice-start')) $('btn-practice-start').addEventListener('click', startPracticeMode);
   if ($('btn-practice-auto')) $('btn-practice-auto').addEventListener('click', () => advancePracticeStep(true));
   if ($('btn-practice-to-free')) {
     $('btn-practice-to-free').addEventListener('click', () => {
-      const completed = Math.max(1, state.practice.stepIdx);
-      branchCurrentToFreeStudio(completed);
-      showToast(t('toastContinuedInFree'), 2400);
+      branchCurrentToFreeStudio(isPracticeDone() ? null : state.practice.stepIdx);
     });
   }
   if ($('btn-practice-exit')) $('btn-practice-exit').addEventListener('click', () => exitPracticeMode(true));
@@ -14113,6 +14415,8 @@ export function initOrigamiStudio() {
         if (mouthAtHand()) playMouth(way === 'shut' ? 0 : mouthWayAcross() * (way === 'across' ? 1 : -1));
       } else if (chip.dataset.ctxPleats) {
         if (pleatsAtHand()) playPleats({ as: chip.dataset.ctxPleats });
+      } else if (chip.dataset.ctxPaper) {
+        applyPaperSizePreset(chip.dataset.ctxPaper, true);
       } else if (chip.dataset.ctxPleatOn) {
         pleatToTheEnd();
       } else if (chip.dataset.ctxBehind) {
@@ -14232,7 +14536,7 @@ export function initOrigamiStudio() {
     if (state.mode !== 'free') switchMode('free');
     const hasWork = state.freeSteps.length > 0;
     const now = performance.now();
-    if (hasWork && now > newSheetArmedUntil) {
+    if (hasWork && now > newSheetArmedUntil && !isInGallery(workOnDesk())) {
       newSheetArmedUntil = now + 3000;
       $('qbtn-new')?.classList.add('confirming');
       if ($('qbtn-new-lbl')) $('qbtn-new-lbl').textContent = t('quickNewConfirm');
@@ -14344,28 +14648,8 @@ export function initOrigamiStudio() {
   if ($('png-transparent')) $('png-transparent').addEventListener('change', refreshPngExportPreview);
   if ($('btn-download-png')) {
     $('btn-download-png').addEventListener('click', () => {
-      const [pw, ph] = ($('png-resolution')?.value || '1280x960').split('x').map(Number);
-      const transparentBg = !!$('png-transparent')?.checked;
-      const frame = evaluateAtPos(state.playPos);
-      const snap = renderSnapshotPng(frame, {
-        width: pw,
-        height: ph,
-        transparentBg,
-        camera: state.camera,
-        frontColor: state.frontColor,
-        backColor: state.backColor,
-        paperPattern: state.paperPattern,
-      paperMaterial: state.paperMaterial,
-        customFrontTex: state.customFrontTexCanvas,
-        customBackTex: state.customBackTexCanvas,
-        isDark: state.isDark,
-        showGuides: false,
-        showWireframe: state.showWireframe,
-        showXRay: state.showXRay,
-        showShadow: !transparentBg,
-      });
-      const model = getLocalizedActiveModel();
-      downloadDataUrl(snap.dataUrl, `${slugifyFilename(model.displayName)}-3d.png`);
+      downloadDataUrl(pictureOfStage(...pngSize()), `${slugifyFilename(getLocalizedActiveModel().displayName)}-3d.png`);
+      showToast(t('toastFileSaved'), 2200);
     });
   }
   if ($('btn-download-svg')) $('btn-download-svg').addEventListener('click', exportCurrentCreaseSvg);
@@ -14379,12 +14663,14 @@ export function initOrigamiStudio() {
       if (!state.videoBlob) return;
       const model = getLocalizedActiveModel();
       downloadVideoBlob(state.videoBlob, model.displayName, state.videoMime);
+      showToast(t('toastFileSaved'), 2200);
     });
   }
   if ($('btn-download-sheet-png')) {
     $('btn-download-sheet-png').addEventListener('click', () => {
       if (!state.sheetCanvas) refreshSheetExportPreview();
       downloadInstructionSheetPng(state.sheetCanvas, getLocalizedActiveModel().displayName);
+      showToast(t('toastFileSaved'), 2200);
     });
   }
   if ($('btn-print-sheet-pdf')) {
@@ -14571,12 +14857,20 @@ export function initOrigamiStudio() {
   if ($('works-modal')) $('works-modal').addEventListener('click', (e) => { if (e.target === $('works-modal')) closeWorksModal(); });
   if ($('btn-works-save')) {
     $('btn-works-save').addEventListener('click', () => {
-      const cur = getCurrentPortableWork();
-      const thumb = captureWorkThumbnail();
-      const saved = saveWorkToGallery({ ...cur, thumb });
-      state.activeWorkId = saved.id;
+      const cur = getCurrentPortableWork(), own = loadGalleryWorks().find(w => w.id === cur.id);
+      const name = $('works-name')?.value.trim().slice(0, 80) || cur.title;
+      // (what was saved under another name is another work, and both stay)
+      const id = own && (own.aside || own.title === name) ? own.id : null, title = nameInGallery(name, id);
+      const saved = saveWorkToGallery({ ...cur, id, title, thumb: captureWorkThumbnail() });
+      if (!saved) { showToast(t('toastBoxFull'), 4200); return; }
+      if (state.mode === 'free') {
+        Object.assign(state, { activeWorkId: saved.id, freeTitle: title });
+        saveFreeDraft();
+        syncUI();
+      }
+      if ($('works-name')) $('works-name').value = title;
       renderWorksList();
-      showToast(t('toastWorkSaved', saved.title), 2000);
+      showToast(t('toastWorkSaved', title), 2000);
     });
   }
   if ($('btn-works-share')) {
@@ -14585,15 +14879,15 @@ export function initOrigamiStudio() {
       const hash = encodeWorkShareHash(cur);
       const fullUrl = `${window.location.href.split('#')[0]}${hash}`;
       try {
-        window.history.replaceState(null, '', hash);
-      } catch { /* file:// or sandbox */ }
-      try {
         if (navigator.clipboard && navigator.clipboard.writeText) {
           await navigator.clipboard.writeText(fullUrl);
           showToast(t('toastLinkCopied'), 2200);
           return;
         }
       } catch { /* fallback below */ }
+      try {
+        window.history.replaceState(null, '', hash);
+      } catch { /* file:// or sandbox */ }
       showToast(t('toastLinkFallback'), 2400);
     });
   }
@@ -14601,6 +14895,7 @@ export function initOrigamiStudio() {
     $('btn-works-export-json').addEventListener('click', () => {
       const cur = getCurrentPortableWork();
       downloadWorkJson(buildPortableWorkPayload(cur), cur.title);
+      showToast(t('toastFileSaved'), 2200);
     });
   }
   if ($('btn-works-import-json') && $('works-import-file')) {
@@ -14681,18 +14976,21 @@ export function initOrigamiStudio() {
   }
 
   // ---- Bootstrap ----
-  window.addEventListener('hashchange', () => {
+  /** A link that somebody passed on is opened once: loaded again, the page shows what has been folded since. */
+  function openSharedLink() {
     const shared = decodeWorkShareHash(window.location.hash || '');
-    if (shared) {
-      applyLoadedWorkData(shared, { switchToFree: true, notify: t('toastSharedLoaded', shared.title) });
-    }
-  });
-  const sharedFromUrl = decodeWorkShareHash(window.location.hash || '');
+    if (!shared || !applyLoadedWorkData(shared, { switchToFree: true, notify: t('toastSharedLoaded', shared.title) })) return false;
+    try {
+      window.history.replaceState(null, '', window.location.href.split('#')[0]);
+    } catch { /* file:// or sandbox */ }
+    return true;
+  }
+  window.addEventListener('hashchange', openSharedLink);
   loadFreeDraft();
   applyStaticI18n();
   renderPaperSwatches();
   syncCustomTexUI();
-  if (!sharedFromUrl || !applyLoadedWorkData(sharedFromUrl, { switchToFree: true, notify: t('toastSharedLoaded', sharedFromUrl.title) })) {
+  if (!openSharedLink()) {
     // Paper left on the table still lies there; who comes to look sees a crane fold itself
     if (loadPlace() === 'free') {
       switchMode('free');

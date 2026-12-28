@@ -10,7 +10,7 @@
 // plus turning the whole sheet over        -> resolveTurnRelease
 // ============================================================================
 
-import { v3, add, sub, scale, dot, cross, norm, worldToCamera, projectPoint, splitPolygonByPlane, polyArea3D, polyCentroid, polyNormal, convexOutline } from './math3d.js';
+import { v3, add, sub, scale, dot, cross, norm, turnFlat, worldToCamera, projectPoint, splitPolygonByPlane, polyArea3D, polyCentroid, polyNormal, convexOutline } from './math3d.js';
 import { sheetsOverlap, findHeldFace, pleatsHangingOn } from './planarEngine.js';
 
 const HF_DEG = 180 / Math.PI;
@@ -237,8 +237,9 @@ export function trackSpotPath(frames, faceIdx, p) {
 
 /**
  * The corner a hand should take hold of in this step: the suggested one if it really gets
- * carried along, otherwise the corner that travels furthest. Returns { p, path } with the
- * outward part of its path, or null when nothing moves.
+ * carried along, otherwise the corner that travels furthest. Returns { p, path, edge } with the
+ * outward part of its path, or null when nothing moves. `edge`: the middle of the edge that
+ * goes along with it all the way, if it is not a single corner that is folded over.
  */
 export function pickCarryCorner(frames, suggested, pathOf) {
   const seen = [];
@@ -257,7 +258,27 @@ export function pickCarryCorner(frames, suggested, pathOf) {
     ? near
     // Ties go to the corner nearest the person sitting at the table
     : seen.reduce((m, s) => (s.path.travel - s.p.y * 0.02 > m.path.travel - m.p.y * 0.02 ? s : m));
-  return { p: pick.p, path: outwardPath(pick.path) };
+  const path = outwardPath(pick.path), way = norm(sub(path.samples[path.samples.length - 1].p, pick.p)), isAt = (a, b) => hfLen(sub(v3(a.x, a.y, a.z || 0), b)) < 0.02;
+  const row = seen.filter(s => s !== pick && s.path.travel > pick.path.travel * 0.97 && Math.abs(dot(norm(sub(s.p, pick.p)), way)) < 0.1);
+  const isJoined = frames[0].some(({ pts }) => pts.some((a, i) => isAt(a, pick.p) && [1, pts.length - 1].some(n => row.some(s => isAt(pts[(i + n) % pts.length], s.p)))));
+  return { p: pick.p, path, edge: isJoined ? scale([pick, ...row].reduce((sum, s) => add(sum, s.p), v3(0, 0)), 1 / (row.length + 1)) : null };
+}
+
+/**
+ * What a hand does in such a step, to be put into words: the place on the paper of the corner or edge it takes
+ * ({ x, y }: -1 left or below, 1 right or above, 0 in between), and which way that goes. `side` -1: seen from behind.
+ */
+export function carryInWords(faces, { p, path: { samples }, edge }, side = 1) {
+  const all = faces.flatMap(f => f.pts), end = samples[samples.length - 1].p, mid = samples[samples.length >> 1].p, way = sub(end, p), L = Math.hypot(way.x, way.y) || 1;
+  const on = (q, c) => { const lo = Math.min(...all.map(a => a[c])), hi = Math.max(...all.map(a => a[c])); return ((q[c] - lo) / (hi - lo || 1)) * 2 - 1; };
+  const sign = (v, least) => (Math.abs(v) > least ? Math.sign(v) : 0), at = edge || p;
+  return {
+    from: { x: sign(on(at, 'x'), 0.4) * side || 0, y: sign(on(at, 'y'), 0.4) },
+    way: { x: sign(way.x / L, 0.38) * side || 0, y: sign(way.y / L, 0.38) },
+    isEdge: !!edge,
+    toMiddle: Math.hypot(on(end, 'x'), on(end, 'y')) < 0.15,
+    isBack: (mid.z - p.z) * side < -0.05,
+  };
 }
 
 /**
@@ -1699,10 +1720,22 @@ export function settleSpin(spin, sides = []) {
 
 /** 1 when looking straight at the sheet on the desk, fading to 0 as it is lifted edge-on. */
 export function deskVisibility(cam) {
-  const dx = cam.eye.x - cam.target.x, dy = cam.eye.y - cam.target.y, dz = cam.eye.z - cam.target.z;
-  const c = Math.abs(dz) / (Math.hypot(dx, dy, dz) || 1);
+  const to = turnFlat(sub(cam.eye, cam.target), cam.spin), far = Math.hypot(to.x, to.y, to.z) || 1;
+  // (from the chair, however low the head goes there; but not from the sides of a sheet held up)
+  const c = Math.abs(to.z) / far + Math.max(0, -to.y / far) * Math.max(0, 0.6 - Math.abs(to.x) / far);
   const t = Math.max(0, Math.min(1, (c - 0.6) / 0.22));
   return t * t * (3 - 2 * t);
+}
+
+/**
+ * Does the paper lie on the desk, flat or with a bottom like a box, `tall` telling how high it stands there? A boat or a
+ * crane does not: such things are drawn standing upright before the eye, whatever is below them.
+ */
+export function restsOnDesk(faces) {
+  const heights = faces.flatMap(f => f.pts.map(p => p.z || 0)), low = Math.min(...heights), high = Math.max(...heights);
+  const lying = (at) => faces.reduce((sum, f) => (f.pts.every(p => Math.abs((p.z || 0) - at) < 0.06) ? sum + polyArea3D(f.pts) : sum), 0);
+  const all = faces.reduce((sum, f) => sum + polyArea3D(f.pts), 0);
+  return { rests: Math.max(lying(low), lying(high)) > 0.12 * all, tall: high - low };
 }
 
 export function handAngleBetween(ax, ay, bx, by) {

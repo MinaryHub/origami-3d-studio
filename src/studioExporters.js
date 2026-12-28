@@ -260,6 +260,11 @@ function drawWrappedSheetText(ctx, text, x, y, maxWidth, lineHeight, maxLines = 
   return lines.length;
 }
 
+/** Is the paper only creased there, and opened again? */
+export const isCreasedOnly = (step) => step?.type === 'precrease' || !!step?.isPrecrease;
+/** How far into a step its picture on the sheet is taken: the first of its folds is half over (one that opens again gets there sooner). */
+export const sheetMoment = (step) => (isCreasedOnly(step) ? 0.18 : 0.35) / foldsInTurn(step);
+
 /**
  * Render a print-ready grid instruction sheet (CP + step-by-step mid-fold
  * thumbnails with Yoshizawa-Randlett guides & notes + final finished model).
@@ -282,6 +287,7 @@ export function renderInstructionSheetCanvas(model, evaluateAtPos, options = {})
     doneLabel = 'DONE',
     footerLabel = 'Printable Guide Sheet',
     stepLabelPrefix = 'STEP',
+    handIn = () => null, // step index => { ahead, isAgain, words }: the way the paper has still to go on its picture (and back), and what the hand does
   } = options;
 
   const viewOf = typeof camera === 'function' ? camera : () => camera;
@@ -397,8 +403,8 @@ export function renderInstructionSheetCanvas(model, evaluateAtPos, options = {})
     } else {
       // Step cell (mid-fold snapshot with guides!)
       const sIdx = i - 1;
-      const stepMeta = steps[sIdx], pos = sIdx + 0.35 / foldsInTurn(stepMeta); // (the first of its folds, if it makes several)
-      const frame = evaluateAtPos(pos);
+      const stepMeta = steps[sIdx], pos = sIdx + sheetMoment(stepMeta);
+      const frame = evaluateAtPos(pos), hand = handIn(sIdx);
       renderOrigami3D(thumbCtx, thumbCanvas.width, thumbCanvas.height, frame, {
         camera: viewOf(frame.faces, pos),
         frontColor,
@@ -409,6 +415,7 @@ export function renderInstructionSheetCanvas(model, evaluateAtPos, options = {})
         isDark: false,
         showGuides: true,
         showShadow: true,
+        practiceOverlay: hand?.ahead && { ahead: hand.ahead, isAgain: hand.isAgain },
       });
       ctx.drawImage(thumbCanvas, ix, iy);
 
@@ -419,7 +426,7 @@ export function renderInstructionSheetCanvas(model, evaluateAtPos, options = {})
       ctx.font = '700 12.5px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
       const label = String(stepMeta?.displayLabel || stepMeta?.displayTech || '').split(' · ').map(part => part.replace(/ /g, '\u00a0')).join(' · ');
       const labelLines = drawWrappedSheetText(ctx, label, x + 12, y + imgH + 24, cellW - 24, 15);
-      const desc = stepMeta?.displayNote || stepMeta?.displayDesc || '';
+      const desc = stepMeta?.displayNote || stepMeta?.displayDesc || hand?.words || '';
       if (desc) {
         ctx.fillStyle = '#57534e';
         ctx.font = '400 11px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';

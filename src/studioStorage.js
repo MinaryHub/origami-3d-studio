@@ -9,7 +9,9 @@ const THEME_KEY = 'origami3d_theme_v1';
 const COACH_KEY = 'origami3d_coach_seen_v2';
 const TIPS_KEY = 'origami3d_tips';
 const PLACE_KEY = 'origami3d_place_v1';
-const MAX_GALLERY_ITEMS = 24;
+const PAPER_KEY = 'origami3d_paper';
+const MAX_GALLERY_ITEMS = 60;
+const MAX_ASIDE_ITEMS = 3;
 
 const MAX_TEX_DATA_URL_LEN = 260000;
 
@@ -56,6 +58,7 @@ export function saveDraftToStorage(payload) {
       paperMaterial: sanitizeMaterial(payload.paperMaterial),
       mirror: !!payload.mirror,
       foldDir: payload.foldDir || 'valley',
+      workId: payload.workId || null,
     };
     const ft = sanitizeTexDataUrl(payload.customFrontTexUrl);
     const bt = sanitizeTexDataUrl(payload.customBackTexUrl);
@@ -99,6 +102,32 @@ export function loadPlace() {
   try { return window.localStorage.getItem(PLACE_KEY) || ''; } catch { return ''; }
 }
 
+/** The kind of sheet someone took last: the next ones are cut like it. */
+export function saveOwnPaper(paper) {
+  try { window.localStorage.setItem(PAPER_KEY, JSON.stringify(paper)); } catch { /* ignore */ }
+}
+
+export function loadOwnPaper() {
+  try {
+    return paperOf(JSON.parse(window.localStorage.getItem(PAPER_KEY)));
+  } catch {
+    return null;
+  }
+}
+
+/** A sheet read from outside, with its sizes kept within reason; null if it has none. */
+function paperOf(p) {
+  if (!Number.isFinite(p?.width) || !Number.isFinite(p.height)) return null;
+  return {
+    presetId: typeof p.presetId === 'string' ? p.presetId : 'square',
+    width: Math.max(0.4, Math.min(4.0, p.width)),
+    height: Math.max(0.4, Math.min(4.0, p.height)),
+    rotationDeg: Number.isFinite(p.rotationDeg) ? p.rotationDeg : 0,
+    cmW: Number.isFinite(p.cmW) ? p.cmW : Number((p.width * 7.5).toFixed(1)),
+    cmH: Number.isFinite(p.cmH) ? p.cmH : Number((p.height * 7.5).toFixed(1)),
+  };
+}
+
 export function loadGalleryWorks() {
   try {
     const raw = window.localStorage.getItem(GALLERY_KEY);
@@ -110,8 +139,10 @@ export function loadGalleryWorks() {
   }
 }
 
+/** Folds that something else took the place of, unsaved, make room for later ones; what was saved stays. */
 function persistGalleryWorks(list) {
-  const capped = list.slice(0, MAX_GALLERY_ITEMS);
+  let asides = 0;
+  const capped = list.filter(w => !w.aside || ++asides <= MAX_ASIDE_ITEMS);
   try {
     window.localStorage.setItem(GALLERY_KEY, JSON.stringify(capped));
     return true;
@@ -157,9 +188,33 @@ function sanitizeMaterial(mat) {
   return (typeof mat === 'string' && VALID_MATERIALS.has(mat)) ? mat : 'origami';
 }
 
-export function saveWorkToGallery(work) {
-  const list = loadGalleryWorks();
-  const id = work.id || `w_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+/** The name itself, or with a number if another work in the box is called that. */
+export function nameInGallery(title, id = null) {
+  const taken = new Set(loadGalleryWorks().filter(w => w.id !== id && !w.aside).map(w => w.title)), base = title.replace(/ \d+$/, '');
+  let name = title;
+  for (let n = 2; taken.has(name); n++) name = `${base} ${n}`;
+  return name;
+}
+
+const foldsOf = ({ steps, paper }) => JSON.stringify([sanitizeSteps(steps), paper.width, paper.height, paper.rotationDeg || 0]);
+
+export function foldsAreSame(a, b) {
+  return foldsOf(a) === foldsOf(b);
+}
+
+/** Are these very folds in the box? */
+export function isInGallery(work) {
+  const kept = work.id && loadGalleryWorks().find(w => w.id === work.id);
+  return !!kept && foldsAreSame(kept, work);
+}
+
+/** What lies on the desk goes into the box; `aside`: only because something else takes its place. null: there is no room for it. */
+export function saveWorkToGallery(work, { aside = false } = {}) {
+  const all = loadGalleryWorks(), own = all.find(w => w.id === work.id);
+  if (!aside && !(own && !own.aside) && all.filter(w => !w.aside).length >= MAX_GALLERY_ITEMS) return null;
+  // (what was saved keeps the state it was saved in, and the same folds are put aside only once)
+  const list = aside ? all.filter(w => !w.aside || (w.id !== work.id && !foldsAreSame(w, work))) : all;
+  const id = (!aside || own?.aside) && work.id ? work.id : `w_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
   const entry = {
     id,
     v: 2,
@@ -175,6 +230,7 @@ export function saveWorkToGallery(work) {
     thumb: work.thumb || '',
     updatedAt: Date.now(),
   };
+  if (aside) entry.aside = true;
   const ft = sanitizeTexDataUrl(work.customFrontTexUrl);
   const bt = sanitizeTexDataUrl(work.customBackTexUrl);
   if (ft) entry.customFrontTexUrl = ft;
@@ -184,8 +240,15 @@ export function saveWorkToGallery(work) {
     list.splice(existingIdx, 1);
   }
   list.unshift(entry);
-  persistGalleryWorks(list);
-  return entry;
+  return persistGalleryWorks(list) ? entry : null;
+}
+
+/** null if it could not be kept. */
+export function renameInGallery(id, title) {
+  const list = loadGalleryWorks(), work = list.find(w => w.id === id);
+  if (!work) return null;
+  work.title = title;
+  return persistGalleryWorks(list) ? work : null;
 }
 
 export function deleteWorkFromGallery(id) {
@@ -258,16 +321,7 @@ export function decodeWorkShareHash(hashStr) {
 export function validateWorkPayload(data) {
   if (!data || typeof data !== 'object' || !Array.isArray(data.steps)) return null;
   const safeSteps = sanitizeSteps(data.steps);
-  const paper = data.paper && typeof data.paper.width === 'number' && typeof data.paper.height === 'number'
-    ? {
-        presetId: data.paper.presetId || 'square',
-        width: Math.max(0.4, Math.min(4.0, data.paper.width)),
-        height: Math.max(0.4, Math.min(4.0, data.paper.height)),
-        rotationDeg: Number.isFinite(data.paper.rotationDeg) ? data.paper.rotationDeg : 0,
-        cmW: Number.isFinite(data.paper.cmW) ? data.paper.cmW : Number((data.paper.width * 7.5).toFixed(1)),
-        cmH: Number.isFinite(data.paper.cmH) ? data.paper.cmH : Number((data.paper.height * 7.5).toFixed(1)),
-      }
-    : { presetId: 'square', width: 2.0, height: 2.0, rotationDeg: 0, cmW: 15, cmH: 15 };
+  const paper = paperOf(data.paper) || { presetId: 'square', width: 2.0, height: 2.0, rotationDeg: 0, cmW: 15, cmH: 15 };
 
   const out = {
     title: typeof data.title === 'string' && data.title.trim() ? data.title.trim().slice(0, 80) : 'Shared Origami',

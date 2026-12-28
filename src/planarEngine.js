@@ -1878,52 +1878,30 @@ function sheetPlacement(state) {
   return { mid, turn: Math.atan2(dir.y, dir.x), backUp };
 }
 
-// Pulling a paper boat open, solved once for a mast one unit tall. The front flaps swing together like
-// the pages of a book, and so do the back ones, until the two tips between them come free and swing out;
-// then the bottom spreads while the panels bend across their middle. Every edge keeps its length within
-// half a percent. One quarter of the boat, measured from the mast top; the others mirror it:
-// [front keel y z, tip keel x y, waist x y z, tip x y,
-//  middle of mast-front keel y z, of mast-tip keel x y, of tip-tip keel x y, of tip-front keel x y z]
-const BOAT_PATH = [
-  [-1, 0, 0, -1, 0.5, -0.5, 0, 0, 0, -0.5, 0, 0, -0.5, 0, -0.5, 0, -0.5, 0],
-  [-1, 0, 0, -1, 0.4946, -0.5, 0.0534, 0, 0, -0.5, 0, 0, -0.5, 0, -0.5, 0, -0.5, 0],
-  [-1, 0, 0, -1, 0.4882, -0.5, 0.1067, 0, 0, -0.5, 0, 0, -0.5, 0, -0.5, 0, -0.5, 0],
-  [-1, 0, 0, -1, 0.4735, -0.5, 0.1601, 0, 0, -0.5, 0, 0, -0.5, 0, -0.5, 0, -0.5, 0],
-  [-1, 0, 0, -1, 0.4521, -0.5, 0.2134, 0, 0, -0.5, 0, 0, -0.5, 0, -0.5, 0, -0.5, 0],
-  [-1, 0, 0, -1, 0.4228, -0.5, 0.2668, 0, 0, -0.5, 0, 0, -0.5, 0, -0.5, 0, -0.5, 0],
-  [-1, 0, 0, -1, 0.384, -0.5, 0.3202, 0, 0, -0.5, 0, 0, -0.5, 0, -0.5, 0, -0.5, 0],
-  [-1, 0, 0, -1, 0.3336, -0.5, 0.3724, 0, 0, -0.5, 0, 0, -0.5, 0, -0.5, 0, -0.5, 0],
-  [-1, 0, 0, -1, 0.2802, -0.5, 0.4141, 0, 0, -0.5, 0, 0, -0.5, 0, -0.5, 0, -0.5, 0],
-  [-1, 0, 0, -1, 0.2269, -0.5, 0.4456, 0, 0, -0.5, 0, 0, -0.5, 0, -0.5, 0, -0.5, 0],
-  [-1, 0, 0, -1, 0.1735, -0.5, 0.4689, 0, 0, -0.5, 0, 0, -0.5, 0, -0.5, 0, -0.5, 0],
-  [-1, 0, 0, -1, 0.1201, -0.5, 0.4854, 0, 0, -0.5, 0, 0, -0.5, 0, -0.5, 0, -0.5, 0],
-  [-1, 0, 0, -1, 0.0668, -0.5, 0.4955, 0.0001, 0, -0.5, 0, 0, -0.5, 0, -0.5, 0, -0.5, 0],
-  [-1, 0, 0, -1, 0.0147, -0.5, 0.4994, 0.0448, -0.0018, -0.5, 0, 0.0029, -0.5, 0.0057, -0.5, 0.006, -0.5, 0],
-  [-1, 0, 0, -0.9999, 0.0079, -0.5, 0.5, 0.0982, -0.0082, -0.5, 0, 0.0049, -0.5, 0.0082, -0.5, 0.0085, -0.5001, 0],
-  [-1, 0.0014, 0, -0.9986, 0.0268, -0.4993, 0.5, 0.1514, -0.015, -0.5, 0.0007, 0.0268, -0.4993, 0.0268, -0.4993, 0.0345, -0.5012, 0.0001],
-  [-1, 0.0042, 0.0001, -0.9959, 0.0456, -0.4979, 0.5, 0.1814, -0.0167, -0.5, 0.0021, 0.0456, -0.4979, 0.0456, -0.4979, 0.0879, -0.5078, 0.0019],
-  [-1, 0.0071, 0.0002, -0.993, 0.0593, -0.4965, 0.5, 0.2325, -0.0274, -0.5, 0.0035, 0.0593, -0.4965, 0.0593, -0.4965, 0.1162, -0.5137, 0.0035],
-  [-0.9999, 0.011, 0.0004, -0.9891, 0.0738, -0.4945, 0.5, 0.2858, -0.0417, -0.5, 0.0055, 0.0738, -0.4945, 0.0738, -0.4945, 0.1429, -0.5208, 0.0055],
-  [-0.9999, 0.016, 0.0007, -0.9842, 0.0888, -0.492, 0.5, 0.3392, -0.0593, -0.4999, 0.008, 0.0888, -0.492, 0.0888, -0.492, 0.1696, -0.5296, 0.008],
-  [-0.9998, 0.0224, 0.0013, -0.9782, 0.1045, -0.4889, 0.5, 0.3926, -0.0803, -0.4999, 0.0112, 0.1045, -0.4889, 0.1045, -0.4889, 0.1963, -0.54, 0.0112],
-  [-0.9995, 0.0303, 0.0023, -0.9708, 0.1211, -0.4851, 0.5, 0.4459, -0.105, -0.4998, 0.0151, 0.1211, -0.4851, 0.1211, -0.4851, 0.223, -0.5523, 0.0151],
-  [-0.9992, 0.0402, 0.0038, -0.9617, 0.1389, -0.4803, 0.5, 0.4993, -0.1337, -0.4996, 0.0201, 0.1389, -0.4803, 0.1389, -0.4803, 0.2496, -0.5664, 0.0201],
-  [-0.9986, 0.0528, 0.0062, -0.9506, 0.1583, -0.4743, 0.5, 0.5526, -0.1669, -0.4993, 0.0264, 0.1583, -0.4743, 0.1583, -0.4743, 0.2763, -0.5828, 0.0264],
-  [-0.9976, 0.0692, 0.0101, -0.9369, 0.1798, -0.4665, 0.5, 0.606, -0.2052, -0.4988, 0.0346, 0.1798, -0.4665, 0.1798, -0.4665, 0.303, -0.6014, 0.0346],
-  [-0.9958, 0.091, 0.0166, -0.9199, 0.2042, -0.4564, 0.5, 0.6594, -0.2496, -0.4979, 0.0455, 0.2042, -0.4564, 0.2042, -0.4564, 0.3297, -0.6227, 0.0455],
-  [-0.9926, 0.1214, 0.0278, -0.8988, 0.2326, -0.4426, 0.5, 0.7121, -0.3012, -0.4963, 0.0607, 0.2326, -0.4426, 0.2326, -0.4426, 0.3561, -0.6469, 0.0607],
-  [-0.9871, 0.1603, 0.046, -0.8759, 0.2628, -0.4253, 0.5, 0.7577, -0.3545, -0.4935, 0.0802, 0.2628, -0.4253, 0.2628, -0.4253, 0.3789, -0.6708, 0.0802],
-  [-0.9778, 0.2096, 0.0744, -0.8532, 0.2943, -0.4042, 0.5, 0.7943, -0.4076, -0.4889, 0.1048, 0.2943, -0.4042, 0.2943, -0.4042, 0.3971, -0.6927, 0.1048],
-  [-0.9648, 0.263, 0.112, -0.8354, 0.3226, -0.382, 0.5, 0.8176, -0.4526, -0.4824, 0.1315, 0.3226, -0.382, 0.3226, -0.382, 0.4088, -0.7087, 0.1315],
-  [-0.9487, 0.3163, 0.1561, -0.8226, 0.3466, -0.3603, 0.5, 0.8298, -0.4889, -0.4743, 0.1582, 0.3466, -0.3603, 0.3466, -0.3603, 0.4149, -0.7188, 0.1582],
-  [-0.9292, 0.3697, 0.2066, -0.8127, 0.3673, -0.3392, 0.5, 0.8338, -0.5192, -0.4646, 0.1848, 0.3673, -0.3392, 0.3673, -0.3392, 0.4169, -0.7242, 0.1848],
-  [-0.9075, 0.42, 0.26, -0.8038, 0.3846, -0.3196, 0.5, 0.8315, -0.5438, -0.4538, 0.21, 0.3846, -0.3196, 0.3846, -0.3196, 0.4157, -0.7257, 0.21],
-];
+// Pulling a paper boat open, for a mast one unit tall. Its front and its back sheet hang together along the two ridges that
+// run from the mast top over the waist to the tips. Around the sail runs the crease on which the tips were folded up;
+// between the waist and the keel the paper bends at one more spot of it. That is all it takes to move without stretching
+// anything: the sail shuts like a book while the tips are still at the mast top, then they swing out and down (each the
+// mirror image of the mast top across the plane its crease lies in) and the sail opens again a little.
+const BOAT_BEND = 0.5; // where the crease bends, on the way from the waist (0) to the keel (1)
+const BOAT_SHUT = 0.3, BOAT_OPEN = 0.58; // when the tips come free; how far they come down in the end (1: the hat it was before)
 
+/** One quarter of the boat, the others mirror it: the waist, the bend, the keel and the tip, measured from the mast top. */
 function boatShapeAt(e) {
-  const x = Math.max(0, Math.min(1, e)) * (BOAT_PATH.length - 1);
-  const k = Math.min(BOAT_PATH.length - 2, Math.floor(x));
-  return BOAT_PATH[k].map((v, i) => v + (BOAT_PATH[k + 1][i] - v) * (x - k));
+  const q = BOAT_BEND, r = Math.SQRT1_2, toBend = Math.atan(q), toKeel = Math.PI / 4 - toBend, far = Math.sqrt((1 + q * q) / 2);
+  if (e < BOAT_SHUT) {
+    // Half the width of the sail, and the way from the waist to the keel (at least what the bend allows), as angles
+    const wide = Math.cos((Math.max(0, e) / BOAT_SHUT) * (Math.PI / 2)), a = (Math.PI / 4) * wide, apart = a + (toBend - toKeel) * (1 - wide);
+    const b = Math.acos(Math.min(1, Math.cos(apart) / Math.cos(a))), c = v3(Math.sin(a), -Math.cos(a), 0), f = v3(0, -Math.cos(b), Math.sin(b));
+    const k = dot(c, f), S = 1 - k * k, x = (Math.cos(toBend) - Math.cos(toKeel) * k) / S, y = (Math.cos(toKeel) - Math.cos(toBend) * k) / S;
+    const out = Math.sqrt(Math.max(0, 1 - x * x - y * y - 2 * x * y * k) / S);
+    return { waist: scale(c, r), bend: scale(sub(add(scale(c, x), scale(f, y)), scale(cross(c, f), out)), far), keel: f, tip: v3(0, 0, 0) };
+  }
+  const lean = (Math.PI / 2) * (1 - ((Math.min(1, e) - BOAT_SHUT) / (1 - BOAT_SHUT)) * BOAT_OPEN), sn = Math.sin(lean), cs = Math.cos(lean);
+  const turn = Math.atan2(q, sn), last = 2 * turn - Math.atan2(1, sn), kc = cs * r, ks = Math.sqrt(1 - kc * kc);
+  const psi = Math.atan2(ks * Math.cos(last), kc), n = v3(Math.sin(psi), -Math.cos(psi), 0), inward = v3(-Math.cos(psi), -Math.sin(psi), 0);
+  const spot = (c, phi, d) => { const s = Math.sqrt(1 - c * c); return add(scale(n, c * d), add(scale(inward, s * Math.cos(phi) * d), v3(0, 0, s * Math.sin(phi) * d))); };
+  return { waist: spot(cs, 0, r), bend: spot(cs / Math.sqrt(1 + q * q), turn, far), keel: spot(kc, last, 1), tip: scale(n, 2 * kc) };
 }
 
 /** Indices of the widest triangle among the corners of a panel (safe to measure with) */
@@ -3199,6 +3177,7 @@ const pliesKnown = new WeakMap();
  */
 function singlePlies(whole, held) {
   const { faces } = whole;
+  if (held < 0) return [];
   if (!pliesKnown.has(faces)) pliesKnown.set(faces, new Map());
   const known = pliesKnown.get(faces);
   if (known.has(held)) return known.get(held);
@@ -4603,7 +4582,7 @@ function compilePlanarStepRaw(baseState, step) {
         : norm(cross(v3(0, 0, 1), axis)); // (-dy, dx, 0)
       const side = sf.side >= 0 ? 1 : -1;
       const fType = sf.foldType || 'valley';
-      const angleDeg = Math.abs(sf.angleDeg ?? (isPrecrease ? 155 : 180));
+      const angleDeg = Math.abs(sf.angleDeg ?? 180);
       const targetAngle = sf.rawAngleDeg !== undefined
         ? (sf.rawAngleDeg * Math.PI) / 180
         : ((fType === 'mountain' ? -1 : 1) * side) * (angleDeg * Math.PI) / 180;
@@ -4696,7 +4675,7 @@ function compilePlanarStepRaw(baseState, step) {
     // Per-face bend frames (each sub-fold bends around its own hinge)
     const mfMoving = workFaces.filter(f => f.foldIdx !== -1);
     // (`turned`: one flap goes its own way later on, what it meets there is seen then)
-    const turns = isPrecrease || step.turned ? foldInfos.map(() => ({ rank: 0, before: [] })) : takeTurns(mfMoving, foldInfos);
+    const turns = step.turned ? foldInfos.map(() => ({ rank: 0, before: [] })) : takeTurns(mfMoving, foldInfos);
     const mfBendFrames = new Map(), mfReach = [];
     foldInfos.forEach((info, fi) => {
       const group = mfMoving.filter(f => f.foldIdx === fi);
@@ -4735,7 +4714,7 @@ function compilePlanarStepRaw(baseState, step) {
         const { max, min } = info, under = turns[f.foldIdx].rank * (max - min + 1), way = ways.get(f), at = (way || 1) * f.layer;
         const ang = info.targetAngle * part;
         // (where it lies once it is over; from halfway on it counts as being there)
-        const rests = !isPrecrease && info.angleDeg >= 165 && way !== 0, restacked = rests && part > 0.51;
+        const rests = info.angleDeg >= 165 && way !== 0, restacked = rests && part > 0.51;
         const lies = !rests ? 0 : way * (info.pocket ? slippedInto(at, ...info.pocket) : info.fType === 'valley' ? max + 1 + (max - at) + under : min - 1 - (at - min) - under);
         const layer = restacked ? lies : f.layer;
         const hOrigin = f.hingeOrigin || info.origin;
@@ -6293,8 +6272,14 @@ function compilePlanarStepRaw(baseState, step) {
         return { faces: outFaces, guides, landed: regrouped };
       };
 
+      // Each of the four walls turns as a whole: what lay farther out on it still does
+      const above = [];
+      walls.forEach((f, i) => walls.forEach((g, k) => {
+        if (f.wallId !== g.wallId || (f.layer - g.layer) * (f.isFront ? 1 : -1) < 1e-6 || !sheetsOverlap(f.pts, g.pts)) return;
+        above.push(f.sideX === 'L' ? [i, k] : [k, i]);
+      }));
       // The brim corners of a real hat give way while it opens; only the flat result is exact
-      return finishTechnique(baseState, move, addedCreases, { reason: 'notPocket', checkSwing: !isFlatPaper(baseState.faces) });
+      return finishTechnique(baseState, move, addedCreases, { plans: [{ above }, {}], reason: 'notPocket', checkSwing: !isFlatPaper(baseState.faces) });
     }
 
     // Fallback for non-triangular multi-layer stacks (e.g., Half+Half square): squash open top flap diagonally
@@ -6382,81 +6367,41 @@ function compilePlanarStepRaw(baseState, step) {
       { p1: v3(minX, cy, 0), p2: v3(maxX, cy, 0), type: 'valley' },
     ];
 
-    // Check if baseState is a Traditional Paper Boat Small Diamond #2 via exact UV-to-3D match at e=0.
-    // Mapping by UV across the 4 core squares (with brim reflection across vF/vB) guarantees:
-    //  - 0.000000 seam tear on every shared edge at every e in [0, 1]
-    //  - 100% planar faces (every face of Small Diamond #2 lies inside one affine triangle)
-    //  - Authentic wide-beam canoe hull (widest at center MF/MB in +-Z, pointed at PL/PR in +-X)
-    //    with a 3D hollow central pyramid sail (O) and continuous folded outer gunwale!
-    const vF = Math.max(0, 0.5 - (baseState.width * 0.5) / Math.max(1e-4, baseState.height));
-    const vB = 1 - vF;
-    const yTopBoat = maxY;
-    const dBoat = Math.max(0.1, (maxY - minY) * 0.5);
-    // Position inside one quarter: (0,0) is the tip, (1,0) the front keel, (1,1) the mast top, (0,1) the
-    // keel under the tip. Each of its four panels may bend along the line from its middle to the waist.
-    const mapBoatSquare = (s, tt, q) => {
-      let A, B, M, wB, wQ;
-      if (tt <= s && tt <= 1 - s) { wQ = 2 * tt; wB = s - tt; A = q.tip; B = q.front; M = q.tipFront; }
-      else if (tt <= s) { wQ = 2 * (1 - s); wB = tt - (1 - s); A = q.front; B = q.mast; M = q.mastFront; }
-      else if (tt >= 1 - s) { wQ = 2 * (1 - tt); wB = tt - s; A = q.mast; B = q.keel; M = q.mastKeel; }
-      else { wQ = 2 * s; wB = (1 - tt) - s; A = q.keel; B = q.tip; M = q.tipKeel; }
-      const wA = 1 - wQ - wB, near = wA >= wB ? A : B, wN = Math.abs(wA - wB), wM = 2 * Math.min(wA, wB);
-      return v3(
-        wN * near.x + wM * M.x + wQ * q.waist.x,
-        wN * near.y + wM * M.y + wQ * q.waist.y,
-        wN * near.z + wM * M.z + wQ * q.waist.z
-      );
+    // A paper boat, ready to be pulled open? Then every sheet of the diamond has its place in one quarter of the boat:
+    // (0,0) is the tip, (1,0) the keel, (1,1) the mast top; the corners tucked away in the hat lie on it mirrored.
+    const vF = Math.max(0, 0.5 - (baseState.width * 0.5) / Math.max(1e-4, baseState.height)), vB = 1 - vF;
+    const boatPanels = [], coreV = (v) => (v < vF ? 2 * vF - v : (v > vB ? 2 * vB - v : v));
+    const cornerAt = (u, v) => { for (const f of baseState.faces) { const k = f.uvs.findIndex(q => Math.hypot(q.u - u, q.v - v) < 1e-3); if (k >= 0) return f.pts[k]; } return null; };
+    const mastTop = mode === 'boatHull' && vB - vF > 0.2 && cornerAt(0.5, 0.5), keel = mastTop && cornerAt(0.5, vF), tall = keel ? dist(mastTop, keel) : 0;
+    const placeOf = (f) => {
+      const u = f.uvs.reduce((sum, q) => sum + q.u, 0) / f.uvs.length, v = f.uvs.reduce((sum, q) => sum + coreV(q.v), 0) / f.uvs.length;
+      const isLeft = u > 0.5, isFar = v > 0.5, at = (q) => [(isLeft ? 1 - q.u : q.u) * 2, (isFar ? vB - coreV(q.v) : coreV(q.v) - vF) / (0.5 - vF)];
+      const [s, r] = at({ u, v });
+      return { at, x: isLeft ? -1 : 1, isFar, isCorner: r > s, isSail: s + r > 1, isBrim: f.uvs.some(q => q.v < vF - 1e-4 || q.v > vB + 1e-4) };
     };
-    const boatAt = (e) => {
-      const n = boatShapeAt(e).map(v => v * 2 * dBoat);
-      return (sideX, sideZ) => {
-        const spot = (x, y, z) => v3(cx + sideX * x, yTopBoat + y, sideZ * z);
-        return {
-          mast: spot(0, 0, 0), front: spot(0, n[0], n[1]), keel: spot(n[2], n[3], 0),
-          waist: spot(n[4], n[5], n[6]), tip: spot(n[7], n[8], 0),
-          mastFront: spot(0, n[9], n[10]), mastKeel: spot(n[11], n[12], 0),
-          tipKeel: spot(n[13], n[14], 0), tipFront: spot(n[15], n[16], n[17]),
-        };
-      };
-    };
-    // Which face of the diamond the first half of the sheet lies on
-    const coreV = (v) => (v < vF ? 2 * vF - v : (v > vB ? 2 * vB - v : v));
-    const midOf = (f, k) => f.uvs.reduce((sum, q) => sum + q[k], 0) / f.uvs.length;
-    const frontZ = baseState.faces.reduce((sum, f) => sum + (coreV(midOf(f, 'v')) <= 0.5 ? f.layer : -f.layer), 0) >= 0 ? 1 : -1;
-    const mapBoatFace = (shape, f) => {
-      const firstHalf = coreV(midOf(f, 'v')) <= 0.5, right = midOf(f, 'u') <= 0.5;
-      const quarter = shape(right ? 1 : -1, firstHalf ? frontZ : -frontZ);
-      return f.uvs.map(({ u, v }) => {
-        const vr = coreV(v);
-        return mapBoatSquare((right ? u : 1 - u) / 0.5,
-          (firstHalf ? vr - vF : vB - vr) / Math.max(1e-5, 0.5 - vF), quarter);
+    const onBoat = (shape, place, z, uvs, mirror) => uvs.map(q => {
+      const [s, r] = place.at(q), rest = 1 - (place.isSail ? s + r - 1 : 1 - s - r), off = place.isCorner ? r - s : s - r, isBent = off <= BOAT_BEND * rest;
+      const k = isBent ? off / BOAT_BEND : (off - BOAT_BEND * rest) / (1 - BOAT_BEND), p = add(scale(isBent ? shape.waist : shape.keel, isBent ? rest - k : k), scale(shape.bend, isBent ? k : rest - k));
+      const { x, y, z: d } = place.isSail ? p : add(p, scale(shape.tip, 1 - rest)), up = scale(sub(mastTop, keel), 1 / tall), side = place.x * mirror * x * tall;
+      return v3(mastTop.x + up.x * y * tall + up.y * side, mastTop.y + up.y * y * tall - up.x * side, z * d * tall);
+    });
+    if (tall > 0.05 && baseState.faces.length >= 12) {
+      const flat = boatShapeAt(0), places = baseState.faces.map(placeOf);
+      const mirror = [1, -1].find(m => baseState.faces.every((f, i) => onBoat(flat, places[i], 0, f.uvs, m).every((p, k) => dist(p, f.pts[k]) < 0.025 * tall)));
+      // The hat opened between its front and its back sheet: what lies on either side of that goes with it, the corners tucked away together
+      const meanLayer = (isFar) => { const own = baseState.faces.filter((f, i) => places[i].isSail && !places[i].isCorner && !places[i].isBrim && places[i].isFar === isFar); return own.reduce((sum, f) => sum + f.layer, 0) / own.length; };
+      const between = (meanLayer(false) + meanLayer(true)) / 2;
+      const isTucked = (i) => places[i].isCorner && !places[i].isBrim;
+      const tuckedAt = (x) => (baseState.faces.reduce((sum, f, i) => sum + (isTucked(i) && places[i].x === x ? Math.sign(f.layer - between) : 0), 0) >= 0 ? 1 : -1);
+      if (mirror) baseState.faces.forEach((f, i) => {
+        const z = isTucked(i) ? tuckedAt(places[i].x) : f.layer > between ? 1 : -1, { at, isSail, isCorner } = places[i];
+        const offBend = (q) => { const [s, r] = at(q); return (isCorner ? r - s : s - r) - BOAT_BEND * (1 - (isSail ? s + r - 1 : 1 - s - r)); };
+        const { pos, neg } = splitPolygonByPlane(f.uvs.map(q => v3(q.u, q.v, offBend(q))), f.uvs, v3(0, 0, 0), v3(0, 0, 1));
+        // (the side that faced up on the flat diamond keeps carrying the upper sheets)
+        for (const q of [pos, neg]) if (q) boatPanels.push({ uvs: q.uvs, layer: f.layer, at: (shape) => onBoat(shape, places[i], z, q.uvs, mirror), faceUp: polyNormal(onBoat(flat, places[i], z, q.uvs, mirror)).z >= 0 });
       });
-    };
-
-    let isRealBoatDiamond = false;
-    if (mode === 'boatHull' && baseState.faces.length >= 12 && vB - vF > 0.2) {
-      const flat = boatAt(0);
-      const maxErr0 = Math.max(...baseState.faces.map(f => Math.max(...mapBoatFace(flat, f).map((q, k) => dist(q, f.pts[k])))));
-      isRealBoatDiamond = maxErr0 < 0.05 * dBoat;
     }
-
-    // Panels of the boat, cut along the lines they bend on
-    const boatPanels = [];
-    if (isRealBoatDiamond) {
-      const flat = boatAt(0), midV = (vF + 0.5) / 2;
-      const bends = [['u', 0.25], ['u', 0.75], ['v', midV], ['v', 1 - midV], ['v', 2 * vF - midV], ['v', 2 * vB - 1 + midV]];
-      for (const f of baseState.faces) {
-        let parts = [{ pts: f.uvs.map(q => v3(q.u, q.v, 0)), uvs: f.uvs }];
-        for (const [k, at] of bends) {
-          const on = k === 'u' ? v3(at, 0, 0) : v3(0, at, 0), n = k === 'u' ? v3(1, 0, 0) : v3(0, 1, 0);
-          parts = parts.flatMap(q => { const { pos, neg } = splitPolygonByPlane(q.pts, q.uvs, on, n); return [pos, neg].filter(Boolean); });
-        }
-        for (const q of parts) {
-          // The side that faced up on the flat diamond keeps carrying the upper sheets
-          boatPanels.push({ uvs: q.uvs, layer: f.layer, faceUp: polyNormal(mapBoatFace(flat, q)).z >= 0 });
-        }
-      }
-    }
+    const isRealBoatDiamond = boatPanels.length > 0;
 
     // For inflate mode or generic boatHull fallback, pin UV segments shared across opposite sides of midL
     const pinnedSegs = [];
@@ -6502,9 +6447,9 @@ function compilePlanarStepRaw(baseState, step) {
     const evaluate = (t, opts) => {
       const e = progressOf(t, opts);
       if (isRealBoatDiamond) {
-        const shape = boatAt(e);
+        const shape = boatShapeAt(e);
         const outFaces = boatPanels.map((f) => {
-          const pts = mapBoatFace(shape, f), n = polyNormal(pts);
+          const pts = f.at(shape), n = polyNormal(pts);
           return { pts, uvs: f.uvs, layer: f.layer, up: f.faceUp ? n : scale(n, -1), moving: true };
         });
         return { faces: outFaces, creases: baseState.creases, guides };
@@ -6590,7 +6535,7 @@ function compilePlanarStepRaw(baseState, step) {
       };
     }
     // Paper folded to and fro opens along its creases, every strip as stiff as it is
-    const opened = mode === 'pullApart' && pullPleatsOpen(baseState, step);
+    const opened = mode === 'pullApart' && !step.asThen && pullPleatsOpen(baseState, step);
     if (opened) return opened;
 
     const baseCache = new Map();
@@ -6672,7 +6617,7 @@ function compilePlanarStepRaw(baseState, step) {
     ? norm(v3(step.planeNormal[0], step.planeNormal[1], step.planeNormal[2]))
     : norm(cross(v3(0, 0, 1), axis)); // (-dy, dx, 0) on flat paper, or true 3D surface cut normal
   const side = step.side >= 0 ? 1 : -1;
-  const angleDeg = Math.abs(step.angleDeg ?? (isPrecrease ? 155 : 180));
+  const angleDeg = Math.abs(step.angleDeg ?? 180);
   const layerScope = step.layerScope || 'all';
   const eligible = filterLayerEligible(baseState.faces, side, p1, planeNormal, layerScope, step.targetLayer ?? null, step.seedPoint ?? null, foldMotion(layerScope, foldType), null, pinchOf(step));
 
@@ -6779,7 +6724,7 @@ function compilePlanarStepRaw(baseState, step) {
       const f = moveFaces[mi], at = moveLayers[mi];
       // Where it lies once it is over; from halfway on it counts as being there
       // (paper standing on the flap just goes along with it)
-      const rests = !isPrecrease && angleDeg >= 165 && ways[mi] !== 0, restacked = rests && foldProgress > 0.51;
+      const rests = angleDeg >= 165 && ways[mi] !== 0, restacked = rests && foldProgress > 0.51;
       let lies = 0;
       if (rests) {
         if (foldType === 'valley') {
@@ -7519,10 +7464,10 @@ function flapOf(entry, subFoldIdx) {
   return entry.compiled.angles ? subFoldIdx ?? getActiveSubFlaps(entry)[0]?.subFoldIdx ?? 0 : null;
 }
 
-/** How far a flap has been turned about its crease: 0 open, 180 shut. */
 /** Which one turns: that flap, or null for all that were folded at once. */
 const turningFlap = (entry, subFoldIdx) => (subFoldIdx === null && getActiveSubFlaps(entry).length > 1 ? null : flapOf(entry, subFoldIdx));
 
+/** How far a flap has been turned about its crease: 0 open, 180 shut. */
 function flapAngle(entry, subFoldIdx = null) {
   const { angles } = entry.compiled;
   return angles ? angles[flapOf(entry, subFoldIdx)] : Math.abs((entry.turned || entry.step).angleDeg ?? 180);
@@ -7713,9 +7658,13 @@ function turnWithFolds({ stay, own, flapAt, now, layerNow, standsAt, toDeg }) {
 function goAlong(within, turns, others) {
   for (const e of others) Object.assign(e, { belowUnfolded: true, stirred: true });
   for (const { entry } of within || []) {
+    const own = getActiveSubFlaps(entry).filter(q => q.movingUVs?.length);
     for (const turn of turns || []) {
-      const subs = getActiveSubFlaps(entry).filter(q => q.movingUVs?.length && turn.uvs.some(poly => pointInUVPoly(uvPolyCentroid(q.movingUVs[0]), poly))).map(q => q.subFoldIdx);
-      if (subs.length) entry.postRigids.push({ ...turn, subs: subs.includes(null) ? null : subs });
+      const isIn = (uvs) => turn.uvs.some(poly => pointInUVPoly(uvPolyCentroid(uvs), poly));
+      if (!own.some(q => q.movingUVs.some(isIn))) continue;
+      // (one made through two flaps goes along with both, its line with the first)
+      const subs = own.filter(q => isIn(q.movingUVs[0])).map(q => q.subFoldIdx);
+      entry.postRigids.push({ ...turn, subs: subs.includes(null) ? null : subs });
     }
   }
 }
@@ -8584,6 +8533,15 @@ export function foldedLast(paper, steps, idx, now) {
   if (!step) return null;
   const others = stepsWithout(steps, idx), sheet = compilePlanarTimeline(paper, [...others, step]);
   return sheet.compiledSteps.some(c => c.blocked) ? null : { step, others, sheet };
+}
+
+/**
+ * The steps of a saved work. There was a time when pleats pulled apart got a rather different shape: what was done to
+ * them after that (a cut, say) only fits the paper as it was then.
+ */
+export function asSavedThen(steps) {
+  const isMore = (rest) => { const s = rest.find(({ type, mode }) => type !== 'flip' && type !== 'rotate' && mode !== 'pleats'); return !!s && !/^(unfold|stand)/.test(s.type); };
+  return steps.map((s, i) => (s.type === 'physicsDeform' && s.mode === 'pullApart' && isMore(steps.slice(i + 1)) ? { ...s, asThen: true } : s));
 }
 
 /** The steps without this one. Those that refer to another one still mean the same. */
