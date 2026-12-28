@@ -21,7 +21,7 @@ import { UI_STRINGS, getInitialLang, saveLang, localizeModel } from './i18n.js';
 import { createPaperAudio } from './paperAudio.js';
 import { getPaperMaterial, createSpringState, stepDampedSpring, hasLanded, computeSpringbackDeg } from './paperPhysics.js';
 import {
-  saveDraftToStorage, loadDraftFromStorage, clearDraftFromStorage, savePlace, loadPlace, saveOwnPaper, loadOwnPaper,
+  saveDraftToStorage, loadDraftFromStorage, clearDraftFromStorage, noteOpening, noteOpened, savePlace, loadPlace, saveOwnPaper, loadOwnPaper,
   loadGalleryWorks, saveWorkToGallery, deleteWorkFromGallery, isInGallery, worksAreSame, nameInGallery, renameInGallery,
   buildPortableWorkPayload, encodeWorkShareHash, decodeWorkShareHash, holdsWork, parseWorkJsonText,
   getSavedThemePref, saveThemePref, hasSeenCoachmark, markCoachmarkSeen, loadTips, saveTips, undoDepth,
@@ -651,7 +651,7 @@ export function initOrigamiStudio() {
   }
 
   function saveFreeDraft() {
-    saveDraftToStorage({
+    const isKept = saveDraftToStorage({
       title: state.freeTitle,
       paper: state.freePaper,
       steps: wholeSteps(),
@@ -665,6 +665,12 @@ export function initOrigamiStudio() {
       foldDir: state.freeFoldDir,
       workId: state.activeWorkId,
     });
+    // Folds that would be gone with the page: said once, as soon as there is something to lose
+    if (isKept) state.toldUnkept = false;
+    else if (!state.toldUnkept && state.freeSteps.length > 2) {
+      state.toldUnkept = true;
+      setTimeout(() => showToast(t('toastNotKept'), 7000), 1200);
+    }
   }
 
   /** Is there a sheet at the end of these steps? A damaged file or link may leave out where to fold, or have it miles away from the paper. */
@@ -749,6 +755,13 @@ export function initOrigamiStudio() {
     const data = loadDraftFromStorage(), own = state.ownPaper = loadOwnPaper();
     if (!data) {
       if (own) state.freePaper = { ...own };
+      return;
+    }
+    // Twice in a row the page never came so far as to show these folds: they wait in the box
+    if (noteOpening() > 1 && (isInGallery({ ...data, id: data.workId }) || saveWorkToGallery({ ...data, id: null }, { aside: true }))) {
+      clearFreeDraft();
+      if (own) state.freePaper = { ...own };
+      showToast(t('toastTooSlow'), 7000);
       return;
     }
     if (applyLoadedWorkData(data, { workId: data.workId || null })) state.restoredStepCount = data.steps.length;
@@ -4241,7 +4254,7 @@ export function initOrigamiStudio() {
       });
     }
     // (a line that is only imagined does not count close to one that can be seen)
-    const all = computeHandAlignTargets(pt, held, lines, marksAcross(sheet, pt)), seen = all.filter(q => q.kind === 'edge' || q.kind === 'scar');
+    const all = computeHandAlignTargets(pt, held, lines, marksAcross(sheet, pt, state.compiledPlanar.finalState.cuts)), seen = all.filter(q => q.kind === 'edge' || q.kind === 'scar');
     const places = named(all.filter(q => (q.kind !== 'half' && q.kind !== 'pleat') || !seen.some(o => Math.hypot(o.x - q.x, o.y - q.y) < (q.kind === 'half' ? 0.16 : 0.1))), held);
     const slants = slantLandings(pt, state.dragRefAngle, lines).filter(q => !places.some(o => Math.hypot(o.x - q.x, o.y - q.y) < 0.02));
     return [...places, ...slants];
@@ -14864,10 +14877,10 @@ export function initOrigamiStudio() {
   /** A new sheet comes at once: nothing is lost by it, so nothing is asked. */
   function takeNewSheet() {
     if (state.mode !== 'free') switchMode('free');
-    if (state.freeSteps.length > 2) keepWhatLies();
+    const hasNoRoom = state.freeSteps.length > 2 && keepWhatLies() === 'toastNoRoomAside';
     resetFreeStudio();
     paperAudio.pickup();
-    showToast(t(state.freeResetBackup ? 'toastNewSheetUndoable' : 'toastNewSheet'), state.freeResetBackup ? 4500 : 2400);
+    showToast(t(!state.freeResetBackup ? 'toastNewSheet' : hasNoRoom ? 'toastNoRoomAside' : 'toastNewSheetUndoable'), !state.freeResetBackup ? 2400 : hasNoRoom ? 6000 : 4500);
   }
   $('qbtn-new').addEventListener('click', takeNewSheet);
 
@@ -15291,6 +15304,7 @@ export function initOrigamiStudio() {
   applyStaticI18n();
   renderPaperSwatches();
   syncCustomTexUI();
+  if (holdsWork(window.location.hash)) noteOpened(); // (what comes now is not the folds of last time)
   if (!openSharedLink()) {
     const trouble = $('studio-toast')?.classList.contains('show') ? $('studio-toast').textContent : ''; // (with the link)
     // Paper left on the table still lies there; who comes to look sees a crane fold itself
@@ -15302,7 +15316,8 @@ export function initOrigamiStudio() {
     if (trouble) showToast(trouble, 6000);
   }
   const rememberPlace = () => savePlace(state.mode);
-  window.addEventListener('pagehide', rememberPlace);
+  // (left at once, before anything could be shown: that says nothing about the folds)
+  window.addEventListener('pagehide', () => { rememberPlace(); if (performance.now() < 3000) noteOpened(); });
   document.addEventListener('visibilitychange', () => { if (document.hidden) rememberPlace(); });
   // The step card grows with its text: the quick actions below it follow (mobile)
   if (typeof ResizeObserver !== 'undefined' && $('work-card')) {
@@ -15323,5 +15338,6 @@ export function initOrigamiStudio() {
     }).observe(bar);
   }
 
+  requestAnimationFrame(() => setTimeout(noteOpened, 800)); // (what had to be drawn first is drawn by then)
   requestAnimationFrame(tick);
 }

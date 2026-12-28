@@ -13,10 +13,13 @@ const COACH_KEY = 'origami3d_coach_seen_v2';
 const TIPS_KEY = 'origami3d_tips';
 const PLACE_KEY = 'origami3d_place_v1';
 const PAPER_KEY = 'origami3d_paper';
+const OPENING_KEY = 'origami3d_opening';
 const MAX_GALLERY_ITEMS = 60;
 const MAX_ASIDE_ITEMS = 3;
 
 const MAX_TEX_DATA_URL_LEN = 260000;
+// Letters left free beside the box of works: what lies on the desk is written down after every fold
+const ROOM_FOR_DRAFT = 60000;
 
 function sanitizeTexDataUrl(url) {
   if (typeof url !== 'string') return '';
@@ -31,10 +34,10 @@ export function undoDepth(steps) {
   return times;
 }
 
-/** Are these ways that scissors can go: some points each, all of them numbers? */
+/** Are these ways that scissors can go: one, or two with its mirror image, of some points each (never as many as a hundred), all of them numbers? */
 function areCutLines(lines) {
-  const isWay = (line) => Array.isArray(line) && line.length > 1 && line.length <= 600 && line.every(p => Array.isArray(p) && Number.isFinite(p[0]) && Number.isFinite(p[1]));
-  return Array.isArray(lines) && lines.length > 0 && lines.length <= 24 && lines.every(isWay);
+  const isWay = (line) => Array.isArray(line) && line.length > 1 && line.length <= 120 && line.every(p => Array.isArray(p) && Number.isFinite(p[0]) && Number.isFinite(p[1]));
+  return Array.isArray(lines) && lines.length > 0 && lines.length <= 2 && lines.every(isWay);
 }
 
 function sanitizeSteps(steps) {
@@ -50,11 +53,12 @@ function sanitizeSteps(steps) {
     });
 }
 
+/** Writes down what lies on the desk, for the next time. False when it cannot be kept, as the storage is closed or full. */
 export function saveDraftToStorage(payload) {
   try {
     if (!payload || !Array.isArray(payload.steps) || payload.steps.length === 0) {
       window.localStorage.removeItem(DRAFT_KEY);
-      return;
+      return true;
     }
     const obj = {
       v: 2,
@@ -69,22 +73,27 @@ export function saveDraftToStorage(payload) {
       foldDir: payload.foldDir || 'valley',
       workId: payload.workId || null,
     };
-    const ft = sanitizeTexDataUrl(payload.customFrontTexUrl);
-    const bt = sanitizeTexDataUrl(payload.customBackTexUrl);
+    const bare = JSON.stringify(obj), ft = sanitizeTexDataUrl(payload.customFrontTexUrl), bt = sanitizeTexDataUrl(payload.customBackTexUrl);
     if (ft) obj.customFrontTexUrl = ft;
     if (bt) obj.customBackTexUrl = bt;
-    try {
-      window.localStorage.setItem(DRAFT_KEY, JSON.stringify(obj));
-    } catch {
-      // Retry without custom textures if localStorage quota is tight
-      delete obj.customFrontTexUrl;
-      delete obj.customBackTexUrl;
-      window.localStorage.setItem(DRAFT_KEY, JSON.stringify(obj));
-    }
+    const isWritten = (text) => {
+      try {
+        window.localStorage.setItem(DRAFT_KEY, text);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    // Where it is tight the folds matter more than the photos on the paper, and than what a full box kept without being asked
+    if (((ft || bt) && isWritten(JSON.stringify(obj))) || isWritten(bare)) return true;
+    const box = loadGalleryWorks();
+    return box.length > 0 && !!persistGalleryWorks(box, null, Math.max(1, bare.length - lettersOf(DRAFT_KEY))) && isWritten(bare);
   } catch {
-    // Ignore storage quota or restricted environments
+    return false;
   }
 }
+
+const lettersOf = (key) => (window.localStorage.getItem(key) || '').length;
 
 export function loadDraftFromStorage() {
   try {
@@ -100,6 +109,25 @@ export function loadDraftFromStorage() {
 
 export function clearDraftFromStorage() {
   try { window.localStorage.removeItem(DRAFT_KEY); } catch { /* ignore */ }
+}
+
+/**
+ * Called before the folds of last time are opened. Folds that are too much for this device would stop the page each time
+ * that it is opened: how many times in a row did it not come so far as to show them?
+ */
+export function noteOpening() {
+  try {
+    const times = Number(window.localStorage.getItem(OPENING_KEY)) || 0;
+    window.localStorage.setItem(OPENING_KEY, String(times + 1));
+    return times;
+  } catch {
+    return 0;
+  }
+}
+
+/** The page is there. */
+export function noteOpened() {
+  try { window.localStorage.removeItem(OPENING_KEY); } catch { /* ignore */ }
 }
 
 /** Where the studio was left: at the paper on the table ('free'), or looking at the models ('library'). */
@@ -152,13 +180,20 @@ export function loadGalleryWorks() {
  * Writes the box, the latest work first, and gives back what is in it then; null if there was no room.
  * Folds that something else took the place of, unsaved, make room for later ones: their photos go first, then they themselves,
  * the oldest before the others. After them the photo of the `newest` work has to go, and the little pictures of old ones.
- * The photo on the paper of a work that was saved is never touched.
+ * The photo on the paper of a work that was saved is never touched. `room`: so many letters are to stay free beside the box.
  */
-function persistGalleryWorks(list, newest = null) {
+function persistGalleryWorks(list, newest = null, room = 0) {
+  // (for a new work only what was kept unasked makes room for the folds on the desk, too)
+  return (newest && writeGallery(list, newest, Math.max(room, ROOM_FOR_DRAFT - lettersOf(DRAFT_KEY)), true)) || writeGallery(list, newest, room);
+}
+
+function writeGallery(list, newest, room, isGentle = false) {
   let asides = 0, kept = list.filter(w => !w.aside || ++asides <= MAX_ASIDE_ITEMS);
   const isWritten = () => {
+    const text = JSON.stringify(kept);
     try {
-      window.localStorage.setItem(GALLERY_KEY, JSON.stringify(kept));
+      if (room > 0) window.localStorage.setItem(GALLERY_KEY, text + ' '.repeat(room));
+      window.localStorage.setItem(GALLERY_KEY, text);
       return true;
     } catch {
       return false;
@@ -174,6 +209,7 @@ function persistGalleryWorks(list, newest = null) {
     kept = kept.filter((w, i) => i !== old);
     if (isWritten()) return kept;
   }
+  if (isGentle) return null;
   if (lighten(isNew, newest?.aside ? withoutThumb : withoutPhotos)) return kept;
   return !newest?.aside && lighten((w, i) => i > 4, withoutThumb) ? kept : null;
 }

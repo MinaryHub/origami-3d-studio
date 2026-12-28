@@ -307,6 +307,53 @@ export function isMereSeam(face, e) {
   return !!SEAMS.get(face)?.[e];
 }
 
+const CUTS_BY_PLACE = new WeakMap(), CUT_CELL = 0.05;
+
+/** Those of the cuts { u1, v1, u2, v2 } that may pass within a hair of this spot of the paper: an opened snowflake has hundreds of them. */
+export function cutsNear(cuts, { u, v }) {
+  if (cuts.length < 12) return cuts;
+  let places = CUTS_BY_PLACE.get(cuts);
+  if (!places) {
+    places = new Map();
+    const wide = [], cellOf = (q) => Math.floor(q / CUT_CELL);
+    for (const c of cuts) {
+      const [i0, i1] = [cellOf(Math.min(c.u1, c.u2) - 5e-3), cellOf(Math.max(c.u1, c.u2) + 5e-3)], [k0, k1] = [cellOf(Math.min(c.v1, c.v2) - 5e-3), cellOf(Math.max(c.v1, c.v2) + 5e-3)];
+      if ((i1 - i0 + 1) * (k1 - k0 + 1) > 24) { wide.push(c); continue; } // (a long one is looked at everywhere)
+      for (let i = i0; i <= i1; i++) {
+        for (let k = k0; k <= k1; k++) {
+          const key = i * 4096 + k;
+          if (!places.has(key)) places.set(key, []);
+          places.get(key).push(c);
+        }
+      }
+    }
+    for (const list of places.values()) list.push(...wide);
+    places.wide = wide;
+    CUTS_BY_PLACE.set(cuts, places);
+  }
+  return places.get(Math.floor(u / CUT_CELL) * 4096 + Math.floor(v / CUT_CELL)) || places.wide;
+}
+
+/** Does a piece of an edge lie on one of the cuts, so that it is a raw rim? */
+export function isOnCutUV(u1, u2, cuts) {
+  if (!cuts || cuts.length === 0) return false;
+  const eps = 3.5e-3;
+  for (const c of cutsNear(cuts, u1)) {
+    const dx = c.u2 - c.u1, dy = c.v2 - c.v1;
+    const L = Math.hypot(dx, dy);
+    if (L < 1e-6) continue;
+    const nx = -dy / L, ny = dx / L;
+    const d1 = Math.abs((u1.u - c.u1) * nx + (u1.v - c.v1) * ny);
+    const d2 = Math.abs((u2.u - c.u1) * nx + (u2.v - c.v1) * ny);
+    if (d1 > eps || d2 > eps) continue;
+    const t1 = ((u1.u - c.u1) * dx + (u1.v - c.v1) * dy) / (L * L);
+    const t2 = ((u2.u - c.u1) * dx + (u2.v - c.v1) * dy) / (L * L);
+    const tol = eps / L;
+    if (Math.min(t1, t2) >= -tol && Math.max(t1, t2) <= 1 + tol) return true;
+  }
+  return false;
+}
+
 /** Edge `e` of this face, a rim or a crease, together with all of it that runs on straight over the next pieces of the same sheet: { a, b }. */
 export function runOn(faces, face, e) {
   const { pts } = face, a = pts[e], b = pts[(e + 1) % pts.length], long = dist(a, b);

@@ -3,7 +3,8 @@
 //                      Printable 2D Crease Pattern SVG, & JSON File Export
 // ============================================================================
 
-import { renderOrigami3D, renderCreasePattern2D, isBoundaryUVEdge, isOnCutUV } from './renderer3d.js';
+import { renderOrigami3D, renderCreasePattern2D, isBoundaryUVEdge } from './renderer3d.js';
+import { isOnCutUV } from './scissors.js';
 import { buildFoldFileObject } from './origamiAnalysis.js';
 import { creasePatternOf, countCreases } from './creasePattern.js';
 import { add, scale, buildCamera, worldToCamera, projectPoint, focalPixels } from './math3d.js';

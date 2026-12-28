@@ -11,7 +11,7 @@
 // ============================================================================
 
 import { v3, add, sub, scale, dot, cross, norm, turnFlat, worldToCamera, projectPoint, splitPolygonByPlane, polyArea3D, polyCentroid, polyNormal, convexOutline } from './math3d.js';
-import { isMereSeam, runOn } from './scissors.js';
+import { isMereSeam, isOnCutUV, runOn } from './scissors.js';
 import { sheetsOverlap, findHeldFace, pleatsHangingOn } from './planarEngine.js';
 
 const HF_DEG = 180 / Math.PI;
@@ -1038,10 +1038,27 @@ export function edgesMeetingAt(sheet, S) {
 
 /**
  * Two marks (corners, ends of creases) equally far from the corner S: folding along the line
- * through them is how the tip of a kite, a boat or a petal goes down.
+ * through them is how the tip of a kite, a boat or a petal goes down. Scissors leave many corners
+ * around notches and holes that say nothing: where there are `cuts`, the ends of creases and the
+ * corners of the outline around all of the sheet count.
  */
-export function marksAcross(sheet, S) {
+export function marksAcross(sheet, S, cuts = []) {
   const marks = [], near = (p, q) => Math.hypot(p.x - q.x, p.y - q.y) < 0.01;
+  const pairs = () => marks.flatMap((m, i) => marks.slice(i + 1).flatMap(o => (Math.abs(m.r - o.r) < 0.006
+    && Math.hypot(m.p.x - o.p.x, m.p.y - o.p.y) > 0.15 ? [{ a: m.p, b: o.p }] : [])));
+  if (cuts.length) {
+    const spots = [], ways = sheet.flatMap(f => f.pts.map((a, i) => ({ f, i, a, b: f.pts[(i + 1) % f.pts.length] })).filter(e => !isMereSeam(e.f, e.i)));
+    const isPaperRim = ({ f, i }) => { const p = f.uvs[i], q = f.uvs[(i + 1) % f.uvs.length]; return ['u', 'v'].some(k => [0, 1].some(at => Math.abs(p[k] - at) < 3.5e-3 && Math.abs(q[k] - at) < 3.5e-3)) || isOnCutUV(p, q, cuts); };
+    const meets = (p, u) => ways.some(({ a, b }) => { if (!near(a, p) && !near(b, p)) return false; const w = norm(sub(b, a)); return Math.abs(u.x * w.y - u.y * w.x) > 0.05; });
+    for (const e of ways) if (!isPaperRim(e)) for (const p of [e.a, e.b]) if (!spots.some(q => near(p, q)) && meets(p, norm(sub(e.b, e.a)))) spots.push(p);
+    const hull = convexOutline(sheet.flatMap(f => f.pts), 1e-6);
+    hull.forEach((p, i) => {
+      const [u, w] = [sub(p, hull[(i + hull.length - 1) % hull.length]), sub(hull[(i + 1) % hull.length], p)].map(norm);
+      if (dot(u, w) < 0.82 && !spots.some(q => near(p, q))) spots.push(p); // (a rim cut in a bow has no corners)
+    });
+    for (const p of spots) { const r = Math.hypot(p.x - S.x, p.y - S.y); if (r > 0.08) marks.push({ p, r }); }
+    return pairs();
+  }
   // (a mere seam of cut paper that ends at a rim makes no mark there: only where two lines to see meet at an angle there is one)
   const isMark = (p) => {
     const ways = sheet.flatMap(f => f.pts.flatMap((a, i) => { const b = f.pts[(i + 1) % f.pts.length]; return isMereSeam(f, i) || !(near(a, p) || near(b, p)) ? [] : [norm(sub(b, a))]; }));
@@ -1053,8 +1070,7 @@ export function marksAcross(sheet, S) {
       if (r > 0.08 && !marks.some(m => near(m.p, p)) && (!(isMereSeam(f, i) || isMereSeam(f, (i + f.pts.length - 1) % f.pts.length)) || isMark(p))) marks.push({ p, r });
     }
   }
-  return marks.flatMap((m, i) => marks.slice(i + 1).flatMap(o => (Math.abs(m.r - o.r) < 0.006
-    && Math.hypot(m.p.x - o.p.x, m.p.y - o.p.y) > 0.15 ? [{ a: m.p, b: o.p }] : [])));
+  return pairs();
 }
 
 /**
@@ -1137,11 +1153,11 @@ export function wholeEdgeLandings(S, sheet, lines, reach) {
   const out = [], far = (p, q) => Math.hypot(p.x - q.x, p.y - q.y), isAt = (p, q) => far(p, q) < 0.02;
   const all = sheet.flatMap(({ pts }) => pts.map((a, i) => ({ a, b: pts[(i + 1) % pts.length] })));
   for (const e of all) {
-    // (a crease that lies open in the sheet is no edge of it)
-    if (all.some(o => o !== e && isAt(o.a, e.b) && isAt(o.b, e.a))) continue;
     for (const [O, F] of [[e.a, e.b], [e.b, e.a]]) {
       const L = far(O, F), off = far(F, S);
       if (off < 0.02 || off > reach || L < 3 * off) continue;
+      // (a crease that lies open in the sheet is no edge of it)
+      if (all.some(o => o !== e && isAt(o.a, e.b) && isAt(o.b, e.a))) continue;
       for (const T of lines) {
         const W = isAt(T.a, O) ? T.b : isAt(T.b, O) ? T.a : null, tl = W && far(W, O);
         if (!W || T.kind || T.center || tl < L * 0.5) continue;

@@ -9,13 +9,13 @@ import { analyzeCreasePatternKawasaki, checkFlatFoldable, buildFoldFileObject, p
 import { creasePatternOf, countCreases } from '../src/creasePattern.js';
 import { v3, add, scale, lerp3, norm, dist, polyNormal, polyCentroid, polyArea3D, convexOutline, dot, sub, cross, rotationAbout, rotateAroundAxis, buildCamera, worldToCamera, projectPoint, screenToPlane, turnFlat } from '../src/math3d.js';
 import {
-  encodeWorkShareHash, decodeWorkShareHash, holdsWork, liesTheSame, parseWorkJsonText, undoDepth, saveDraftToStorage, loadDraftFromStorage, saveOwnPaper, loadOwnPaper,
+  encodeWorkShareHash, decodeWorkShareHash, holdsWork, liesTheSame, parseWorkJsonText, undoDepth, saveDraftToStorage, loadDraftFromStorage, noteOpening, noteOpened, saveOwnPaper, loadOwnPaper,
   loadGalleryWorks, saveWorkToGallery, deleteWorkFromGallery, isInGallery, foldsAreSame, worksAreSame, nameInGallery, renameInGallery,
 } from '../src/studioStorage.js';
 import { squeezeJs, squeezeCss } from '../tools/squeeze.js';
 import { createPaperAudio } from '../src/paperAudio.js';
 import { squeezeText, unsqueezeText } from '../src/shortLink.js';
-import { ledOut, outlinesOf, runOn, scrapsInSight, seamsOf, snipAlong, strokeMeant } from '../src/scissors.js';
+import { isOnCutUV, ledOut, outlinesOf, runOn, scrapsInSight, seamsOf, snipAlong, strokeMeant } from '../src/scissors.js';
 import { buildCreasePatternSvg, renderInstructionSheetCanvas, isCreasedOnly, sheetMoment, pagesOfSheet, closeUp, sizeInWords } from '../src/studioExporters.js';
 import { evenness } from '../src/bag.js';
 import { outcomeOf, picturesOfWays } from '../src/foldPictures.js';
@@ -7513,6 +7513,75 @@ console.log('--- Testing 90: Paper in half, and in half again ---');
   const seen = (gone, viewSign) => scrapsInSight({ kept: [cover], gone }, viewSign).reduce((sum, f) => sum + polyArea3D(f.pts), 0);
   assert(is(seen([scrap(0, { isLoose: true })]), 0) && is(seen([scrap(0, { isLoose: true })], -1), 0.16) && is(seen([scrap(0.8, { isLoose: true })]), 0.08) && is(seen([scrap(0)]), 0.16), '102g: only what lies beside the cover, or on it, is striped');
   console.log('  [OK] Cuts along creases, right across, at the foot of a flap, mirrored; loose scraps');
+}
+
+console.log('\n=== 103. Paper with many cuts, a full storage, works that are too much ===');
+{
+  const L = (p1, p2, side = 1) => ({ type: 'valley', p1, p2, side, angleDeg: 180, layerScope: 'all' }), ring = (cx, cy, r, m = 10) => Array.from({ length: m + 1 }, (_, i) => [cx + r * Math.cos((i % m) / m * 2 * Math.PI), cy + r * Math.sin((i % m) / m * 2 * Math.PI)]);
+  const holes = [[0.4, -0.75, 0.05], [0.55, -0.62, 0.04], [0.75, -0.85, 0.05], [0.8, -0.5, 0.06], [0.62, -0.9, 0.03]].map(([x, y, r]) => ({ type: 'cut', lines: [ring(x, y, r)] }));
+  const snow = compilePlanarTimeline({ width: 2, height: 2 }, [L([-3, 0], [3, 0]), L([0, -3], [0, 3]), L([-3, -3], [3, 3]), ...holes, { type: 'unfoldAll' }]).finalState;
+  // 103a. However many pieces: the whole sheet is found, and every cut
+  const tip = snow.faces.findIndex(f => f.pts.some(p => Math.hypot(p.x - 1, p.y - 1) < 1e-6)), all = sheetAndCovers(snow.faces, tip);
+  assert(snow.faces.length > 100 && snow.cuts.length > 200 && all.sheet.length === snow.faces.length && new Set(all.sheet).size === all.sheet.length && !all.covers.length, `103a: an opened snowflake is one sheet (${all.sheet.length} of ${snow.faces.length} pieces, ${snow.cuts.length} cuts)`);
+  const onOne = (p, q) => snow.cuts.some(c => isOnCutUV(p, q, [c])), edges = snow.faces.flatMap(f => f.uvs.map((p, e) => [p, f.uvs[(e + 1) % f.uvs.length]]));
+  assert(edges.some(([p, q]) => onOne(p, q)) && edges.every(([p, q]) => isOnCutUV(p, q, snow.cuts) === onOne(p, q)), '103a: its raw rims are the ones that lie on a cut');
+  // 103b. The corners of holes are no marks to fold through, ends of creases and corners of the sheet are
+  const S = { x: 1, y: 1 }, marks = marksAcross(snow.faces, S, snow.cuts).flatMap(({ a, b }) => [a, b]), isGood = (p) => [Math.abs(p.x), Math.abs(p.y)].every(v => v < 1e-6 || Math.abs(v - 1) < 1e-6);
+  assert(marks.length >= 2 && marks.every(isGood) && marksAcross(snow.faces, S).length > 20, `103b: only corners and ends of creases (${marks.filter(p => !isGood(p)).length} others of ${marks.length})`);
+  const disc = compilePlanarTimeline({ width: 2, height: 2 }, [{ type: 'cut', lines: [ring(0, 0, 0.9, 40)] }]).finalState;
+  assert(disc.faces.every(f => f.pts.every(p => Math.hypot(p.x, p.y) < 0.91)) && !marksAcross(disc.faces, { x: 0.9, y: 0 }, disc.cuts).length, '103b: a round rim has no corners');
+  // 103c. An old crease shows on cut paper, too, where the edge of a sheet behind runs along it
+  const boat = ORIGAMI_CATALOG.find(m => m.id === 'model-boat'), hole = { type: 'cut', lines: [ring(0.672, -0.69, 0.066, 6)] };
+  const seenOf = (steps) => {
+    const { finalState } = compilePlanarTimeline(boat.paper, steps), lines = [];
+    let ink = '', path = [];
+    const pen = new Proxy(makeMockCtx(), {
+      get: (t, key) => (key === 'beginPath' ? () => { path = []; } : key === 'moveTo' || key === 'lineTo' ? (x, y) => path.push([x, y]) : key === 'stroke' ? () => { if (/^rgba\(52, 34, 20/.test(ink)) lines.push(path); } : t[key]),
+      set: (t, key, v) => { if (key === 'strokeStyle') ink = String(v); t[key] = v; return true; },
+    });
+    renderOrigami3D(pen, 900, 650, { ...finalState, guides: [] }, { camera: { yaw: 0, pitch: -0.3, distance: 5, target: { x: 0, y: 0, z: 0 } }, desk: { half: 1.6, alpha: 1 } });
+    const upright = lines.filter(([a, b]) => Math.abs(a[0] - 450) < 4 && Math.abs(b[0] - 450) < 4).map(([a, b]) => [a[1], b[1]].sort((p, q) => p - q)), rows = new Set(upright.flatMap(([from, to]) => Array.from({ length: Math.floor(to) - Math.ceil(from) + 1 }, (_, i) => Math.ceil(from) + i)));
+    const ys = finalState.faces.flatMap(f => f.pts).map(p => projectPoint(worldToCamera(p, buildCamera(0, -0.3, 5, { x: 0, y: 0, z: 0 })), 900, 650).y);
+    return rows.size / (Math.max(...ys) - Math.min(...ys));
+  };
+  const share = seenOf([...boat.steps.slice(0, 4), hole]);
+  // (all but the upper two fifths, where the rims of two flaps meet in the middle)
+  assert(share > 0.55, `103c: the middle crease of a cut boat is seen on the strip turned up, too (${(share * 100).toFixed(0)} %)`);
+  // 103d. The scissors go one way, or two that mirror each other, not twenty at once
+  const kept = new Map(), hadWindow = globalThis.window, room = { most: Infinity };
+  globalThis.window = { localStorage: { getItem: k => kept.get(k) ?? null, removeItem: k => kept.delete(k), setItem: (k, v) => {
+    if ([...kept].reduce((sum, [key, old]) => sum + (key === k ? 0 : key.length + old.length), k.length + String(v).length) > room.most) throw new Error('QuotaExceededError');
+    kept.set(k, String(v));
+  } } };
+  const work = (title, xs, more = {}) => ({ title, paper: { width: 2, height: 2 }, steps: xs.map(x => L([x, -2], [x, 2])), ...more }), way = (n) => Array.from({ length: n }, (_, i) => [i / n, (i % 2) / 2]);
+  const cutsKept = (lines) => saveWorkToGallery({ ...work('K', [0.1]), steps: [L([0.1, -2], [0.1, 2]), { type: 'cut', lines }] }).steps.length - 1;
+  assert(cutsKept([way(98)]) === 1 && cutsKept([way(98), way(98)]) === 1 && cutsKept([way(5), way(5), way(5)]) === 0 && cutsKept([way(400)]) === 0, '103d: more than a hand would cut is left out');
+  // 103e. What lies on the desk always finds room beside the box, and where there is none the app knows
+  const photo = (n) => `data:image/png;base64,${'A'.repeat(n)}`, inBox = () => loadGalleryWorks().map(w => `${w.aside ? '-' : ''}${w.title}${w.customFrontTexUrl ? '*' : ''}${w.thumb ? '+' : ''}`).join(' ');
+  const big = Array.from({ length: 60 }, (_, i) => i / 100);
+  kept.clear();
+  room.most = 200000;
+  let saved = 0;
+  while (saved < 20 && saveWorkToGallery(work(`p${saved}`, [saved / 50], { customFrontTexUrl: photo(20000) }))?.customFrontTexUrl) saved++;
+  assert(saved > 5 && saveDraftToStorage(work('desk', big)) === true && loadDraftFromStorage().steps.length === 60, `103e: ${saved} works with photos, and the folds on the desk are written down`);
+  // (a box that was filled to the brim before there was such a rule)
+  const full = (list) => { kept.clear(); room.most = Infinity; for (const [title, x, more, how] of list) saveWorkToGallery(work(title, [x], more), how); room.most = [...kept].reduce((sum, [key, v]) => sum + key.length + v.length, 0) + 300; };
+  full([['a', 0.1, { customFrontTexUrl: photo(3000) }], ['b', 0.2, { customFrontTexUrl: photo(9000) }, { aside: true }], ['c', 0.3, { customFrontTexUrl: photo(3000) }]]);
+  assert(saveDraftToStorage(work('desk', big.slice(0, 40))) === true && inBox() === 'c* -b a*' && loadDraftFromStorage().steps.length === 40, `103e: the photo of a sheet put aside makes room (${inBox()})`);
+  full([1, 2, 3, 4, 5, 6, 7].map(n => [`w${n}`, n / 10, { customFrontTexUrl: photo(2000), thumb: photo(4000) }]));
+  assert(saveDraftToStorage(work('desk', big.slice(0, 40))) === true && inBox() === 'w7*+ w6*+ w5*+ w4*+ w3*+ w2* w1*', `103e: … or the little pictures of old works, never their photos (${inBox()})`);
+  full([['a', 0.1, { customFrontTexUrl: photo(3000) }], ['c', 0.3, { customFrontTexUrl: photo(3000) }]]);
+  assert(saveDraftToStorage(work('desk', big)) === false && inBox() === 'c* a*' && saveDraftToStorage(work('desk', [])) === true, '103e: with no room at all one is told so, and nothing else is lost');
+  // 103f. Folds that the page twice did not live to show are told from others
+  room.most = Infinity;
+  assert(noteOpening() === 0 && noteOpening() === 1 && noteOpening() === 2, '103f: how often in a row it did not open');
+  noteOpened();
+  assert(noteOpening() === 0, '103f: once it did, it counts anew');
+  globalThis.window = { get localStorage() { throw new Error('SecurityError'); } };
+  assert(noteOpening() === 0 && saveDraftToStorage(work('desk', [0.1])) === false, '103f: a closed storage stops nothing');
+  noteOpened();
+  if (hadWindow === undefined) delete globalThis.window; else globalThis.window = hadWindow;
+  console.log('  [OK] Snowflakes, creases on cut paper, room for what lies on the desk');
 }
 
 console.log(`\nSUMMARY: ${passed} passed, ${failed} failed`);

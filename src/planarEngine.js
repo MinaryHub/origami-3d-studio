@@ -426,7 +426,7 @@ const SHEET_FACTS = new WeakMap();
 function factsOf(faces) {
   let facts = SHEET_FACTS.get(faces);
   if (!facts || facts.pts.length !== faces.length || faces.some((f, i) => f.pts !== facts.pts[i] || f.uvs !== facts.uvs[i])) {
-    facts = { pts: faces.map(f => f.pts), uvs: faces.map(f => f.uvs), n: faces.map(f => polyNormal(f.pts)), c: faces.map(f => polyCentroid(f.pts)), joints: null, area: null, spots: new Map() };
+    facts = { pts: faces.map(f => f.pts), uvs: faces.map(f => f.uvs), n: faces.map(f => polyNormal(f.pts)), c: faces.map(f => polyCentroid(f.pts)), joints: null, area: null, sheets: null, spots: new Map() };
     SHEET_FACTS.set(faces, facts);
   }
   return facts;
@@ -1713,12 +1713,13 @@ export function listSheetsAt(faces, pt, viewSign = 1) {
 
 /** The whole sheet a face belongs to, across creases lying flat, and what lies in front of it. */
 export function sheetAndCovers(faces, idx, viewSign = 1) {
-  const sheet = [idx];
+  const joints = jointsOf(faces), { n } = factsOf(faces), sheet = [idx], known = new Set(sheet);
   for (let k = 0; k < sheet.length; k++) {
-    faces.forEach((f, j) => {
-      if (sheet.includes(j) || Math.abs((f.layer || 0) - (faces[idx].layer || 0)) > 0.05) return;
-      if (Math.abs(dot(polyNormal(f.pts), polyNormal(faces[idx].pts))) > 0.9995 && facesShareUVSeam(faces[sheet[k]], f)) sheet.push(j);
-    });
+    for (const j of joints[sheet[k]].keys()) {
+      if (known.has(j) || Math.abs((faces[j].layer || 0) - (faces[idx].layer || 0)) > 0.05 || Math.abs(dot(n[j], n[idx])) <= 0.9995) continue;
+      known.add(j);
+      sheet.push(j);
+    }
   }
   const covers = faces.flatMap((f, j) => (((f.layer || 0) - (faces[idx].layer || 0)) * viewSign > 0.05
     && sheet.some(i => sheetsOverlap(f.pts, faces[i].pts)) ? [j] : []));
@@ -2554,15 +2555,8 @@ function apartAlong({ a, d }, s, { a: b, d: e }, t) {
   return x * x + y * y + z * z;
 }
 
-/**
- * What flat-folded paper forbids, found once from where the sheets lie and checked against any
- * stacking order. Every shared edge is either a ridge (its two halves lie on one side of it) or
- * a flat seam (one sheet carrying on across the line):
- *  - no sheet may lie between the two sides of an edge while continuing past it,
- *  - two ridges on one line must nest instead of interleaving,
- *  - two flat seams on one line must not swap places when they cross it.
- */
-function stackRules(faces) {
+/** The seams along which two sheets lie flat in one plane, folded over or side by side (`flat`: the pairs that lie side by side). */
+function seamsLyingFlat(faces) {
   const pieces = faces.map(f => pieceOf(f.pts)), uvs = faces.map(f => f.uvs && uvBox(f));
   const meta = faces.map((f, i) => ({ n: facing(pieces[i]), c: polyCentroid(f.pts) }));
   // (asked for every pair of sheets and of edges, so the answer is worked out from a plain row of numbers)
@@ -2591,6 +2585,19 @@ function stackRules(faces) {
       });
     }
   }
+  return { edges, flat, pieces, coplanar };
+}
+
+/**
+ * What flat-folded paper forbids, found once from where the sheets lie and checked against any
+ * stacking order. Every shared edge is either a ridge (its two halves lie on one side of it) or
+ * a flat seam (one sheet carrying on across the line):
+ *  - no sheet may lie between the two sides of an edge while continuing past it,
+ *  - two ridges on one line must nest instead of interleaving,
+ *  - two flat seams on one line must not swap places when they cross it.
+ */
+function stackRules(faces) {
+  const { edges, flat, pieces, coplanar } = seamsLyingFlat(faces);
   const through = [], nests = [], swaps = [];
   let narrow = false;
   for (const r of edges) {
@@ -3196,10 +3203,14 @@ function turnFrame(O, a0, b0, a1, b1) {
 
 /** Which faces are one unfolded sheet: joined along seams that are still flat. */
 function flatSheets(faces) {
-  const id = faces.map((_, i) => i);
-  const root = (i) => (id[i] === i ? i : (id[i] = root(id[i])));
-  for (const [i, j] of stackRules(faces).flat) id[root(i)] = root(j);
-  return faces.map((_, i) => root(i));
+  const facts = factsOf(faces);
+  if (!facts.sheets) {
+    const id = faces.map((_, i) => i);
+    const root = (i) => (id[i] === i ? i : (id[i] = root(id[i])));
+    for (const [i, j] of seamsLyingFlat(faces).flat) id[root(i)] = root(j);
+    facts.sheets = faces.map((_, i) => root(i));
+  }
+  return facts.sheets;
 }
 
 /**

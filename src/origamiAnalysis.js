@@ -6,7 +6,7 @@
 import { dot, v3 } from './math3d.js';
 import { creasePatternOf, frontOfSheet, netOfSheets } from './creasePattern.js';
 import { sheetsOverlap } from './planarEngine.js';
-import { isOnCutUV } from './renderer3d.js';
+import { isOnCutUV } from './scissors.js';
 
 /**
  * Segment-segment intersection in 2D metric space.

@@ -9,6 +9,7 @@ import {
 } from './math3d.js';
 import { getPaperMaterial } from './paperPhysics.js';
 import { deskVisibility } from './handFold.js';
+import { isOnCutUV } from './scissors.js';
 
 export function hexToRgb(hex) {
   const clean = (hex || '#cf4436').replace('#', '');
@@ -837,26 +838,6 @@ function drawCutLines(ctx, width, height, cam, frameData, paperItems, isDark) {
     traceCut(ctx, path ? at : lineOverSheets(...at, paperItems, 12), isDark);
   }
   ctx.restore();
-}
-
-/** Does a UV edge lie on one of the scissor-cut segments (so it is a raw paper edge)? */
-export function isOnCutUV(u1, u2, cuts) {
-  if (!cuts || cuts.length === 0) return false;
-  const eps = 3.5e-3;
-  for (const c of cuts) {
-    const dx = c.u2 - c.u1, dy = c.v2 - c.v1;
-    const L = Math.hypot(dx, dy);
-    if (L < 1e-6) continue;
-    const nx = -dy / L, ny = dx / L;
-    const d1 = Math.abs((u1.u - c.u1) * nx + (u1.v - c.v1) * ny);
-    const d2 = Math.abs((u2.u - c.u1) * nx + (u2.v - c.v1) * ny);
-    if (d1 > eps || d2 > eps) continue;
-    const t1 = ((u1.u - c.u1) * dx + (u1.v - c.v1) * dy) / (L * L);
-    const t2 = ((u2.u - c.u1) * dx + (u2.v - c.v1) * dy) / (L * L);
-    const tol = eps / L;
-    if (Math.min(t1, t2) >= -tol && Math.max(t1, t2) <= 1 + tol) return true;
-  }
-  return false;
 }
 
 /**
@@ -3563,21 +3544,24 @@ function drawPaper(ctx, width, height, cam, frameData, options) {
         const kinds = it.edgeKinds || [];
         for (let e = 0; e < pts.length; e++) {
           if (kinds[e] === 'fold' || kinds[e] === 'border') {
-            activeStructSegs.push([pts[e], pts[(e + 1) % pts.length]]);
+            activeStructSegs.push({ a: pts[e], b: pts[(e + 1) % pts.length], at: i, layer: it.origFace.layer || 0 });
           }
         }
       }
+      // A crease shows where nothing that was painted after its own sheet lies over it
+      const paintedAt = new Map(paperItems.map((it, i) => [it.origFace, i]));
+      // (on cut paper these lines are all there is to see of a crease: an edge of the sheets behind, which is out of sight, does not hide it)
+      const edgesBeside = (face) => { const own = paintedAt.get(face), layer = face.layer || 0; return isCutApart ? activeStructSegs.filter(edge => edge.at >= own || Math.abs(edge.layer - layer) < 0.05) : activeStructSegs; };
       // (a ridge of cut paper comes in pieces: the crease is left out along each of them)
-      const onEdges = (a, b) => {
+      const onEdges = (a, b, face) => {
         const dx = b.x - a.x, dy = b.y - a.y, len = Math.hypot(dx, dy) || 1, near = 4.2;
-        return activeStructSegs.flatMap((edge) => {
-          if (edge.some(p => Math.abs((p.x - a.x) * dy - (p.y - a.y) * dx) > near * len)) return [];
-          const [from, to] = edge.map(p => ((p.x - a.x) * dx + (p.y - a.y) * dy) / (len * len)).sort((s, t) => s - t);
+        return edgesBeside(face).flatMap((edge) => {
+          const ends = [edge.a, edge.b];
+          if (ends.some(p => Math.abs((p.x - a.x) * dy - (p.y - a.y) * dx) > near * len)) return [];
+          const [from, to] = ends.map(p => ((p.x - a.x) * dx + (p.y - a.y) * dy) / (len * len)).sort((s, t) => s - t);
           return (to - from) * len < 6 ? [] : [[from - near / len, to + near / len]];
         });
       };
-      // A crease shows where nothing that was painted after its own sheet lies over it
-      const paintedAt = new Map(paperItems.map((it, i) => [it.origFace, i]));
       const memScale = Math.min(1.65, Math.max(0.55, (activeMaterial.creaseMemoryDeg || 5.5) / 5.5));
       ctx.save();
       ctx.lineCap = 'round';
@@ -3588,7 +3572,7 @@ function drawPaper(ctx, width, height, cam, frameData, options) {
           if (c1.z <= 0.1 || c2.z <= 0.1) return [];
           const a = projectPoint(c1, width, height), b = projectPoint(c2, width, height), at = (t) => ({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t });
           const seen = stretchesInSight(a, b, paperItems, paintedAt.get(seg.face));
-          return (isCutApart ? leftOf(seen, onEdges(a, b)) : seen).map(([from, to]) => ({ s1: at(from), s2: at(to), face: seg.face }));
+          return (isCutApart ? leftOf(seen, onEdges(a, b, seg.face)) : seen).map(([from, to]) => ({ s1: at(from), s2: at(to), face: seg.face }));
         });
         for (const { s1, s2, face } of segs) {
           // (a groove on the front of a sheet is a ridge on its back)
@@ -3598,16 +3582,8 @@ function drawPaper(ctx, width, height, cam, frameData, options) {
           const sLen = Math.hypot(dx, dy);
           if (sLen < 8) continue;
 
-          let onStruct = false;
-          for (let k = 0; k < activeStructSegs.length; k++) {
-            const [ea, eb] = activeStructSegs[k];
-            if (distToSegmentSq2D(s1.x, s1.y, ea.x, ea.y, eb.x, eb.y) < 18 &&
-                distToSegmentSq2D(s2.x, s2.y, ea.x, ea.y, eb.x, eb.y) < 18) {
-              onStruct = true;
-              break;
-            }
-          }
-          if (onStruct) continue;
+          const isAlong = ({ a, b }) => distToSegmentSq2D(s1.x, s1.y, a.x, a.y, b.x, b.y) < 18 && distToSegmentSq2D(s2.x, s2.y, a.x, a.y, b.x, b.y) < 18;
+          if (edgesBeside(face).some(isAlong)) continue;
 
           // Orient normal (nx, ny) toward the studio key light
           let nx = -dy / sLen, ny = dx / sLen;
