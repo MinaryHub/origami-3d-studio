@@ -35,7 +35,7 @@ import {
   trackHandRest, thirdLineAlong, middlesAlong, cornerHalves, slantLandings, mirrorLines, halvingSpots, landingsOnMiddle, halfBeside, twinCreases, slideReach, swingUnderHand,
   layOnTable, twinsOnSheet, hingeOfArc, endUnderHand, withoutDrift, wayOfCorner, askewOfSwing, widthAt,
   trackStillness, thinkAgain, HAND_AGAIN_MS, asksWhereStill, standsAbove, HAND_BACK_REST_MS, HAND_BACK_STAY_MS, HAND_BACK_STOP_MS, HAND_BACK_SURE_MS, HAND_BACK_STAND_MS, HAND_STAND_MS, wholeEdgeLandings, showsBeside,
-  paperAngleAt, goesOnBehind, pushOver, tookAim, restsOnDesk, carryInWords,
+  paperAngleAt, goesOnBehind, pushOver, tookAim, restsOnDesk, carryInWords, headsHome,
 } from '../src/handFold.js';
 import { UI_STRINGS } from '../src/i18n.js';
 
@@ -6874,6 +6874,21 @@ console.log('\n=== 86. Folds that went through two flaps, and works from long ag
   const keys = [...page.matchAll(/data-i18n(?:-title|-placeholder|-aria)?="([^"]+)"/g)].map(m => m[1]);
   assert(keys.length > 200, `87a: the page takes its words from the dictionary (${keys.length})`);
   for (const key of new Set(keys)) assert(UI_STRINGS.en[key] && UI_STRINGS.ko[key], `87a: "${key}" is there in both languages`);
+  // 87c. So is whatever the program asks for by name. (Names are never put together from pieces: nobody would find them)
+  let asked = 0;
+  for (const file of fs.readdirSync(new URL('../src/', import.meta.url)).filter(f => f.endsWith('.js') && f !== 'i18n.js')) {
+    const src = fs.readFileSync(new URL(`../src/${file}`, import.meta.url), 'utf8');
+    const names = [
+      ...[...src.matchAll(/(?:\bt\(|\bUI_STRINGS\[?\w*\]?\[)([^()\]`;]*?)[\]),]/g)].flatMap(m => [...m[1].replace(/[=!]==? *'[^']*'/g, '').matchAll(/'([A-Za-z]\w+)'/g)].map(q => q[1])),
+      ...[...src.matchAll(/\bUI_STRINGS(?:\.(?:en|ko)|\[\w+\])\.([A-Za-z]\w+)/g)].map(m => m[1]),
+      ...[...src.matchAll(/\{([^{}=]+)\} = UI_STRINGS\b/g)].flatMap(m => m[1].split(',').map(q => q.split(':')[0].trim()).filter(q => /^\w+$/.test(q) && !/^(?:en|ko)$/.test(q))),
+      ...[...src.matchAll(/\{((?: freeStep[A-Z]\w+,?)+) \}/g)].flatMap(m => m[1].split(',').map(q => q.trim())),
+    ];
+    for (const name of new Set(names)) assert(UI_STRINGS.en[name] !== undefined && UI_STRINGS.ko[name] !== undefined && typeof UI_STRINGS.en[name] === typeof UI_STRINGS.ko[name], `87c: "${name}", asked for in ${file}, is there in both languages`);
+    assert(!/(?:\bt\(|\bUI_STRINGS\[?[\w.]*\]?\[)`/.test(src), `87c: ${file} asks for its texts by their whole name`);
+    asked += new Set(names).size;
+  }
+  assert(asked > 300, `87c: these are most of them (${asked})`);
   const read = [...page.matchAll(/<[^>]*\saria-label="([^"]*)"[^>]*>/g)];
   assert(read.length >= 30 && read.every(m => m[0].includes('data-i18n-aria=')), `87b: names read out are translated too (${read.filter(m => !m[0].includes('data-i18n-aria=')).map(m => m[1])})`);
 }
@@ -6893,6 +6908,28 @@ console.log('\n=== 86. Folds that went through two flaps, and works from long ag
   const small = (w, h) => fits(inApp, w, h);
   assert(small(393, 727) && small(844, 390) && small(768, 1024) && small(820, 1180) && small(834, 1194), '88c: phones and tablets held upright');
   assert(!small(1180, 820) && !small(1024, 1366) && !small(1280, 800) && !small(880, 700), '88c: tablets lying on their side and computers have the panel beside the paper');
+}
+
+// 89. What a hand does with the paper does not hang on a hair
+console.log('--- Testing 89: The same pull, the same fold ---');
+{
+  // 89a. A sheet whose sides meet in the middle, its top folded down: the lower rim, taken anywhere and pulled up, brings both sides along …
+  const line = (p1, p2, side) => ({ type: 'valley', p1, p2, side, angleDeg: 180, layerScope: 'all' });
+  const { finalState: base } = compilePlanarTimeline(createInitialPaper(2, 2), [line([-0.5, -2], [-0.5, 2], 1), line([0.5, -2], [0.5, 2], -1), line([-2, 0.5], [2, 0.5], 1)]);
+  for (const x of [-0.1, -0.25, -0.4]) for (const deg of [-5, -1, 0, 1, 5]) {
+    const n = v3(Math.sin(deg * Math.PI / 180), -Math.cos(deg * Math.PI / 180), 0), tip = v3(x, -1, 0), at = sub(tip, scale(n, 0.02)), along = v3(-n.y, n.x, 0);
+    const [p1, p2] = [sub(at, scale(along, 2)), add(at, scale(along, 2))], held = base.faces.filter(f => f.pts.some(p => p.y < -0.99) && f.pts.some(p => p.x < x - 0.01) && f.pts.some(p => p.x > x + 0.01)).sort((a, b) => b.layer - a.layer)[0];
+    const { u, v } = materialUVOnFace(held, v3(x, -0.97, 0)), step = { type: 'valley', p1: [p1.x, p1.y], p2: [p2.x, p2.y], side: dot(cross(v3(0, 0, 1), sub(p2, p1)), n) > 0 ? 1 : -1, angleDeg: 180, layerScope: 'top', targetLayer: held.layer, seedPoint: [x, -0.98], heldUV: [u, v] };
+    // … however large the paper lies before the eye (0.02: a finger's breadth on a big one, 0.4: on a very small one)
+    const mates = [0.02, 0.05, 0.1, 0.2, 0.4].map(q => sheetsLiftedWith(base, step, tip, n, q, { byEdge: true }).length);
+    assert(mates.every(k => k === mates[0]) && (mates[0] >= 1 || Math.abs(deg) > 1), `89a: at ${x}, ${deg}° askew, the same sheets come up at any size (${mates})`);
+  }
+  // 89b. A flap that was opened and is carried back is being folded again, as far as to where it lay and a little beyond …
+  const from = { x: 200, y: 200 }, home = { x: 200, y: 330 };
+  for (const [x, y] of [[200, 240], [205, 300], [190, 330], [200, 350], [240, 320]]) assert(headsHome(from, home, { x, y }, 26), `89b: at ${x},${y} the hand is on its way back`);
+  // … but not when it goes on the other way, far past that place, or aside
+  for (const [x, y] of [[200, 170], [200, 365], [290, 260], [100, 240]]) assert(!headsHome(from, home, { x, y }, 26), `89b: at ${x},${y} it is up to something else`);
+  console.log('  [OK] The size on the screen does not matter, and what is put back lies there as before');
 }
 
 console.log(`\nSUMMARY: ${passed} passed, ${failed} failed`);

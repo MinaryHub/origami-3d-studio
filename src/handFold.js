@@ -520,6 +520,16 @@ export function slideReach(way, isLoose = false) {
   return isLoose ? way * 0.42 : Math.min(36, way * 0.3);
 }
 
+/**
+ * On its way back to where it took the flap it has opened the hand folds that flap again, rather than opening
+ * the one under it: so it is as far as that place, and `room` px beyond, unless it goes far aside. All in px.
+ */
+export function headsHome(from, home, at, room) {
+  const way = { x: home.x - from.x, y: home.y - from.y }, L = Math.hypot(way.x, way.y) || 1, gone = { x: at.x - from.x, y: at.y - from.y };
+  const along = (gone.x * way.x + gone.y * way.y) / L;
+  return along > 0 && along < L + room && Math.abs(gone.x * way.y - gone.y * way.x) / L < Math.max(room, along * 0.4);
+}
+
 export const HAND_OPEN_REST_MS = 150;
 
 /**

@@ -41,7 +41,7 @@ import {
   snapStandingAngle, snapDoubt, cleanPullTolerance, createCreaseRub, advanceCreaseRub, rubbedSpans, isRubMotion, resolveTurnRelease, flickOver, letGoOnTheWay, pushOver, tookAim,
   deskVisibility, restsOnDesk, paperOutlineAngles, settleSpin, landingsAhead, layOnTable, trackHandRest, middlesAlong, halvingSpots, landingsOnMiddle, halfBeside,
   handAngleBetween, askewOfSwing, widthAt, ridgeOnPaper, middleLineAlong, thirdLineAlong, cornerHalves, wholeEdgeLandings, slantLandings, twinCreases, twinsOnSheet, sampleHandFrames, trackSpotPath, pickCarryCorner, carryInWords, wayOfCorner,
-  outwardPath, carriedFraction, trackHandSwing, withoutDrift, swingRouteGap, swingUnderHand, endUnderHand, readFlapPull, trackFlapOpening, HAND_OPEN_REST_MS, hingeOfArc, liesAlike, pullsOffPaper, isDrawnAside, pullsTipAside, takesHingeAlong, isWithinPile, slideReach,
+  outwardPath, carriedFraction, trackHandSwing, withoutDrift, swingRouteGap, swingUnderHand, endUnderHand, readFlapPull, trackFlapOpening, HAND_OPEN_REST_MS, headsHome, hingeOfArc, liesAlike, pullsOffPaper, isDrawnAside, pullsTipAside, takesHingeAlong, isWithinPile, slideReach,
 } from './handFold.js';
 
 export function initOrigamiStudio() {
@@ -227,6 +227,7 @@ export function initOrigamiStudio() {
     dragReopened: null, // the held flap was opened during this drag and is being folded anew
     dragSoft: null, // the fold just made, as long as the hand has hold of its flap: it can still be shifted
     dragSlid: null, // it is being shifted: { step, type, scope, mirror, behind, at, reach, … }
+    dragHome: null, // an opened flap has been laid back where it was: { at, dx, dy }, see putBackHome()
     dragSlideOver: false, // the flap went further than a little shift would, so that is not what is meant
     dragPicked: null, // { n, veil } one sheet chosen out of a stack; it is folded all by itself
     dragOffset: null, // the pull began on a handle beside the corner: how far the corner is off the finger
@@ -1948,6 +1949,7 @@ export function initOrigamiStudio() {
     if (state.dragReopened) takeBackReopened();
     state.dragSoft = null;
     state.dragSlid = null;
+    state.dragHome = null;
     state.dragSlideOver = false;
     state.dragHeldSpot = null;
     state.dragKeep = null;
@@ -5007,9 +5009,10 @@ export function initOrigamiStudio() {
     if (swing.stuck) return false;
     const { dragHinge: hg, dragUnfoldArc: arc } = state, lies = how === 'open' && (state.dragHingeActive ? hg.path.samples[0].p : arc?.pair?.unfolded);
     const pull = lies ? pullToAskAbout(lies) : null; // (in case the hand leaves it at that)
+    const home = state.dragReopened?.home || holdNow(w, h);
     swing.stuck = !holdAnew([...state.freeSteps, step], hint, w, h);
     if (swing.stuck) return false;
-    state.dragReopened.pull = pull;
+    Object.assign(state.dragReopened, { pull, home });
     if (how === 'away') {
       // Halfway up the flap keeps its angle for the moment and is then laid down by the hand
       state.dragReopened.left = true;
@@ -5101,6 +5104,47 @@ export function initOrigamiStudio() {
     state.dragGrips = state.dragLegs = null; // the hand already holds this flap, there is nothing left to choose
     state.dragOffset = null;
     return true;
+  }
+
+  /** What the hand holds, and how: all but what it is doing itself, which goes on meanwhile. */
+  const gripNow = () => Object.fromEntries(Object.entries(state).filter(([k]) => /^drag(?!Pointer|Finger|Pace|Speed|LastMove|MovedAt|Clock|Still|Lift|Ahead)/.test(k)));
+
+  /** The same, to come back to from an opened flap: with the spot that is held, and where the finger came down beside it. */
+  function holdNow(w, h) {
+    const at = state.dragStart, on = projectPoint(worldToCamera(at, lastCam), w, h);
+    return { at, held: gripNow(), dx: dragStartX - on.x, dy: dragStartY - on.y };
+  }
+
+  /** Does the hand carry the flap it has opened back to where it took it? */
+  function comesHome(sx, sy, w, h) {
+    const [from, home] = [state.dragStart, state.dragReopened.home.at].map(p => projectPoint(worldToCamera(p, lastCam), w, h));
+    return headsHome(from, home, { x: sx, y: sy }, withFinger() ? 26 : 18);
+  }
+
+  /** Is the hand where the paper was taken, or where the finger came down beside it? */
+  function isAtHome({ at, dx, dy }, sx, sy, w, h) {
+    const on = projectPoint(worldToCamera(at, lastCam), w, h);
+    return Math.min(Math.hypot(sx - on.x, sy - on.y), Math.hypot(sx - on.x - dx, sy - on.y - dy)) < (withFinger() ? 20 : 12);
+  }
+
+  /** Is the opened flap back where the hand took it, and rests there (or is let go)? */
+  function isBackHome(sx, sy, w, h, letGo = false) {
+    const { dragReopened: re, dragStill: still, dragClock: now } = state;
+    if (!re?.home || !re.left || state.dragSlid || state.dragAltFree || !(letGo || now - (still?.at ?? now) > HAND_OPEN_REST_MS)) return false;
+    return isAtHome(re.home, sx, sy, w, h);
+  }
+
+  /** There it lies as it did before, as if nothing had happened. */
+  function putBackHome(w, h) {
+    const { home } = state.dragReopened, { at, held, dx, dy } = home, on = projectPoint(worldToCamera(at, lastCam), w, h), { dragHinge: hg } = held;
+    takeBackReopened();
+    if (hg) Object.assign(hg, { t: hg.t0, arcT: hg.t0, seen: hg.t0, opening: null, carry: null, still: null, stoodUp: null });
+    Object.assign(state, held, {
+      dragMotion: '', dragHingeActive: false, dragHingeHeld: false, dragIsUnfold: false, dragUnfoldArc: null, dragUnfoldGhost: null,
+      dragLiveStep: null, dragLiveCompiled: null, dragPlaced: null, dragLiveKey: '', dragCrease: null, dragMirrorCrease: null, dragAlignLine: null,
+      dragProgress: 0, dragCurrent: at, dragLimited: '', dragBlocked: '', dragSnapped: false, dragSnapLabel: '', dragCancelZone: true, dragSlideOver: false, lastSnapId: '', dragHome: home,
+    });
+    [dragStartX, dragStartY] = [on.x + dx, on.y + dy];
   }
 
   /** The drag was called off: the flap lies again as it did when the hand took it. */
@@ -5201,8 +5245,7 @@ export function initOrigamiStudio() {
       keepPressed();
       state.dragPressPt = null;
     }
-    // (to come back to: all but what the hand itself does, which goes on meanwhile)
-    const held = Object.fromEntries(Object.entries(state).filter(([k]) => /^drag(?!Pointer|Finger|Pace|Speed|LastMove|MovedAt|Clock|Still|Lift|Ahead)/.test(k)));
+    const held = gripNow(); // (to come back to)
     const slid = { ...soft, at, held, sheet, reach, sure: null, turnsAt: turningPointOf(soft) };
     if (soft.scope === 'all' || isWholeStackGrip()) state.dragScopeMode = soft.scope === 'all' ? 'all' : 'single';
     if (!holdAnew(soft.others, soft.flap, w, h)) { // (of two flaps folded at once the hand holds this one)
@@ -5593,8 +5636,24 @@ export function initOrigamiStudio() {
     // Swinging a flap, opening one and making a new fold start alike. After the first bit of
     // the pull it is clear which one it is; from then on the paper never changes its mind
     // unless the hand goes back to where it started.
+    if (!lowering && isBackHome(sx, sy, w, h)) {
+      putBackHome(w, h);
+      paperAudio.crease(0.3);
+      triggerHaptic(8);
+      return;
+    }
+    if (state.dragHome && !lowering) {
+      if (isAtHome(state.dragHome, sx, sy, w, h)) return; // (it stays there, until the hand sets out once more)
+      state.dragHome = null;
+    }
     const pulled = Math.hypot(sx - dragStartX, sy - dragStartY);
     if (!lowering && (pulled < 18 || (state.dragAltFree && state.dragMotion !== 'fold'))) state.dragMotion = '';
+    if (re?.home && !lowering && !state.dragSlid && pulled >= 18) {
+      const isBack = comesHome(sx, sy, w, h);
+      if (isBack && state.dragMotion !== 'fold') foldAsItLies();
+      else if (!isBack && re.isBack) state.dragMotion = '';
+      re.isBack = isBack;
+    }
     state.dragPullSure = pulled >= 40;
     if (!lowering && (state.dragFar.of !== S || pulled > state.dragFar.px)) state.dragFar = { of: S, px: pulled };
     const settleMotion = (kind) => { if (state.dragPullSure) state.dragMotion = kind; };
@@ -6566,6 +6625,18 @@ export function initOrigamiStudio() {
         const { step } = buildAt(fold, fold.radius), lifted = (close) => inFingers(sheetsLiftedWith(base, step, tip, fold.u, liftedEarly, { byEdge: state.dragByEdge, also: state.dragLegs?.also, close }));
         if (much === 'near') return lifted(!state.dragByEdge);
         const all = lifted(false), own = state.dragByEdge || much === 'all' ? all : lifted(true);
+        // Nobody pulls a rim over quite straight. What hangs on it from end to end is meant to come, too, if it takes that to get there
+        const { a, b } = (state.dragByEdge && state.dragHeldEdge) || {}, rim = a && norm(sub(b, a)), askew = rim ? dot(fold.u, rim) : 1;
+        if (Math.abs(askew) < Math.sin(Math.PI / 12)) {
+          const whole = inFingers(sheetsLiftedWith(base, step, tip, norm(sub(fold.u, scale(rim, askew))), liftedEarly, { byEdge: true, also: state.dragLegs?.also }));
+          const getsThere = (sheets) => {
+            state.dragSheets = sheets;
+            const { limited } = reachPinchedPaper(base, plainStep(buildAt(fold, fold.radius).step), tip, sub(tip, scale(fold.u, fold.radius * 2)), sheetNormal);
+            state.dragSheets = null;
+            return !limited;
+          };
+          if (whole.length > all.length && !getsThere(all) && getsThere(whole)) return whole;
+        }
         if (own.length >= all.length) return all;
         // The rest of it hangs on these only far away from the fingers. Will the hand, going on like this, get far without?
         state.dragSheets = own;
@@ -7000,6 +7071,10 @@ export function initOrigamiStudio() {
       updateDirectDragFold(lastDragSx, lastDragSy, lastDragW, lastDragH);
       updateFreeBanner();
     }
+    if (isBackHome(lastDragSx, lastDragSy, lastDragW, lastDragH)) {
+      updateDirectDragFold(lastDragSx, lastDragSy, lastDragW, lastDragH);
+      updateFreeBanner();
+    }
     const attack = state.dragSpeedTarget > state.dragSpeed ? 14 : 3.2;
     state.dragSpeed += (state.dragSpeedTarget - state.dragSpeed) * (1 - Math.exp(-dt * attack));
     const liftTarget = state.dragSnapped || state.dragLimited ? 0.11 : Math.max(0.16 + 0.16 * state.dragSpeed, state.dragSlid?.lift || 0);
@@ -7249,12 +7324,13 @@ export function initOrigamiStudio() {
 
   /** The step that leaves this flap standing at this angle, or presses it flat again. */
   function makeStandStep({ foldId, subFoldIdx, isWholeStack, step: folded }, deg) {
-    const say = (lang, key) => (deg < 180 ? UI_STRINGS[lang][`${key}Stand`](deg) : UI_STRINGS[lang][`${key}LayFlat`]);
+    const inWords = ({ freeStepStand, freeStepLayFlat, freeStepDescStand, freeStepDescLayFlat }) => (deg < 180 ? { label: freeStepStand(deg), desc: freeStepDescStand(deg) } : { label: freeStepLayFlat, desc: freeStepDescLayFlat });
+    const en = inWords(UI_STRINGS.en), ko = inWords(UI_STRINGS.ko);
     const step = {
       type: 'stand', targetFoldId: foldId, ...(Number.isInteger(subFoldIdx) ? { targetSubFoldIdx: subFoldIdx } : {}), angleDeg: deg,
-      label: say('en', 'freeStep'), labelEn: say('en', 'freeStep'), labelKo: say('ko', 'freeStep'),
+      label: en.label, labelEn: en.label, labelKo: ko.label,
       technique: 'Turn a flap', techniqueEn: UI_STRINGS.en.freeStepTurnTech, techniqueKo: UI_STRINGS.ko.freeStepTurnTech,
-      descEn: say('en', 'freeStepDesc'), descKo: say('ko', 'freeStepDesc'),
+      descEn: en.desc, descKo: ko.desc,
     };
     return isWholeStack && folded?.folds?.length > 1 ? { ...step, ...namesAsPair(step, folded.behind) } : step;
   }
@@ -7318,6 +7394,7 @@ export function initOrigamiStudio() {
 
   function releaseDirectDrag() {
     state.dragClock = handAt;
+    if (dragMoved && isBackHome(lastDragSx, lastDragSy, lastDragW, lastDragH, true)) putBackHome(lastDragW, lastDragH);
     if (!state.dragBack && dragMoved) foldsBackThere(lastDragSx, lastDragSy, lastDragW, lastDragH, true);
     if (state.dragHingeActive) {
       releaseHingeSwing();
@@ -12031,7 +12108,7 @@ export function initOrigamiStudio() {
     } else if (state.freeInteractMode === 'drag' || ((isSmartMode() || isHandMode()) && state.dragFoldActive)) {
       if (state.dragFoldActive) {
         if (state.dragCancelZone) {
-          sayHint(t(state.dragReopened ? 'bannerHandOpened' : state.dragOutwards ? 'bannerDragInward' : 'bannerDragCancel'));
+          sayHint(t(state.dragReopened ? 'bannerHandOpened' : state.dragHome ? 'bannerDragHome' : state.dragOutwards ? 'bannerDragInward' : 'bannerDragCancel'));
         } else if (state.dragIsUnfold) {
           sayHint(isMarkedAhead() ? t('bannerHandSwingBack', state.dragByEdge) : t('bannerDragUnfoldActive'));
         } else if (state.dragSlid && !state.dragLiveCompiled?.blocked) {
@@ -13117,8 +13194,8 @@ export function initOrigamiStudio() {
           unfoldGhostLabel: t('unfoldBadge'),
           dragCancelZone: state.dragCancelZone,
           dragBlocked: !!state.dragBlocked,
-          dragOpened: !!state.dragReopened,
-          dragCancelLabel: t(state.dragEdgeOn ? 'foldTurnLabel' : state.dragReopened ? 'handOpenedLabel' : state.dragOutwards ? 'dragInwardLabel' : 'dragCancelBadge'),
+          dragOpened: !!(state.dragReopened || state.dragHome),
+          dragCancelLabel: t(state.dragEdgeOn ? 'foldTurnLabel' : state.dragReopened ? 'handOpenedLabel' : state.dragHome ? 'slideBackLabel' : state.dragOutwards ? 'dragInwardLabel' : 'dragCancelBadge'),
           dragPointer: state.dragPointer,
           dragTouch: state.dragTouch,
           dragSnapped: state.dragSnapped,

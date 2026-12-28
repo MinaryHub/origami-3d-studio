@@ -963,7 +963,14 @@ button, summary, label, .topbar, .viewport-wrap {
   cursor: pointer;
   white-space: nowrap;
   flex-shrink: 0;
+  max-width: 100%; /* (a long name makes room for its × on a small phone) */
   transition: all 0.13s ease;
+}
+
+.step-txt {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 @media (hover: hover) {

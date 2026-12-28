@@ -1140,7 +1140,8 @@ export function bodiesBeside({ bodies }, sheet) {
  * stretch of the pull; one that would have to jump up as a whole does not count. Nor do sheets that
  * cannot be folded over together, because others are caught between them: the held one gives way.
  * An edge taken by its middle (`byEdge`) may run out far from the fingers: what is joined there is
- * not in the hand, it comes along only where the crease gets past that place. Nor is a body that
+ * not in the hand, it comes along only where the crease gets past that place. (What a narrow hem of it
+ * takes along does not depend on how near the eye is.) Nor is a body that
  * ends in the same tip beside the held one, unless the hand has taken it as well (`also`: its sheets).
  * `close`: only what is joined near the fingers. Of what hangs together at the far end of the crease alone
  * (the front and the back flap of a bird base) it depends on a hair's breadth whether the crease gets there.
@@ -1176,9 +1177,10 @@ function liftedWith(baseState, step, tip, n, q, byEdge, also) {
   const sheetOf = first.size > 1 ? flatSheets(faces) : null, isBent = !!sheetOf && [...first].some(i => sheetOf[i] !== sheetOf[heldIdx] && !also.includes(i));
   /** What the first stretch of the pull brings up, `add` telling which of the sheets the crease gets to belong to those in the hand. */
   const broughtUp = (add) => {
-    let set = isBent ? add(first, moversAt(q / 8), q / 8) : first;
+    const start = byEdge ? 0.03 : q / 8;
+    let set = isBent ? add(first, moversAt(start), start) : first;
     for (let k = 1; k <= (byEdge ? 1 : 8); k++) {
-      const at = (q * k) / 8, next = moversAt(at);
+      const at = start * k, next = moversAt(at);
       const leaps = [...next].some((i) => {
         const part = set.has(i) ? null : movingSidePart(faces[i], originAt(at), n, 1);
         return part && polyArea3D(part) > small;
