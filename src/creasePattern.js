@@ -82,7 +82,7 @@ function followCreases(faces, creases, found) {
     for (let i = 1; i < cuts.length; i++) {
       const from = cuts[i - 1], to = cuts[i], t = (from + to) / 2;
       if (to - from < 1e-3) continue;
-      const run = over(line.runs, t).at(-1);
+      const run = over(line.runs, t).pop();
       if (!run) continue;
       const near = over(beside, t), left = near.find(r => r.isLeft), right = near.find(r => !r.isLeft);
       if (!left !== !right) continue; // (the paper was cut off there)

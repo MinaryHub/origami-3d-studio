@@ -2573,6 +2573,8 @@ details.panel-fold > summary .fold-summary { margin-left: 0; }
   pointer-events: auto;
 }
 
+.free-context-bar.is-new { pointer-events: none; }
+
 .free-context-bar::-webkit-scrollbar {
   display: none;
 }
@@ -2649,9 +2651,35 @@ details.panel-fold > summary .fold-summary { margin-left: 0; }
   align-items: center;
   gap: 4px;
 }
+/* ... with a picture of what comes out, and its name below */
+.ctx-ways .ctx-chip.has-pic {
+  flex-direction: column;
+  gap: 2px;
+  min-width: 60px;
+  padding: 3px 4px;
+  border-radius: 11px;
+  line-height: 1.2;
+}
+.way-pic {
+  display: block;
+  width: 52px;
+  height: 41px;
+  border-radius: 8px;
+  background: #e8dac5; /* the desk, so that white paper shows */
+}
+.ctx-ways:has(.has-pic) .ctx-sheets { display: flex; flex-direction: column; align-items: stretch; gap: 4px; }
+.ctx-ways:has(.has-pic) .ctx-sheets .ctx-chip { justify-content: center; }
+.ctx-ways:has(.has-pic) .ctx-sep { height: 40px; }
 .ctx-ways .ctx-chip.active,
 .ctx-sheets .ctx-chip.active {
   background: #0d9488;
+}
+/* what does not go along with the choice made stays in its place, faded */
+.ctx-chip.is-off,
+.ctx-chip.is-off:hover {
+  opacity: 0.34;
+  cursor: default;
+  box-shadow: none;
 }
 .way-svg {
   width: 14px;
@@ -2706,7 +2734,12 @@ details.panel-fold > summary .fold-summary { margin-left: 0; }
   .ctx-ways .ctx-chip,
   .ctx-sheets .ctx-chip { padding: 4px 5px; gap: 3px; }
   .ctx-chip .way-svg { width: 13px; }
+  .ctx-ways .ctx-chip.has-pic { min-width: 54px; padding: 3px 3px 2px; gap: 1px; font-size: 10px; }
+  .way-pic { width: 46px; height: 36px; border-radius: 7px; }
+  .ctx-ways:has(.has-pic) .ctx-sep { height: 36px; margin: 0; }
   .ctx-ways.is-tight .ctx-chip { padding: 4px; }
+  .ctx-ways.is-tight .ctx-chip.has-pic { min-width: 0; padding: 2px 2px 1px; font-size: 9.5px; letter-spacing: -0.03em; }
+  .ctx-ways.is-tight .way-pic { width: 41px; height: 32px; }
   .ctx-ways.is-tight .way-svg { display: none; }
   .ctx-ways.is-split { flex-wrap: wrap; justify-content: center; overflow: visible; }
   .ctx-slider {
@@ -4302,9 +4335,17 @@ details.panel-fold > summary .fold-summary { margin-left: 0; }
   .free-context-bar .ctx-ways { flex: none; flex-direction: column; align-items: stretch; overflow: visible; }
   .free-context-bar .ctx-chip { flex-shrink: 0; text-align: center; }
   .free-context-bar .ctx-ways .ctx-chip { justify-content: center; }
+  .free-context-bar .ctx-ways:has(.has-pic) { display: grid; grid-template-columns: 1fr 1fr; gap: 3px; }
+  .free-context-bar .ctx-ways:has(.has-pic) .ctx-sheets { flex-direction: row; grid-column: 1 / -1; gap: 3px; }
+  .free-context-bar .ctx-ways:has(.has-pic) .ctx-sheets .ctx-chip { flex: 1; }
+  .free-context-bar .ctx-ways:has(.has-pic) .ctx-sep,
+  .free-context-bar .ctx-ways:has(.has-pic) .ctx-lbl { grid-column: 1 / -1; height: auto; margin: 0; }
+  .free-context-bar .ctx-ways:has(.has-pic) .ctx-sep { height: 1px; margin: 1px 6px; }
+  .free-context-bar .ctx-ways .ctx-chip.has-pic { min-width: 0; padding: 2px 1px 1px; letter-spacing: -0.03em; }
   .free-context-bar .ctx-sep { width: auto; height: 1px; margin: 1px 6px; }
   .free-context-bar.is-low { gap: 2px; padding: 4px; }
   .free-context-bar.is-low .ctx-chip { padding: 2px 5px; }
+  .free-context-bar.is-low .way-pic { width: 36px; height: 28px; }
   .free-context-bar:not([style*='none']) ~ .free-banner {
     left: 50%;
     transform: translateX(-50%);

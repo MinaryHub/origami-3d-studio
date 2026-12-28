@@ -20,6 +20,7 @@ const moduleOrder = [
   'src/pleats.js',
   'src/gifEncoder.js',
   'src/planarEngine.js',
+  'src/foldPictures.js',
   'src/origamiAnalysis.js',
   'src/advancedTechniques.js',
   'src/kinematicModels.js',

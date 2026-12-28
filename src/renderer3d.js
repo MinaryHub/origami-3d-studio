@@ -853,7 +853,8 @@ function liesWithin(corners, sides, slack) {
 /**
  * Where does a small box go that belongs to the paper but must not lie over a corner to be pinched? At `at` if
  * that is beside the paper, else below or above it; where it does not fit there, to the side of the tip in
- * its way. `gap`: so many px it keeps off the paper, fewer if there is no room for that. Returns { x, y }.
+ * its way. `gap`: so many px it keeps off the paper, fewer if there is no room for that. Returns { x, y },
+ * and `isOver` if it cannot but lie on the paper.
  */
 export function placeBesidePaper(sheets, { w, h }, at, { left, right, top, bottom, gap = 14 }) {
   const all = sheets.flatMap(it => it.scrPts), within = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
@@ -878,7 +879,7 @@ export function placeBesidePaper(sheets, { w, h }, at, { left, right, top, botto
       if (x !== undefined) return { x, y };
     }
   }
-  return spots.reduce((m, q) => (roomTo(q) > roomTo(m) ? q : m));
+  return { ...spots.reduce((m, q) => (roomTo(q) > roomTo(m) ? q : m)), isOver: true };
 }
 
 /**
@@ -3885,19 +3886,27 @@ function drawCoachMarkOverlay(ctx, width, height, cam, coach, isDark) {
 
 const DRAG_BADGE_TONES = { cancel: 'rgba(180, 83, 9, 0.94)', blocked: 'rgba(185, 28, 28, 0.95)', open: 'rgba(13, 148, 136, 0.94)' };
 
-/** The small pill that says what letting go does, centred on (x, y). */
+/** A name on as few lines as fit into `most`, broken between its parts only. */
+export function linesOfName(text, most, widthOf) {
+  return text.split(' · ').reduce((lines, part) => {
+    const last = lines[lines.length - 1], longer = last ? `${last} · ${part}` : part;
+    return last && widthOf(longer) > most ? [...lines, part] : [...lines.slice(0, -1), longer];
+  }, []);
+}
+
+/** The small pill that says what letting go does, centred on (x, y). On a narrow screen a long name takes two lines. */
 export function drawDragBadge(ctx, width, text, x, y, tone = '') {
   ctx.save();
   ctx.font = '600 11.5px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
-  const tw = ctx.measureText(text).width;
-  const bx = Math.min(width - tw - 22, Math.max(10, x - tw * 0.5 - 8));
-  const by = Math.max(12, y - 11);
+  const widthOf = (s) => ctx.measureText(s).width, lines = linesOfName(text, width - 36, widthOf), tw = Math.max(...lines.map(widthOf)), more = (lines.length - 1) * 15;
+  const bx = Math.max(6, Math.min(width - tw - 22, Math.max(10, x - tw * 0.5 - 8)));
+  const by = Math.max(12, y - 11 - more);
   ctx.fillStyle = DRAG_BADGE_TONES[tone] || 'rgba(24, 22, 20, 0.88)';
-  roundRect(ctx, bx, by, tw + 16, 22, 11);
+  roundRect(ctx, bx, by, tw + 16, 22 + more, 11);
   ctx.fill();
   ctx.fillStyle = '#ffffff';
   ctx.textBaseline = 'middle';
-  ctx.fillText(text, bx + 8, by + 11.5);
+  lines.forEach((line, i) => ctx.fillText(line, bx + 8 + (tw - widthOf(line)) / 2, by + 11.5 + i * 15));
   ctx.restore();
 }
 
@@ -3957,16 +3966,18 @@ function drawFreeStudioOverlay(ctx, width, height, cam, overlay, isDark, layerTh
     const cp = worldToCamera(pullHandle.worldPt, cam);
     if (cp.z <= 0.1) return;
     const sp = projectPoint(cp, width, height);
-    const lbl = pullHandle.label || '↔ Pull 3D';
     const isHot = !!(pullHandle.hovered || pullHandle.active);
     ctx.save();
     ctx.font = '700 11.5px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
-    const tw = ctx.measureText(lbl).width;
-    const bw = tw + 22, bh = 28;
-    const { top = 54, bottom = height - 56 } = pullHandle.room || {};
-    // (held it stays put while the paper opens)
-    const { x: bx, y: by } = pullHandle.at || placeBesidePaper(paperItems, { w: bw, h: bh }, { x: sp.x - bw * 0.5, y: sp.y - bh * 0.5 },
-      { left: 10, right: width - 10, top, bottom, gap: pullHandle.gap });
+    const { top = 54, bottom = height - 56 } = pullHandle.room || {}, bh = 28;
+    const named = (lbl) => {
+      const bw = ctx.measureText(lbl).width + 22;
+      // (held it stays put while the paper opens)
+      return { lbl, bw, ...(pullHandle.at || placeBesidePaper(paperItems, { w: bw, h: bh }, { x: sp.x - bw * 0.5, y: sp.y - bh * 0.5 }, { left: 10, right: width - 10, top, bottom, gap: pullHandle.gap })) };
+    };
+    // Where its name is too long to fit in beside the paper, a shorter one does as well
+    const names = [pullHandle.label, pullHandle.short].filter(Boolean).map(named);
+    const { lbl, bw, x: bx, y: by } = names.find(q => !q.isOver) || names[names.length - 1];
 
     ctx.fillStyle = isHot
       ? '#cf4436'

@@ -13,10 +13,11 @@ import { squeezeJs, squeezeCss } from '../tools/squeeze.js';
 import { createPaperAudio } from '../src/paperAudio.js';
 import { buildCreasePatternSvg, renderInstructionSheetCanvas } from '../src/studioExporters.js';
 import { evenness } from '../src/bag.js';
+import { outcomeOf, picturesOfWays } from '../src/foldPictures.js';
 import { mouthOpen, mouthOf, mouthPulled, mouthBetween, pocketsAtRest } from '../src/pockets.js';
 import { PLEAT_WAYS } from '../src/pleats.js';
 import { extractStepPracticeGuides, matchStrokeToPracticeGuides, extractPracticeCornerHint, matchCornerDragToPracticeGuides } from '../src/practiceMode.js';
-import { PAPER_PATTERNS, computeLayerThick, renderOrigami3D, firstRing, pick3DCreaseAtPoint, sheetsOverlap2D, lineOverSheets, placeBesidePaper, isScreenPointOccluded, markHiddenSheets } from '../src/renderer3d.js';
+import { PAPER_PATTERNS, computeLayerThick, renderOrigami3D, firstRing, pick3DCreaseAtPoint, sheetsOverlap2D, lineOverSheets, placeBesidePaper, isScreenPointOccluded, markHiddenSheets, linesOfName } from '../src/renderer3d.js';
 import {
   PAPER_MATERIALS, getPaperMaterial, createSpringState, stepDampedSpring, hasLanded,
   computeSpringbackDeg, applyCreaseMemoryRelief, OrigamiXPBDSolver, solveInextensibleDeform,
@@ -3907,7 +3908,14 @@ console.log('\n=== 40. Folding by Eye, and Letting Go Without a Jolt ===');
     const wide = placeBesidePaper(tall, { w: 149, h: 28 }, { x: 320, y: 240 }, phone);
     assert(wide.x >= 10 && wide.x + 149 <= 380 && offBy(tall, wide, 149) > 9, '40j2: a longer name comes closer, but covers no corner either');
     const all = placeBesidePaper(shape([0, 100], [390, 100], [390, 420], [0, 420]), box, { x: 320, y: 240 }, phone);
-    assert([all.x, all.y].every(Number.isFinite), '40j2: and where paper is everywhere it lies on it');
+    assert([all.x, all.y].every(Number.isFinite) && all.isOver && ![free, under, beside, wide].some(q => q.isOver), '40j2: and where paper is everywhere it lies on it, and says so');
+    // (the frog on a phone, with pictures on the buttons below: there is no room for the long name, but for the short one)
+    const frog = shape([196, 170], [238, 216], [280, 252], [290, 420], [102, 420], [112, 252], [155, 216]), low2 = { left: 10, right: 380, top: 165, bottom: 424, gap: 22 };
+    assert(placeBesidePaper(frog, { w: 176, h: 28 }, { x: 320, y: 240 }, low2).isOver && !placeBesidePaper(frog, { w: 66, h: 28 }, { x: 320, y: 240 }, low2).isOver, '40j2: a shorter name fits in beside the tip where the long one does not');
+    for (const lang of ['en', 'ko']) {
+      const { pull3dShort: short, ...texts } = UI_STRINGS[lang], names = Object.keys(texts).filter(k => /^pull3d(Pockets|Boat|Pocket|Blow|Pleats)$/.test(k));
+      assert(names.length === 5 && names.every(k => short[k]?.startsWith('↔ ') && short[k].length <= texts[k].length), `40j2: every such button has a short name, too (${lang})`);
+    }
   }
 
   // 40k. A crease that is shown ahead runs over the paper, not across the whole desk
@@ -5389,6 +5397,27 @@ console.log('\nTest Group 61: Only What the Hand Holds Is Folded');
     assert(pressed?.step.onHinge && now.length === 8 && now.every(f => f.pts.every(p => p.y < 1e-6 && p.y > -1 - 1e-6 && Math.abs(p.x) < 1e-6 - p.y)), `61e: a water bomb base out of its second pocket, held at its ${where} (${now.length})`);
   }
 
+  // … with two of its corners folded up to the tip behind: a butterfly. The tip comes down to the lower edge and leaves
+  // them behind. Farther than that it hangs on them; they end between the fingers, too, and then come along
+  {
+    const wings = compilePlanarTimeline({ width: 2, height: 2 }, [
+      { type: 'valley', p1: [-1.4, 0], p2: [1.4, 0], side: 1, angleDeg: 180, layerScope: 'all' },
+      { type: 'squash', foldDir: 'valley', p1: [0, 1], p2: [0, -2], side: 1, angleDeg: 180, layerScope: 'top', targetLayer: 0.5, seedPoint: [0.84, -0.5], heldUV: [0.985, 0.75], heldWith: [[0.5, 0.25]], onHinge: true },
+      { type: 'flip', axis: 'y' },
+      { type: 'squash', foldDir: 'valley', p1: [0, 1], p2: [0, -2], side: 1, angleDeg: 180, layerScope: 'top', targetLayer: 1.5, seedPoint: [0.88, -0.5], heldUV: [0.011, 0.25], heldWith: [[0.25, 0.75]], onHinge: true },
+      { type: 'valley', p1: [0.4, -1.4], p2: [-1.4, 0.4], side: 1, angleDeg: 180, layerScope: 'top', targetLayer: 1.5, seedPoint: [-0.89, -0.94], heldUV: [0.005, 0.01], heldWith: [[0.333, 0.167]] },
+      { type: 'valley', p1: [1.4, 0.4], p2: [-0.4, -1.4], side: 1, angleDeg: 180, layerScope: 'top', targetLayer: 0.5, seedPoint: [0.89, -0.94], heldUV: [0.005, 0.99], heldWith: [[0.333, 0.833]] },
+      { type: 'flip', axis: 'y' },
+    ]).finalState;
+    const body = [[0.667, 0.167], [0.417, 0.25], [0.25, 0.417], [0.25, 0.583], [0.417, 0.75], [0.667, 0.833], [0.833, 0.667]], apex = v3(0, 0, 0);
+    const tipDown = (y, heldWith) => ({ type: 'valley', p1: [-1.4, y], p2: [1.4, y], side: 1, angleDeg: 180, layerScope: 'top', targetLayer: 2.5, seedPoint: [0.05, -0.1], heldUV: [0.51, 0.495], heldWith });
+    const alone = tipDown(-0.6, body), reached = reachPinchedPaper(wings, alone, apex, v3(0, -1.2, 0)), later = sheetsBoundTo(wings, alone, apex, v3(0, 1, 0), 0.6);
+    assert(!compilePlanarStep(wings, tipDown(-0.5, body)).blocked && reached.limited && Math.abs(reached.landing.y + 1) < 0.02, `61h: by itself the tip comes down to the edge (${reached.landing.y.toFixed(3)})`);
+    assert(sheetsBoundTo(wings, alone, apex, v3(0, 1, 0)) === null && later?.length === 4, `61h: it hangs on the corners behind it, but only farther on (${later?.length})`);
+    const beyond = compilePlanarStep(wings, tipDown(-0.6, [...body, ...later]));
+    assert(!beyond.blocked && Math.abs(Math.min(...beyond.endState.faces.flatMap(f => f.pts.map(p => p.y))) + 1.2) < 1e-6 && !reachPinchedPaper(wings, tipDown(-0.6, [...body, ...later]), apex, v3(0, -1.2, 0)).limited, '61h: with them it goes on over the edge');
+  }
+
   // Both ends folded at once can be opened, tucked in ... just as well: first the one, then the other
   const half = (x, side) => ({ p1: [x, 0.5], p2: [x, -1.5], side, foldType: 'valley', angleDeg: 180, layerScope: 'top', targetLayer: 0.5, seedPoint: [x * 1.6, -0.5] });
   const ends = { type: 'multiFold', folds: [half(-0.5, -1), half(0.5, 1)] }, ways = [...seekPairVariants(strip, ends)].filter(Boolean);
@@ -5924,6 +5953,10 @@ console.log('\nTest Group 72: A Hollow Model Is Blown Up Round');
   const shown = texts.map(({ text }) => text.replace(/\u00a0/g, ' ')), first = shown.findIndex(q => q.includes('Valley Fold'));
   assert(shown[first]?.endsWith('Front sheet only') && shown[first + 1] === 'On the crease · To the corner', `72g: a step's name is broken between its parts (${JSON.stringify(shown.slice(first, first + 3))})`);
   assert(shown.some(q => q.endsWith('Flip')) && shown.every(q => !/ ·$|^· /.test(q)), '72g: no line begins or ends with a dot');
+  // So is what stands beside the finger while a fold is under way, on a narrow screen
+  const widthOf = (s) => s.length * 6, name = 'Sheet 2 and what is joined to it · Onto the opposite edge · parallel';
+  assert(linesOfName(name, 600, widthOf).join('|') === name && linesOfName(name, 260, widthOf).join('|') === 'Sheet 2 and what is joined to it|Onto the opposite edge · parallel', `72g: … and the name of a fold on its way (${linesOfName(name, 260, widthOf).join('|')})`);
+  assert(linesOfName('Onto the corner', 20, widthOf).join('|') === 'Onto the corner', '72g: … which is never broken anywhere else');
 }
 
 {
@@ -6493,6 +6526,58 @@ console.log('\n=== 80. Pulled back halfway: a fold that lined up with nothing is
   assert(liesAlike(a, b), '80b: folded all the same');
   assert(['en', 'ko'].every(lang => UI_STRINGS[lang].meantShift && UI_STRINGS[lang].meantElseTitles.shift && UI_STRINGS[lang].toastFellBack), '80c: the offer has a name');
   console.log('  [OK] What was laid by eye is easily laid elsewhere');
+}
+
+console.log('\n=== 81. Small pictures of what comes out, for each way to fold ===');
+{
+  const paper = { width: 2, height: 2 }, fold = (p1, p2, side, more) => ({ type: 'valley', foldDir: 'valley', p1, p2, side, angleDeg: 180, layerScope: 'all', ...more });
+  const made = (steps) => compilePlanarTimeline(paper, steps).finalState, colors = { front: '#fffdf6', back: '#3366aa' };
+  // A corner turned over: only that piece moved, and it lies on the other side for who looks at the back
+  const blank = made([]), ear = made([fold([1.4, 0.4], [0.4, 1.4], -1)]), done = outcomeOf(blank.faces, ear.faces);
+  assert(ear.faces.length === 2 && done.moved.size === 1 && [...done.moved][0].pts.length === 3, `81a: only the corner moved (${done.moved.size} of ${ear.faces.length})`);
+  const pathsOf = (svg) => [...svg.matchAll(/<path d="([^"]*)" fill="(#[0-9a-f]{6})"/g)].map(([, d, fill]) => ({ fill, spots: d.match(/-?[\d.]+ -?[\d.]+/g).map(q => q.split(' ').map(Number)) }));
+  const [seen] = picturesOfWays([done], colors), [behind] = picturesOfWays([done], { ...colors, isBack: true }), [turned] = picturesOfWays([done], { ...colors, spin: Math.PI });
+  assert([seen, behind, turned].every(svg => /^<svg class="way-pic" viewBox="0 0 \d+ \d+" aria-hidden="true">.*<\/svg>$/.test(svg) && !/NaN|undefined|Infinity/.test(svg)), '81a: each a whole picture');
+  const flap = (svg) => pathsOf(svg).find(q => q.spots.length === 3), mid = (q, k) => q.spots.reduce((sum, p) => sum + p[k], 0) / 3;
+  assert(mid(flap(seen), 0) > 23 && mid(flap(seen), 1) < 18 && mid(flap(behind), 0) < 23 && mid(flap(behind), 1) < 18 && mid(flap(turned), 0) < 23 && mid(flap(turned), 1) > 18, '81b: seen the way it lies on the table: from the front, from behind, turned round');
+  assert(pathsOf(seen).at(-1).spots.length === 3 && pathsOf(behind)[0].spots.length === 3, '81b: what lies on top is drawn last');
+  assert(flap(seen).fill !== colors.back && flap(seen).fill !== colors.front && pathsOf(seen)[0].fill === colors.front, '81b: the paper in its own colours, what was folded in another shade');
+
+  // A tip folded over, inside, around: all on the same scale, the hidden tip in dashes
+  const double = made([fold([-2, 0], [2, 0], 1)]), tip = fold([-0.2, -2], [-0.2, 2], 1, { heldUV: [0.01, 0.01] }), ways = [...foldVariants(double, tip)].filter(Boolean);
+  const all = [{ way: 'plain', compiled: compilePlanarStep(double, tip) }, ...ways], pics = picturesOfWays(all.map(({ compiled }) => outcomeOf(double.faces, compiled.endState.faces)), colors);
+  assert(ways.some(q => q.way === 'inside') && pics.length === all.length && new Set(pics).size === all.length, `81c: a picture of its own for each way (${all.map(q => q.way).join(', ')})`);
+  const inside = pics[all.findIndex(q => q.way === 'inside')], base = (svg) => pathsOf(svg).filter(q => q.fill === colors.front || q.fill === colors.back)[0].spots.map(p => p.join()).sort().join(' ');
+  assert(/stroke-dasharray/.test(inside), '81c: what lies inside is hinted at');
+  assert(base(pics[0]) === base(inside), '81c: the paper that stayed is drawn at the same place in all of them');
+
+  // Old creases that lie flat are no lines, and paper that stands is seen from the front
+  const creased = made([fold([-2, 0], [2, 0], 1), { type: 'unfoldLast' }]), linesOf = (svg) => (svg.match(/M[\d. -]+L[\d. -]+(?=M|")/g) || []).length;
+  const [open] = picturesOfWays([outcomeOf(blank.faces, creased.faces)], colors);
+  assert(creased.faces.length === 2 && linesOf(open) === 6, `81d: a sheet with an old crease is one sheet (${linesOf(open)} lines around two halves)`);
+  // Two halves of a gate meet at the middle: each has its own edge there
+  const half = fold([-0.5, -2], [-0.5, 2], 1), gate = made([half, fold([0.5, 2], [0.5, -2], 1)]), [shut] = picturesOfWays([outcomeOf(made([half]).faces, gate.faces)], colors);
+  assert(gate.faces.length === 3 && pathsOf(shut).filter(q => q.spots.length === 4).length === 3 && (shut.match(/Z" fill="#[0-9a-f]{6}" stroke="#4a4038"/g) || []).length === 3, '81d: where two sheets meet there is a line');
+  const wall = made([fold([0.5, 2], [0.5, -2], 1, { angleDeg: 90 })]), [stood] = picturesOfWays([outcomeOf(blank.faces, wall.faces)], colors);
+  assert(wall.faces.some(f => f.pts.some(p => p.z > 0.4)) && !/NaN/.test(stood) && pathsOf(stood).every(q => q.spots.length === 4) && pathsOf(stood).some(({ spots }) => { const a = spots.reduce((sum, p, i) => sum + p[0] * spots[(i + 1) % 4][1] - spots[(i + 1) % 4][0] * p[1], 0) / 2; return Math.abs(a) > 20 && Math.abs(a) < 500; }), '81d: a standing wall can be seen');
+  console.log('  [OK] What comes out is shown before it is folded');
+}
+
+console.log('\n=== 82. A flap turned over like a page lies flat right beside its ridge ===');
+{
+  // Folded in half, then the outer edge of the page in front and of the one behind folded back to the spine
+  const half = { type: 'valley', p1: [0, -2], p2: [0, 2], side: 1, angleDeg: 180, layerScope: 'all' }, over = { type: 'flip', axis: 'y' }, top = (x, side, uv) => ({ type: 'valley', p1: [x, -2], p2: [x, 2], side, angleDeg: 180, layerScope: 'top', heldUV: uv });
+  const { finalState: base } = compilePlanarTimeline({ width: 2, height: 2 }, [half, top(0.5, -1, [0.02, 0.5]), over, top(-0.5, 1, [0.98, 0.5]), over]), { faces } = base, uv = [0.375, 0.5], S = v3(0.5, 0.1, 0);
+  assert(faces.length === 4 && faces.every(f => f.pts.every(p => p.x > -1e-6 && p.x < 0.5 + 1e-6)), `82a: a book of four pages (${faces.length})`);
+  const spine = ridgesOfSheet(faces, uv).filter(({ a, d }) => Math.abs(d.x) < 1e-6 && Math.abs(a.x - S.x) > 0.1);
+  assert(spine.length === 1 && Math.abs(spine[0].a.x) < 1e-6 && spine[0].ends.length === 2, '82a: the page in front hangs on the spine, where the paper ends');
+  const crease = (x) => ({ type: 'valley', foldDir: 'valley', p1: [x, 2], p2: [x, -2], side: 1, angleDeg: 180, layerScope: 'top', targetLayer: faces[findHeldFace(faces, uv)].layer, heldUV: uv, heldWith: [[0.125, 0.5]] });
+  const { landing, limited } = reachPinchedPaper(base, crease(0), S, v3(-0.5, 0.1, 0));
+  assert(!limited && Math.abs(landing.x + 0.5) < 1e-9, '82b: it goes over to the other side of the spine');
+  const [there, beside] = [0, 0.004].map(x => compilePlanarStep(base, crease(x)));
+  assert(!there.blocked && turnsPage(base, crease(0), there.movingBase) && there.endState.faces.length === 4, '82b: right on the spine no sliver of paper is left standing between');
+  assert(beside.endState.faces.length > 4, '82b: a hair beside it there would be');
+  console.log('  [OK] Turned over on its own ridge');
 }
 
 console.log(`\nSUMMARY: ${passed} passed, ${failed} failed`);

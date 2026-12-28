@@ -1274,9 +1274,10 @@ export function tipOfGrip(faces, heldUV) {
  * right where the crease sets out. Such a pull is only possible with all of it in the hand: returns
  * those sheets (as spots of the paper) if every one lies between the fingers too and they fold over
  * together, otherwise null. (A flap taken by its face lies between them with all that is under that spot.)
+ * `q`: with the crease so far from the tip, for paper it hangs on only farther on.
  */
-export function sheetsBoundTo(baseState, step, tip, n) {
-  const faces = baseState.faces, heldIdx = findHeldFace(faces, step.heldUV), q = 0.04;
+export function sheetsBoundTo(baseState, step, tip, n, q = 0.04) {
+  const faces = baseState.faces, heldIdx = findHeldFace(faces, step.heldUV);
   if (heldIdx < 0) return null;
   const { movers, held, originAt } = pulledCrease(baseState, step, tip, n);
   const own = held(q), sliver = faces.reduce((a, f) => a + polyArea3D(f.pts), 0) * 0.004;
