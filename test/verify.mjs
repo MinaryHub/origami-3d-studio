@@ -21,6 +21,7 @@ import { evenness } from '../src/bag.js';
 import { outcomeOf, picturesOfWays } from '../src/foldPictures.js';
 import { mouthOpen, mouthOf, mouthPulled, mouthBetween, pocketsAtRest } from '../src/pockets.js';
 import { PLEAT_WAYS } from '../src/pleats.js';
+import { foldRestAnew, isLikeFold, seekRestAnew } from '../src/refold.js';
 import { extractStepPracticeGuides, matchStrokeToPracticeGuides, extractPracticeCornerHint, practiceIntent, leadsBehind, bestPracticeView } from '../src/practiceMode.js';
 import { PAPER_PATTERNS, computeLayerThick, renderOrigami3D, firstRing, pick3DCreaseAtPoint, sheetsOverlap2D, lineOverSheets, placeBesidePaper, isScreenPointOccluded, isBehindPaper, markHiddenSheets, linesOfName } from '../src/renderer3d.js';
 import {
@@ -7570,18 +7571,78 @@ console.log('\n=== 103. Paper with many cuts, a full storage, works that are too
   assert(saveDraftToStorage(work('desk', big.slice(0, 40))) === true && inBox() === 'c* -b a*' && loadDraftFromStorage().steps.length === 40, `103e: the photo of a sheet put aside makes room (${inBox()})`);
   full([1, 2, 3, 4, 5, 6, 7].map(n => [`w${n}`, n / 10, { customFrontTexUrl: photo(2000), thumb: photo(4000) }]));
   assert(saveDraftToStorage(work('desk', big.slice(0, 40))) === true && inBox() === 'w7*+ w6*+ w5*+ w4*+ w3*+ w2* w1*', `103e: … or the little pictures of old works, never their photos (${inBox()})`);
-  full([['a', 0.1, { customFrontTexUrl: photo(3000) }], ['c', 0.3, { customFrontTexUrl: photo(3000) }]]);
-  assert(saveDraftToStorage(work('desk', big)) === false && inBox() === 'c* a*' && saveDraftToStorage(work('desk', [])) === true, '103e: with no room at all one is told so, and nothing else is lost');
+  full([['a', 0.1, { customFrontTexUrl: photo(9000) }], ['c', 0.3, { customFrontTexUrl: photo(9000) }]]);
+  assert(saveDraftToStorage(work('desk', big)) === false && inBox() === 'c* a*', '103e: with no room at all one is told so, and nothing else is lost');
+  const write = globalThis.window.localStorage.setItem, tries = [];
+  globalThis.window.localStorage.setItem = (k, v) => { tries.push(k); write(k, v); };
+  assert(saveDraftToStorage(work('desk', [...big, 0.7])) === false && tries.join() === 'origami3d_free_draft_v1', `103e: … and the box is not turned over again after the next fold (${tries.join()})`);
+  deleteWorkFromGallery(loadGalleryWorks()[0].id);
+  assert(saveDraftToStorage(work('desk', [...big, 0.7])) === true && saveDraftToStorage(work('desk', [])) === true, '103e: once something was thrown away there is room again');
   // 103f. Folds that the page twice did not live to show are told from others
   room.most = Infinity;
   assert(noteOpening() === 0 && noteOpening() === 1 && noteOpening() === 2, '103f: how often in a row it did not open');
   noteOpened();
   assert(noteOpening() === 0, '103f: once it did, it counts anew');
   globalThis.window = { get localStorage() { throw new Error('SecurityError'); } };
-  assert(noteOpening() === 0 && saveDraftToStorage(work('desk', [0.1])) === false, '103f: a closed storage stops nothing');
+  assert(noteOpening() === 0 && saveDraftToStorage(work('desk', [0.1])) === false && saveWorkToGallery(work('K', [0.1])) === null && saveWorkToGallery(work('K', [0.1]), { aside: true }) === null && !loadGalleryWorks().length && !isInGallery(work('K', [0.1])), '103f: a closed storage stops nothing');
   noteOpened();
   if (hadWindow === undefined) delete globalThis.window; else globalThis.window = hadWindow;
   console.log('  [OK] Snowflakes, creases on cut paper, room for what lies on the desk');
+}
+
+// 104. A fold in the middle of a work is put right: the ones after it are made again to match
+{
+  const SQUARE = { width: 2, height: 2, rotationDeg: 0 }, near = (a, b, eps = 2e-3) => Math.abs(a - b) < eps;
+  // The spot `from` of the sheet is laid on `to`, with that spot in the hand (heldUV: a hair within the rim)
+  const lay = ([x, y], [X, Y], more = {}) => {
+    const L = Math.hypot(X - x, Y - y), [ux, uy] = [-(Y - y) / L, (X - x) / L], [mx, my] = [(x + X) / 2, (y + Y) / 2], within = (v) => (Math.max(-0.998, Math.min(0.998, v)) + 1) / 2;
+    return { type: 'valley', p1: [mx - ux * 3, my - uy * 3], p2: [mx + ux * 3, my + uy * 3], side: 1, angleDeg: 180, layerScope: 'all', heldUV: [within(x), within(y)], ...more };
+  };
+  const spotsOf = (steps, ...uvs) => { const { faces } = compilePlanarTimeline(SQUARE, steps).finalState; return uvs.map(([u, v]) => materialPointAt(faces, { u, v })); };
+  const isAt = (p, x, y) => near(p.x, x, 5e-3) && near(p.y, y, 5e-3), areSame = (a, b) => a.length === b.length && a.every((s, i) => s === b[i]);
+  assert(compilePlanarTimeline(SQUARE, [lay([-1, 1], [0, 0])]).finalState.faces.length === 2 && isAt(spotsOf([lay([-1, 1], [0, 0])], [0, 1])[0], 0, 0), '104: the corner taken lands where it is laid');
+  // 104a. The second ear is like the first, whatever becomes of that one, and what has nothing to do with them stays the very step
+  const ears = [lay([-1, 1], [0, 0]), lay([1, 1], [0, 0]), { type: 'flip' }, lay([-1, -1], [-0.7, -0.7])], small = lay([-1, 1], [-0.3, 0.3]);
+  const smaller = foldRestAnew(SQUARE, ears, 1, [small]), [one, other] = spotsOf(smaller.steps, [0, 1], [1, 1]);
+  assert(smaller.left === 0 && isAt(one, 0.3, 0.3) && isAt(other, -0.3, 0.3), `104a: two small ears, seen from behind (${[one, other].map(p => `${p.x.toFixed(2)},${p.y.toFixed(2)}`)})`);
+  assert(smaller.steps[0] === small && smaller.steps[2] === ears[2] && smaller.steps[3] === ears[3], '104a: what is folded as before is the very same step');
+  const back = foldRestAnew(SQUARE, smaller.steps, 1, [ears[0]]);
+  assert(back.left === 0 && spotsOf(back.steps, [0, 1], [1, 1], [0, 0], [1, 0]).every((p, i) => dist(p, spotsOf(ears, [0, 1], [1, 1], [0, 0], [1, 0])[i]) < 1e-6), '104a: put right again everything is as it was');
+  // 104b. An edge laid along another edge follows that edge
+  const doors = [lay([-1, 0], [-0.06, 0]), lay([1, 0], [-0.06, 0]), lay([0, 1], [0, 0])], even = foldRestAnew(SQUARE, doors, 1, [lay([-1, 0], [0, 0])]);
+  assert(even.left === 0 && isAt(spotsOf(even.steps, [1, 0.25])[0], 0, -0.5) && even.steps[2] === doors[2], `104b: the second door still meets the first (${spotsOf(even.steps, [1, 0.25])[0].x.toFixed(3)})`);
+  // 104c. A fold put in between, or taken out; flaps opened later are known by the step that made them
+  const more = lay([-1, -1], [-0.6, -0.6]), opened = [ears[0], ears[1], { type: 'unfoldTarget', targetFoldId: 1 }, lay([0, -1], [0, 0])];
+  assert(areSame(foldRestAnew(SQUARE, ears.slice(0, 3), 1, [ears[0], more]).steps, [ears[0], more, ears[1], ears[2]]), '104c: put in between it changes nothing for those it does not touch');
+  const later = foldRestAnew(SQUARE, opened, 1, [ears[0], more]);
+  assert(later.left === 0 && later.steps[3].targetFoldId === 2 && isAt(spotsOf(later.steps, [1, 1])[0], 1, 1), '104c: … and the same flap is opened');
+  const without = foldRestAnew(SQUARE, opened, 2, [ears[0]]);
+  assert(without.left === 2 && areSame(without.steps, [ears[0]]), `104c: a flap that is not there cannot be opened, and it ends there (${without.left} left out)`);
+  // 104d. Bit by bit or at one go: the same; and nothing is changed that was handed over
+  const were = JSON.stringify(ears), seek = seekRestAnew(SQUARE, ears, 1, [small]);
+  let now = seek.next(), bits = 0;
+  while (!now.done) { bits++; now = seek.next(); }
+  assert(bits >= 3 && JSON.stringify(now.value) === JSON.stringify(smaller) && JSON.stringify(ears) === were, `104d: in ${bits} bits`);
+  // 104e. The works of the library: a fold made a little askew and put right again, and all is as it was
+  let homes = 0, tried = 0;
+  for (const id of ['model-airplane', 'model-heart', 'model-cup']) {
+    const { paper = SQUARE, steps } = ORIGAMI_CATALOG.find(m => m.id === id);
+    steps.slice(0, -1).forEach((step, k) => {
+      if (!/^(valley|mountain)$/.test(step.type) || !step.p1 || (step.angleDeg ?? 180) < 170) return;
+      const L = Math.hypot(step.p2[0] - step.p1[0], step.p2[1] - step.p1[1]), aside = [-(step.p2[1] - step.p1[1]) / L, (step.p2[0] - step.p1[0]) / L].map(v => v * 0.04 * (step.side ?? 1)), put = (p) => p.map((v, i) => v + aside[i]);
+      const askew = foldRestAnew(paper, steps, k + 1, [...steps.slice(0, k), { ...step, p1: put(step.p1), p2: put(step.p2) }]);
+      if (askew.left) return;
+      tried++;
+      const mended = foldRestAnew(paper, askew.steps, k + 1, steps.slice(0, k + 1)), [is, was] = [mended.steps, steps].map(list => compilePlanarTimeline(paper, list).finalState.faces);
+      homes += !mended.left && is.every(f => f.uvs.every((uv, i) => dist(f.pts[i], materialPointAt(was, uv) || v3(9, 9, 9)) < 5e-3));
+    });
+  }
+  assert(tried >= 8 && homes >= tried * 0.75, `104e: ${homes} of ${tried} as they were`);
+  // 104f. The same fold once more, or another one?
+  assert(isLikeFold(ears[0], small) && !isLikeFold(ears[0], ears[1]) && isLikeFold({ type: 'flip' }, { type: 'flip' }) && !isLikeFold({ type: 'flip' }, small), '104f: with the same corner in the hand');
+  const line = ({ heldUV, ...step }) => step;
+  assert(isLikeFold(line(doors[0]), line(lay([-1, 0], [0.1, 0.1]))) && !isLikeFold(line(doors[0]), line(doors[1])) && !isLikeFold(line(doors[0]), line(doors[2])), '104f: … or along a line that runs alike');
+  console.log(`  [OK] A mended fold takes the later ones along (${homes} of ${tried} library folds back as they were)`);
 }
 
 console.log(`\nSUMMARY: ${passed} passed, ${failed} failed`);

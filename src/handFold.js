@@ -1303,7 +1303,7 @@ export function twinCreases(S, held, done, edge = null) {
     for (const axis of [null, ...mirrorLines(all)]) {
       const like = axis ? mirrorOver(was, axis) : was;
       const same = edge ? (Math.abs(beyond(like) - beyond(tip)) < 0.03 && gap(like, tip) < 1.6) || isAlong(tip, axis)
-        : gap({ ...like, z: 0 }, { x: tip.x, y: tip.y, z: 0 }) < 0.06;
+        : gap({ ...like, z: 0 }, { x: tip.x, y: tip.y, z: 0 }) < 0.2; // (a finger's breadth: the same end, taken a little further in)
       if (!same || beyond(like) < 0.05) continue;
       const [a, b] = [p1, p2].map(p => put(inFrame(axis ? mirrorOver(p, axis) : p, P0, P1, P2), Q0, Q1, Q2));
       const n = { x: -(b.y - a.y) / L, y: (b.x - a.x) / L }, off = (p) => (p.x - a.x) * n.x + (p.y - a.y) * n.y;

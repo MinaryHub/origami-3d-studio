@@ -8,6 +8,7 @@
 import { buildCamera, focalPixels, turnFlat, v3, add, sub, scale, dot, cross, norm, dist, lerp3, polyNormal, polyCentroid, polyArea3D, screenToPlane, worldToCamera, projectPoint, splitPolygonByPlane, convexOutline } from './math3d.js';
 import { outcomeOf, picturesOfWays } from './foldPictures.js';
 import { BEND_FACE_BUDGET, compilePlanarTimeline, compilePlanarStep, computeSnapPoints, computeAngleBisectorTargets, getScaleTicks, piecesOf, onePerSheet, findHeldSheet, analyzeLineFoldSides, createInitialPaper, findHeldFace, reachPinchedPaper, foldsAsFarAs, sheetsLiftedWith, bodyBehind, sheetsEndingAt, twinGap, bodiesAtTip, bodiesBeside, tipAxis, wanderingCreases, sheetsBoundTo, sheetsGoneAlong, turnsPage, seekFoldVariants, seekPairVariants, foldWithPile, repeatBehind, flapBehind, isFlatPaper, analyzeGrabPoint, suggestGrabLayer, listSheetsAt, sheetAndCovers, sheetsOverlap, findUnfoldTargetForUV, uvPolyCentroid, blowsUp, withoutStep, foldedLast, stepsWithout, stepsWith, asSavedThen, ridgesOfSheet, sheetsOverRidge, otherPlies, endOfBox, pleatOn, foldsInTurn } from './planarEngine.js';
+import { seekRestAnew, foldRestAnew, isLikeFold } from './refold.js';
 import { evenness } from './bag.js';
 import { pocketsAtRest, mouthOpen, mouthOf, mouthPulled } from './pockets.js';
 import { ORIGAMI_CATALOG, PAPER_PRESETS } from './kinematicModels.js';
@@ -598,7 +599,7 @@ export function initOrigamiStudio() {
     const { frontColor, backColor, paperPattern, paperMaterial, customFrontTexUrl, customBackTexUrl, activeWorkId } = state;
     return {
       steps: copy(state.freeSteps), redo: state.freeRedo.map(s => (s.work ? s : copy(s))), title: state.freeTitle, paper: copy(state.freePaper),
-      frontColor, backColor, paperPattern, paperMaterial, customFrontTexUrl, customBackTexUrl, activeWorkId, back: state.freeResetBackup,
+      frontColor, backColor, paperPattern, paperMaterial, customFrontTexUrl, customBackTexUrl, activeWorkId, back: state.freeResetBackup, rest: restAside,
     };
   }
 
@@ -608,6 +609,7 @@ export function initOrigamiStudio() {
    */
   function setWorkAside(steps = [], more = {}) {
     state.freeResetBackup = { ...snapshotOfWork(), ...more, depth: undoDepth(steps) };
+    restAside = null;
     let old = state.freeResetBackup;
     for (let n = 0; n < 12 && old; n++) old = old.back;
     if (old) old.back = null;
@@ -627,6 +629,7 @@ export function initOrigamiStudio() {
 
   function bringBackWork(snap) {
     state.freeResetBackup = snap.back || null;
+    restAside = snap.rest || null;
     state.freeSteps = [...snap.steps];
     state.freeRedo = [...snap.redo];
     state.freeTitle = snap.title;
@@ -697,6 +700,7 @@ export function initOrigamiStudio() {
     if (switchToFree && !match) {
       putPaperDown();
       kept = keepWhatLies(data);
+      restAside = null;
       if (state.freeSteps.length > 0) setWorkAside();
     }
     if (typeof data.frontColor === 'string') {
@@ -2133,12 +2137,13 @@ export function initOrigamiStudio() {
     if (!step.heldUV || step.way || step.pull || !(step.type === 'valley' || step.type === 'mountain')) return step;
     const isTurn = turnsPage(base, step, moving), named = namedFold(step, isTurn ? 'page' : step.type), { techniqueEn: en, techniqueKo: ko } = named;
     if (isTurn === (step.techniqueEn === toolNames().en.page)) return step;
-    const angles = ['snapAngle45', 'snapAngle22', 'snapAngleTip', 'snapAngle90'].flatMap(k => [UI_STRINGS.en[k], UI_STRINGS.ko[k]]);
-    for (const key of ['label', 'labelEn', 'labelKo']) {
-      if (step[key]) named[key] = step[key].replace(step.techniqueEn, en).replace(step.techniqueKo, ko).split(' · ').filter(word => !angles.includes(word)).join(' · ');
-    }
+    const angles = angleWords();
+    for (const key of ['label', 'labelEn', 'labelKo']) if (step[key]) named[key] = withoutWords(step[key].replace(step.techniqueEn, en).replace(step.techniqueKo, ko), angles);
     return named;
   }
+
+  const angleWords = () => ['snapAngle45', 'snapAngle22', 'snapAngleTip', 'snapAngle90'].flatMap(k => [UI_STRINGS.en[k], UI_STRINGS.ko[k]]);
+  const withoutWords = (label, words) => label.split(' · ').filter(word => !words.includes(word)).join(' · ');
 
   /** The names of something done on both halves of the paper, or in front and behind, after the `one` in the hand. */
   function namesAsPair(one, isBehind) {
@@ -2206,6 +2211,7 @@ export function initOrigamiStudio() {
       return false;
     }
     if (lastCompiled && !keepRedo) Object.assign(step, namedAsTurn(step, sheetBefore(state.freeSteps.length - 1), lastCompiled.movingBase));
+    if (!keepRedo) noteRest(step, prevRedo);
     // (one who folds by hand sees the other sheets come along: that need not be said each time)
     if (lastCompiled?.physicsNote && !(alreadyFolded && joinedTold)) {
       joinedTold = true;
@@ -2346,7 +2352,7 @@ export function initOrigamiStudio() {
       bringBackWork(back);
       state.freeRedo.push({ work });
       syncUI();
-      showToast(t(back.at === undefined ? 'toastNewSheetRestored' : 'toastLaterBack'), 1800);
+      showToast(t(back.isMend ? 'toastMendBack' : back.at === undefined ? 'toastNewSheetRestored' : 'toastLaterBack'), 1800);
       return;
     }
     const { freeSteps: { length: n }, playPos, compiledPlanar, unpressedSpringback: spring } = state;
@@ -2459,16 +2465,97 @@ export function initOrigamiStudio() {
 
   function settleLaterFolds() {
     if (!laterFolds) return;
-    const whole = laterFolds, isSame = wholeSteps() === whole.freeSteps;
+    const whole = laterFolds, isSame = wholeSteps() === whole.freeSteps, { freeSteps: had, playPos: n } = whole, now = state.freeSteps;
     laterFolds = null;
     if (isSame) {
       Object.assign(state, whole);
       syncPlaybackControls();
       return;
     }
-    setWorkAside(state.freeSteps, { steps: whole.freeSteps, redo: whole.freeRedo, at: whole.playPos });
-    showToast(t('toastForkedStep', whole.playPos), 2600);
+    // (moved once more: what was dropped or bent the first time may still go as it was)
+    const steps = isMendedAt(n, had) ? lastMend.steps : had;
+    setWorkAside(now, { steps: had, redo: whole.freeRedo, at: n, isMend: now.length === n });
+    if (now.length !== n) {
+      keepRest(steps, n);
+      showToast(t('toastForkedStep', Math.min(n, now.length)), 2600);
+      syncUI();
+      return;
+    }
+    const { steps: made, left } = foldRestAnew(state.freePaper, steps, n, now);
+    takeRestAnew(steps, n, made);
+    lastMend = { steps, n, made: [...state.freeSteps] };
+    updateFreeContextBar();
+    showToast(left ? t('toastRestPartly', made.length - n, left) : t('toastRestAnew', made.length - n), 3000);
+  }
+
+  // The fold put right last and what became of the ones after it: { steps: the work as it was, n: its number, made: the work as it is }
+  let lastMend = null;
+  const isMendedAt = (n, steps) => !!lastMend && lastMend.n === n && lastMend.made.length === steps.length && steps.every((s, i) => s === lastMend.made[i]);
+
+  // Folds that went because something was folded before them: { steps: the work they belong to, n: how many of its steps come before
+  // them, length: how many steps there were then, from, isInstead: see keepRest, paper, known: see aboutLast }. They can be made
+  // again on the paper there is now.
+  let restAside = null;
+
+  /**
+   * After the first `from` of these `steps` something new was folded, in place of the next one (`isInstead`, or if it is much like
+   * it) or in between, or the last of them was put back: the others are laid aside.
+   */
+  function keepRest(steps, from, isInstead = false) {
+    const { length } = state.freeSteps, isNext = length > from && (isInstead || isLikeFold(steps[from], state.freeSteps[from]));
+    restAside = steps.length > from + isNext ? { steps, from, isInstead, n: from + isNext, length, paper: JSON.stringify(state.freePaper), known: new WeakMap() } : null;
+  }
+
+  /** The folds after the first `n` of these `steps` were made again on top of what lies there: `made`, from its step `at` on. */
+  function takeRestAnew(steps, n, made, at = state.freeSteps.length, playing = false) {
+    const angles = angleWords(), way = ({ p1, p2 }) => Math.atan2(p2[1] - p1[1], p2[0] - p1[0]);
+    state.freeSteps = made.map((step, i) => {
+      const was = i >= at && steps[i - at + n];
+      if (!was || step === was || !step.p1 || !was.p1 || Math.abs(Math.sin(way(step) - way(was))) < 7e-3) return step;
+      const named = { ...step }; // (its crease runs at another angle now)
+      for (const key of ['label', 'labelEn', 'labelKo']) if (step[key]) named[key] = withoutWords(step[key], angles);
+      return named;
+    });
+    state.freeResetBackup.depth = undoDepth(state.freeSteps);
+    clearInteractiveDraft();
+    clearUnpressedSpringback();
+    rebuildCompiledTimeline();
+    Object.assign(state, { playing, playPos: at, stepHoldTimer: 0, loopHoldTimer: 0 });
+    saveFreeDraft();
     syncUI();
+  }
+
+  /** A fold was changed, or another one made in its place, after later ones had been taken back: those may still be wanted. */
+  function noteRest(step, redo) {
+    const now = state.freeSteps.slice(0, -1), { at, ...was } = step.was || {}, steps = step.was ? stepsWith(now, at ?? now.length, was) : [...now], from = steps.length;
+    for (let i = redo.length - 1; i >= 0 && !redo[i].work; i--) {
+      if (steps[steps.length - 1]?.aside) steps.pop();
+      if (redo[i].was) steps.splice(redo[i].was.at ?? steps.length - 1, 1);
+      steps.push(redo[i]);
+    }
+    if (steps.length > from) keepRest(steps, from, !step.was);
+    else if (!step.was && restAside && now.length < restAside.length) restAside = null; // (this is another paper than the one they were to go on)
+  }
+
+  /** Those folds, made again on the paper there is now: { steps, more: how many, left }. Null if there are none, or while it is not known. */
+  function laterFoldsAnew() {
+    const { steps, n, length, paper, known } = restAside || {}, now = state.freeSteps;
+    if (!steps || now.length < length || now.length > Math.max(length, n) || paper !== JSON.stringify(state.freePaper)) return null;
+    return aboutLast(known, function* () {
+      const found = yield* seekRestAnew(state.freePaper, steps, n, [...now]), more = found.steps.length - now.length;
+      return more > 0 ? { ...found, more } : null;
+    });
+  }
+
+  function foldRestAgain() {
+    const found = laterFoldsAnew(), { steps, n } = restAside || {}, at = state.freeSteps.length;
+    if (!found) return;
+    finishSettleNow();
+    setWorkAside(found.steps, { at, isMend: true });
+    state.freeRedo = [];
+    takeRestAnew(steps, n, found.steps, at, true); // (one sees them being folded)
+    if (found.left) showToast(t('toastRestPartly', found.more, found.left), 3000);
+    else hideToast();
   }
 
   /** The buttons and the timeline are about the whole work, so what is in the hand is put down first. */
@@ -2644,6 +2731,7 @@ export function initOrigamiStudio() {
 
   /** The next sheet is another work, with a name of its own (one that was given before the first fold stays). */
   function layAsideForNewSheet() {
+    restAside = null;
     if (!state.freeSteps.length) return;
     setWorkAside();
     state.freeTitle = t('defaultFreeTitle');
@@ -11112,6 +11200,7 @@ export function initOrigamiStudio() {
     else delete step.note;
     if (JSON.stringify(step) === JSON.stringify(plain)) return true;
     state.freeSteps[index] = { ...step, was: before };
+    const redo = state.freeRedo;
     rebuildCompiledTimeline();
     const refused = state.compiledPlanar?.compiledSteps?.[index]?.blocked;
     if (refused) {
@@ -11123,6 +11212,7 @@ export function initOrigamiStudio() {
     }
     Object.assign(state.freeSteps[index], namedAsTurn(state.freeSteps[index], sheetBefore(index), state.compiledPlanar?.compiledSteps?.[index]?.movingBase));
     state.freeRedo = [];
+    if (index === state.freeSteps.length - 1) noteRest(state.freeSteps[index], redo);
     state.playing = false;
     state.playPos = state.freeSteps.length;
     showOtherWay(step.type !== plain.type);
@@ -11613,14 +11703,17 @@ export function initOrigamiStudio() {
 
   /** The pull did something else than was meant: it is taken back and done as it should have been. */
   function foldAsMeant(way) {
-    const { freeSteps: now, freeRedo: redo } = state, { steps, ways } = meantElse.get(now[now.length - 1]) || {}, to = ways?.find(v => v.way === way);
+    const { freeSteps: now, freeRedo: redo } = state, rest = restAside, { steps, ways } = meantElse.get(now[now.length - 1]) || {}, to = ways?.find(v => v.way === way);
     if (!to) return;
     finishSettleNow();
     hideToast();
     state.freeSteps = [...(to.steps || steps)];
     paperAudio.rustle(0.6);
     triggerHaptic(10);
-    if (addFreeStep(to.step, 0.22) !== false) return;
+    if (addFreeStep(to.step, 0.22) !== false) {
+      if (rest) keepRest(rest.steps, rest.from, rest.isInstead);
+      return;
+    }
     Object.assign(state, { freeSteps: now, freeRedo: redo, playPos: now.length, playing: false });
     rebuildCompiledTimeline();
     syncUI();
@@ -11735,6 +11828,7 @@ export function initOrigamiStudio() {
     shift: '<path d="M2 18h20"/><path d="M4 9h15m-4-4 4 4-4 4"/>',
     pile: '<path d="M2 18h13a6.5 6.5 0 0 0 0-13H8"/><path d="M2 14h13a2.5 2.5 0 0 0 0-5H8"/>',
     behind: '<path d="M2 11h13a3 3 0 0 0 0-6H8"/><path d="M2 13h13a3 3 0 0 1 0 6H8"/>',
+    rest: '<path d="M4 5v14l7-7zM13 5v14l7-7z"/>',
   }).map(([k, d]) => [k, `<svg class="way-svg" viewBox="0 0 24 24" aria-hidden="true">${d}</svg>`]));
   const MOUTH_ICONS = Object.fromEntries(Object.entries({
     across: '<path d="M9 5 3 12l6 7M15 5l6 7-6 7"/>',
@@ -11785,6 +11879,7 @@ export function initOrigamiStudio() {
       syncPressCreaseButton();
       return;
     }
+    if (state.sheetFan?.pinned) return; // (its numbers have found their places beside the bar as it is)
 
     const isLine = isLineMode();
     const lineReady = isLine && !!(state.pickP1 && state.pickP2);
@@ -11795,10 +11890,13 @@ export function initOrigamiStudio() {
     const scrubbedStep = shownSteps();
     if (!state.playing && state.freeSteps.length > 0 && scrubbedStep < state.freeSteps.length && !state.pickP1) {
       bar.style.display = 'flex';
-      const sig = `fork:${state.lang}:${scrubbedStep}`;
+      const isMended = isMendedAt(scrubbedStep, state.freeSteps), sig = `fork:${state.lang}:${scrubbedStep}:${isMended ? 1 : 0}`;
       if (sig !== lastCtxBarSig) {
         lastCtxBarSig = sig;
-        bar.innerHTML = `<button class="ctx-chip active-skill" data-ctx-fork="${scrubbedStep}">${t('forkStepBtn', scrubbedStep)}</button>`;
+        bar.classList.remove('is-low');
+        const strong = (is) => (is ? ' active-skill' : ''); // (what comes next as a rule)
+        bar.innerHTML = `<span class="ctx-row"><button class="ctx-chip${strong(isMended)}" data-ctx-play-on="1">${FOLD_WAY_ICONS.rest}${t('playOnBtn')}</button>
+          <button class="ctx-chip${strong(!isMended)}" data-ctx-fork="${scrubbedStep}">${t('forkStepBtn', scrubbedStep)}</button></span>`;
       }
       syncPressCreaseButton();
       return;
@@ -11886,7 +11984,7 @@ export function initOrigamiStudio() {
     if (isHandMode()) {
       const canSwing = (state.compiledPlanar?.activeFoldCount || 0) > 0 && !shapingStep();
       const armedPre = state.freeTool === 'precrease';
-      const last = state.freeSteps[state.freeSteps.length - 1], meant = whatElseWasMeant(), more = pleatsLeft();
+      const last = state.freeSteps[state.freeSteps.length - 1], meant = whatElseWasMeant(), more = pleatsLeft(), rest = laterFoldsAnew();
       if (ctxPlaces?.folds !== state.freeSteps.length) ctxPlaces = null;
       const all = { ways: waysOfLastFold(), stands: standInsteadOfLast(), other: otherPileOfLast(), behind: behindOfLast() }, standing = all.stands && standOfLast(all.stands);
       if (state.freeSteps.length) paperAsked = 'shapes';
@@ -11910,7 +12008,7 @@ export function initOrigamiStudio() {
         syncPressCreaseButton();
         return;
       }
-      if (!canSwing && !armedPre && !meant) {
+      if (!canSwing && !armedPre && !meant && !rest) {
         bar.style.display = 'none';
         syncPressCreaseButton();
         return;
@@ -11919,14 +12017,14 @@ export function initOrigamiStudio() {
       bar.style.display = 'flex';
       if (!wasThere) comesUp(bar);
       // What else may be done with the last fold comes all at once: nothing moves under a finger on its way there
-      const isSeeking = [waysKnown, standSeen, pilesKnown, behindKnown].some(known => known.get(last)?.isDone === false), isStillThere = lastFoldAsked === state.freeSteps.length && bar.querySelector('.ctx-ways:not(.ctx-meant)');
+      const isSeeking = [waysKnown, standSeen, pilesKnown, behindKnown, ...(restAside ? [restAside.known] : [])].some(known => known.get(last)?.isDone === false), isStillThere = lastFoldAsked === state.freeSteps.length && bar.querySelector('.ctx-ways:not(.ctx-meant)');
       if (isSeeking && isStillThere) { syncPressCreaseButton(); return; }
       const { ways, stands, other, behind } = isSeeking ? {} : all;
       lastFoldAsked = ways || stands || other || behind ? state.freeSteps.length : -1;
       // (its button stays where it was, with a tick: a second tap must not hit what would move up)
       const isPressed = !hasSpringback && !!pressedFold && pressedFold === last;
       const eye = { ...pictureEye(), front: state.frontColor, back: state.backColor };
-      const sig = `hand:${state.lang}:${canSwing ? 1 : 0}:${hasSpringback ? (state.unpressedSpringback.isTold ? 3 : 1) : isPressed ? 2 : 0}:${armedPre ? 1 : 0}:${other ? 1 : 0}:${behind ? 1 : 0}:${more ? 1 : 0}:${JSON.stringify(eye)}`;
+      const sig = `hand:${state.lang}:${canSwing ? 1 : 0}:${hasSpringback ? (state.unpressedSpringback.isTold ? 3 : 1) : isPressed ? 2 : 0}:${armedPre ? 1 : 0}:${other ? 1 : 0}:${behind ? 1 : 0}:${more ? 1 : 0}:${rest?.more || 0}:${JSON.stringify(eye)}`;
       const shown = [ways, stands, stands && standing, meant].map(q => q || null);
       if (sig !== lastCtxBarSig || shown.some((q, i) => q !== lastCtxShown[i])) {
         lastCtxBarSig = sig;
@@ -11959,6 +12057,7 @@ export function initOrigamiStudio() {
             <span class="ctx-pair"><button class="ctx-chip" data-ctx-flap="swing" title="${t('handFlapSwingTitle')}">${t('handFlapSwing')}</button>
             <button class="ctx-chip" data-ctx-flap="crease" title="${t('handFlapCreaseTitle')}">${t('handFlapCrease')}</button></span></span>` : ''}
           ${more ? `<span class="ctx-sep"></span><button class="ctx-chip" data-ctx-pleat-on="1" title="${t('pleatOnTitle')}">${PLEAT_ICONS.ridges}${t('pleatOn')}</button>` : ''}
+          ${rest ? `<span class="ctx-sep"></span><button class="ctx-chip" data-ctx-rest="1" title="${t('foldRestTitle')}">${FOLD_WAY_ICONS.rest}${t('foldRest')}</button>` : ''}
           ${hasSpringback ? `<span class="ctx-sep"></span><button class="ctx-chip ctx-press-crease${state.unpressedSpringback.isTold ? ' is-told' : ''}" data-ctx-press-crease="1" title="${t('pressCreaseTitle')}">${t('ctxPressCrease')}</button>` : ''}
           ${isPressed ? `<span class="ctx-sep"></span><button class="ctx-chip ctx-pressed" aria-disabled="true">${t('ctxPressCrease').replace('✦', '✓')}</button>` : ''}
           ${press ? `<span class="ctx-sep"></span><button class="is-off ctx-chip ctx-press-crease" aria-disabled="true">${t('ctxPressCrease')}</button>` : ''}
@@ -12052,13 +12151,14 @@ export function initOrigamiStudio() {
         ? (lastEdit.step.folds?.[0]?.layerScope || 'all')
         : (lastEdit.step.layerScope || 'all');
       const isBehind = (lastEdit.step.type === 'multiFold' ? lastEdit.step.folds?.[0]?.foldType : lastEdit.step.type) === 'mountain';
-      const isPresetDeg = [45, 90, 180].includes(lastEdit.deg);
-      const sig = `post:${state.lang}:${lastEdit.index}:${hasSpringback ? 1 : 0}:${isQuickFix ? 1 : 0}${canTurn ? (isBehind ? 2 : 1) : 0}:${showScopeToggle ? curScope : 'n'}:${isPresetDeg ? 'p' : lastEdit.deg}:${armedSkillLbl}`;
+      const isPresetDeg = [45, 90, 180].includes(lastEdit.deg), rest = laterFoldsAnew();
+      const sig = `post:${state.lang}:${lastEdit.index}:${hasSpringback ? 1 : 0}:${rest ? 1 : 0}:${isQuickFix ? 1 : 0}${canTurn ? (isBehind ? 2 : 1) : 0}:${showScopeToggle ? curScope : 'n'}:${isPresetDeg ? 'p' : lastEdit.deg}:${armedSkillLbl}`;
       if (sig !== lastCtxBarSig) {
         lastCtxBarSig = sig;
         bar.classList.remove('is-low');
         bar.innerHTML = `
           ${hasSpringback ? `<button class="ctx-chip ctx-press-crease" data-ctx-press-crease="1" title="${t('pressCreaseTitle')}">${t('ctxPressCrease')}</button><span class="ctx-sep"></span>` : ''}
+          ${rest ? `<button class="ctx-chip" data-ctx-rest="1" title="${t('foldRestTitle')}">${FOLD_WAY_ICONS.rest}${t('foldRest')}</button><span class="ctx-sep"></span>` : ''}
           ${canTurn || showScopeToggle ? `<span class="ctx-row">${canTurn ? `<button class="ctx-chip ctx-flip" data-ctx-flip="1">${t(isBehind ? 'ctxFoldOver' : 'ctxFoldBehind')}</button>` : ''}
           ${showScopeToggle ? `<button class="ctx-chip ctx-scope" data-ctx-toggle-scope="1">${t(curScope === 'all' ? 'pileOne' : 'pileAll')}</button>` : ''}</span><span class="ctx-sep"></span>` : ''}
           <span class="ctx-row">${[45, 90, 180].map(q => `<button class="ctx-chip" data-ctx-last-angle="${q}">${q}°</button>`).join('')}
@@ -12184,7 +12284,8 @@ export function initOrigamiStudio() {
       } else if (state.creaseRub) {
         sayHint(t('bannerHandRubbing'));
       } else if (!state.playing && shownSteps() < state.freeSteps.length) {
-        sayHint(t('bannerLookingBack', shownSteps(), state.freeSteps.length - shownSteps()));
+        const at = shownSteps(), { type, p1, folds } = state.freeSteps[at - 1] || {};
+        sayHint(t('bannerLookingBack', at, state.freeSteps.length - at, !!(p1 || folds) && !/^(cut|precrease)$/.test(type)));
       } else if (toldLook && state.autoOrbit) {
         sayHint(t('bannerSpinning'));
       } else if (shapingStep()) {
@@ -14765,6 +14866,8 @@ export function initOrigamiStudio() {
         takePaperColors(PAPER_PRESETS.find(p => p.id === chip.dataset.ctxColor));
       } else if (chip.dataset.ctxPleatOn) {
         pleatToTheEnd();
+      } else if (chip.dataset.ctxRest) {
+        foldRestAgain();
       } else if (chip.dataset.ctxBehind) {
         foldLastBehind();
       } else if (chip.dataset.ctxWay !== undefined) {
@@ -14776,6 +14879,8 @@ export function initOrigamiStudio() {
       } else if (chip.dataset.ctxFlap) {
         state.handFlapAction = chip.dataset.ctxFlap === 'crease' ? 'crease' : 'swing';
         updateFreeBanner();
+      } else if (chip.dataset.ctxPlayOn) {
+        togglePlay();
       } else if (chip.dataset.ctxFork !== undefined) {
         forkFreeFromStep(Number(chip.dataset.ctxFork));
       } else if (chip.dataset.ctxDir) {

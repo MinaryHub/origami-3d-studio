@@ -53,6 +53,9 @@ function sanitizeSteps(steps) {
     });
 }
 
+// The box of works that could not make room the last time, and for how many letters: it need not be asked again after every fold
+let noRoomBeside = null;
+
 /** Writes down what lies on the desk, for the next time. False when it cannot be kept, as the storage is closed or full. */
 export function saveDraftToStorage(payload) {
   try {
@@ -86,14 +89,19 @@ export function saveDraftToStorage(payload) {
     };
     // Where it is tight the folds matter more than the photos on the paper, and than what a full box kept without being asked
     if (((ft || bt) && isWritten(JSON.stringify(obj))) || isWritten(bare)) return true;
-    const box = loadGalleryWorks();
-    return box.length > 0 && !!persistGalleryWorks(box, null, Math.max(1, bare.length - lettersOf(DRAFT_KEY))) && isWritten(bare);
+    const letters = lettersOf(GALLERY_KEY);
+    if (noRoomBeside && noRoomBeside.letters === letters && noRoomBeside.asked <= bare.length) return false;
+    const box = loadGalleryWorks(), isKept = box.length > 0 && !!persistGalleryWorks(box, null, Math.max(1, bare.length - lettersOf(DRAFT_KEY))) && isWritten(bare);
+    noRoomBeside = isKept ? null : { letters, asked: bare.length };
+    return isKept;
   } catch {
     return false;
   }
 }
 
-const lettersOf = (key) => (window.localStorage.getItem(key) || '').length;
+function lettersOf(key) {
+  try { return (window.localStorage.getItem(key) || '').length; } catch { return 0; }
+}
 
 export function loadDraftFromStorage() {
   try {

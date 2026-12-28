@@ -21,6 +21,7 @@ const moduleOrder = [
   'src/scissors.js',
   'src/gifEncoder.js',
   'src/planarEngine.js',
+  'src/refold.js',
   'src/foldPictures.js',
   'src/origamiAnalysis.js',
   'src/advancedTechniques.js',
