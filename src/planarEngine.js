@@ -13,7 +13,7 @@ import { getPaperMaterial, applyCreaseMemoryRelief, solveInextensibleDeform } fr
 import { blowUp, blowUpInPieces } from './bag.js';
 import { fourPockets, pocketsAtRest, mouthBetween } from './pockets.js';
 import { creasesAsBent } from './creasePattern.js';
-import { pleatsOf } from './pleats.js';
+import { pleatsOf, pleatsToCome } from './pleats.js';
 
 // Each face may carry `up`: the unit direction in which higher layer indices stack for
 // that face. It is +z for paper lying in the table plane and is rotated together with
@@ -4548,7 +4548,9 @@ function compilePlanarStepRaw(baseState, step) {
       state = compiled.endState;
     }
     if (!parts.length) return standsStill(baseState);
-    return { evaluate: playInTurn(parts.map(q => q.compiled)), endState: state, parts, physicsNote: parts[0].compiled.physicsNote || '' };
+    // (the creases of all the pleats to come are shown from the beginning)
+    const lines = step.pleats ? step.folds.map(({ type: kind, p1: a, p2: b }) => ({ p1: v3(...a, 0), p2: v3(...b, 0), type: kind })) : null;
+    return { evaluate: playInTurn(parts.map(q => q.compiled), lines), endState: state, parts, physicsNote: parts[0].compiled.physicsNote || '' };
   }
 
   // 3. MULTI-FOLD (Simultaneous independent folds, e.g. symmetric wings or corners)
@@ -7449,13 +7451,16 @@ function compileUnfoldInTurn(curState, entry) {
 }
 
 /** Several motions, one after the other. */
-function playInTurn(parts) {
+function playInTurn(parts, lines = null) {
   return (t, opts) => {
     const isLed = opts && Number.isFinite(opts.progress), at = Math.max(0, Math.min(1, isLed ? opts.progress : t)) * parts.length;
-    const k = Math.min(parts.length - 1, Math.floor(at));
-    return parts[k].evaluate(at - k, isLed ? { ...opts, progress: at - k } : opts);
+    const k = Math.min(parts.length - 1, Math.floor(at)), frame = parts[k].evaluate(at - k, isLed ? { ...opts, progress: at - k } : opts);
+    return lines ? { ...frame, guides: [...(frame.guides || []), ...lines.slice(k + 1)] } : frame;
   };
 }
+
+/** How many folds a step makes one after the other: strip after strip, or first in front and then behind. */
+export const foldsInTurn = (step) => (step?.type === 'inTurn' ? step.folds?.length || 1 : step?.behind ? 2 : 1);
 
 function compileUnfoldEntry(curState, entry) {
   if (entry.turned && getActiveSubFlaps(entry).length > 1) return compileUnfoldInTurn(curState, entry);
@@ -8192,6 +8197,14 @@ function pullPleatsOpen(baseState, step) {
     return e > 1e-4 ? { ...whole, faces: at(between(shut, open, e)) } : whole;
   };
   return { evaluate, endState: { ...clonePaperState(baseState), faces: at(open).map(({ moving, ...f }) => f) }, physicsNote: '', blocked: '', pleats: { ...pleats, form } };
+}
+
+/** The step that goes on pleating paper just as it has been pleated so far, up to its end; null if there is nothing to go on with. */
+export function pleatOn(baseState) {
+  const folds = pleatsToCome(baseState.faces, jointsOf);
+  if (!folds) return null;
+  const step = { type: 'inTurn', pleats: true, foldDir: folds[0].type, folds };
+  return compilePlanarStep(baseState, step).blocked ? null : step;
 }
 
 /** Pleated paper as it lies there open after all turns: `stepIdx` the step that opened it last, its `form`, and its sheets if it were opened otherwise. */

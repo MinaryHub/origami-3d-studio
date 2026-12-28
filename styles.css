@@ -2643,7 +2643,8 @@ details.panel-fold > summary .fold-summary { margin-left: 0; }
 }
 .ctx-sheets { display: contents; }
 .ctx-ways .ctx-chip,
-.ctx-sheets .ctx-chip {
+.ctx-sheets .ctx-chip,
+.ctx-chip[data-ctx-pleat-on] {
   display: inline-flex;
   align-items: center;
   gap: 4px;

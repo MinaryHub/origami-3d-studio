@@ -6,7 +6,7 @@
 // ============================================================================
 
 import { buildCamera, focalPixels, turnFlat, v3, add, sub, scale, dot, cross, norm, dist, polyNormal, polyCentroid, polyArea3D, screenToPlane, worldToCamera, projectPoint, splitPolygonByPlane, convexOutline } from './math3d.js';
-import { BEND_FACE_BUDGET, compilePlanarTimeline, compilePlanarStep, computeSnapPoints, computeAngleBisectorTargets, getScaleTicks, analyzeLineFoldSides, createInitialPaper, paperAreaBySide, findHeldFace, reachPinchedPaper, foldsAsFarAs, sheetsLiftedWith, bodyBehind, sheetsEndingAt, twinGap, bodiesAtTip, bodiesBeside, tipAxis, wanderingCreases, sheetsBoundTo, sheetsGoneAlong, turnsPage, seekFoldVariants, seekPairVariants, foldWithPile, repeatBehind, flapBehind, isFlatPaper, analyzeGrabPoint, suggestGrabLayer, listSheetsAt, sheetAndCovers, sheetsOverlap, findUnfoldTargetForUV, uvPolyCentroid, blowsUp, withoutStep, foldedLast, stepsWithout, stepsWith, ridgesOfSheet, otherPlies, endOfBox } from './planarEngine.js';
+import { BEND_FACE_BUDGET, compilePlanarTimeline, compilePlanarStep, computeSnapPoints, computeAngleBisectorTargets, getScaleTicks, analyzeLineFoldSides, createInitialPaper, paperAreaBySide, findHeldFace, reachPinchedPaper, foldsAsFarAs, sheetsLiftedWith, bodyBehind, sheetsEndingAt, twinGap, bodiesAtTip, bodiesBeside, tipAxis, wanderingCreases, sheetsBoundTo, sheetsGoneAlong, turnsPage, seekFoldVariants, seekPairVariants, foldWithPile, repeatBehind, flapBehind, isFlatPaper, analyzeGrabPoint, suggestGrabLayer, listSheetsAt, sheetAndCovers, sheetsOverlap, findUnfoldTargetForUV, uvPolyCentroid, blowsUp, withoutStep, foldedLast, stepsWithout, stepsWith, ridgesOfSheet, otherPlies, endOfBox, pleatOn, foldsInTurn } from './planarEngine.js';
 import { evenness } from './bag.js';
 import { pocketsAtRest, mouthOpen, mouthOf, mouthPulled } from './pockets.js';
 import { ORIGAMI_CATALOG, PAPER_PRESETS } from './kinematicModels.js';
@@ -7330,6 +7330,12 @@ export function initOrigamiStudio() {
   };
   for (const [as, names] of Object.entries(PLEATS)) PLEATS[as] = { type: 'shape3d', mode: 'pleats', as, techniqueEn: 'Open Pleats', techniqueKo: '주름 펼치기', ...names };
 
+  const PLEAT_ON = {
+    label: 'Pleat to the End', labelEn: 'Pleat to the End', labelKo: '끝까지 번갈아 접기', techniqueEn: 'Accordion Fold', techniqueKo: '병풍 접기',
+    descEn: 'Always as wide as the last strip, to the back and to the front by turns, until no paper is left.',
+    descKo: '늘 같은 너비로 앞뒤로 번갈아, 종이가 끝날 때까지 접습니다.',
+  };
+
   const BLOW_UP = {
     type: 'shape3d', mode: 'inflate', bag: true,
     label: '3D Inflate', labelEn: '3D Inflate', labelKo: '입체 부풀리기',
@@ -10500,6 +10506,24 @@ export function initOrigamiStudio() {
     });
   }
 
+  /** How long a step plays, as a part of what a single fold takes: first the one half of the paper and then the other, or strip after strip. */
+  const timeToPlay = (step) => (step?.pleats ? 0.45 + 0.4 * foldsInTurn(step) : foldsInTurn(step) > 1 ? 1.6 : 1);
+
+  /** What is left of a pleated paper, folded strip after strip as wide as before: the step for it, or null. */
+  const pleatsKnown = new WeakMap(); // the paper as it lies there -> that step
+  function pleatsLeft() {
+    const base = state.compiledPlanar?.finalState;
+    if (!base || !isHandMode() || !state.freeSteps.length) return null;
+    if (!pleatsKnown.has(base)) pleatsKnown.set(base, pleatOn(base));
+    return pleatsKnown.get(base);
+  }
+
+  function pleatToTheEnd() {
+    finishSettleNow();
+    const step = pleatsLeft();
+    if (step) addFreeStep({ ...step, ...PLEAT_ON });
+  }
+
   /** The tip that was just folded over goes in between its sheets instead, or around them ... */
   function foldLastAnotherWay(way) {
     const last = state.freeSteps[state.freeSteps.length - 1], list = waysOfLastFold(), one = list?.find(v => v.way === way)?.step;
@@ -10818,7 +10842,7 @@ export function initOrigamiStudio() {
     if (isHandMode()) {
       const canSwing = (state.compiledPlanar?.activeFoldCount || 0) > 0 && !shapingStep();
       const armedPre = state.freeTool === 'precrease';
-      const stands = standInsteadOfLast(), ways = waysOfLastFold() || (stands && [{ way: '' }]), other = otherPileOfLast(), behind = behindOfLast(), meant = whatElseWasMeant();
+      const stands = standInsteadOfLast(), ways = waysOfLastFold() || (stands && [{ way: '' }]), other = otherPileOfLast(), behind = behindOfLast(), meant = whatElseWasMeant(), more = pleatsLeft();
       if (!canSwing && !armedPre && !meant) {
         bar.style.display = 'none';
         syncPressCreaseButton();
@@ -10827,7 +10851,7 @@ export function initOrigamiStudio() {
       bar.style.display = 'flex';
       // (its button stays where it was, with a tick: a second tap must not hit what would move up)
       const isPressed = !hasSpringback && !!pressedFold && pressedFold === state.freeSteps[state.freeSteps.length - 1];
-      const sig = `hand:${state.lang}:${canSwing ? 1 : 0}:${hasSpringback ? 1 : isPressed ? 2 : 0}:${armedPre ? 1 : 0}:${ways ? ways.map(v => v.way).join('+') : ''}:${stands ? stands.deg : ''}:${other ? 1 : 0}:${behind ? 1 : 0}:${meant ? meant.map(v => v.way).join('+') : ''}`;
+      const sig = `hand:${state.lang}:${canSwing ? 1 : 0}:${hasSpringback ? 1 : isPressed ? 2 : 0}:${armedPre ? 1 : 0}:${ways ? ways.map(v => v.way).join('+') : ''}:${stands ? stands.deg : ''}:${other ? 1 : 0}:${behind ? 1 : 0}:${meant ? meant.map(v => v.way).join('+') : ''}:${more ? 1 : 0}`;
       if (sig !== lastCtxBarSig) {
         lastCtxBarSig = sig;
         const chips = (ways || []).map(({ way }) => `
@@ -10847,6 +10871,7 @@ export function initOrigamiStudio() {
           ${canSwing ? `
             <button class="ctx-chip" data-ctx-flap="swing" title="${t('handFlapSwingTitle')}">${t('handFlapSwing')}</button>
             <button class="ctx-chip" data-ctx-flap="crease" title="${t('handFlapCreaseTitle')}">${t('handFlapCrease')}</button>` : ''}
+          ${more ? `<span class="ctx-sep"></span><button class="ctx-chip" data-ctx-pleat-on="1" title="${t('pleatOnTitle')}">${PLEAT_ICONS.ridges}${t('pleatOn')}</button>` : ''}
           ${hasSpringback ? `<span class="ctx-sep"></span><button class="ctx-chip ctx-press-crease" data-ctx-press-crease="1" title="${t('pressCreaseTitle')}">${t('ctxPressCrease')}</button>` : ''}
           ${isPressed ? `<span class="ctx-sep"></span><button class="ctx-chip ctx-pressed" aria-disabled="true">${t('ctxPressCrease').replace('✦', '✓')}</button>` : ''}
           ${armedPre ? `${canSwing ? '<span class="ctx-sep"></span>' : ''}<button class="ctx-chip active-skill" data-ctx-reset-tool="1">${t('toolPrecreaseName')} ✕</button>` : ''}
@@ -12426,8 +12451,7 @@ export function initOrigamiStudio() {
         state.stepHoldTimer -= dt;
       } else {
         const prevStep = Math.floor(state.playPos);
-        const now = getActiveModel().steps[prevStep], isTwice = now?.type === 'inTurn' || now?.behind; // (first the one half of the paper, then the other)
-        state.playPos += dt * (isTwice ? 0.48 : 0.78) * state.playbackSpeed;
+        state.playPos += dt * (0.78 / timeToPlay(getActiveModel().steps[prevStep])) * state.playbackSpeed;
         const nextStep = Math.floor(state.playPos);
         if (state.playPos >= total) {
           state.playPos = total;
@@ -12902,10 +12926,10 @@ export function initOrigamiStudio() {
 
     const totalAnimSteps = Math.max(1, totalSteps);
     for (let s = 0; s < totalSteps; s++) {
-      const stepMeta = model.displaySteps[s];
+      const stepMeta = model.displaySteps[s], frames = Math.round(framesPerStep * timeToPlay(stepMeta));
       const stepLabel = stepMeta.displayLabel || stepMeta.displayTech || `Step ${s + 1}`;
-      for (let f = 0; f < framesPerStep; f++) {
-        const localT = f / (framesPerStep - 1);
+      for (let f = 0; f < frames; f++) {
+        const localT = f / (frames - 1);
         const globalFrac = (s + localT) / totalAnimSteps;
         const orbitOffset = camMode === 'orbit-spin' ? Math.sin(globalFrac * Math.PI * 2) * 0.34 : 0;
         schedule.push({
@@ -13496,6 +13520,8 @@ export function initOrigamiStudio() {
         if (mouthAtHand()) playMouth(way === 'shut' ? 0 : mouthWayAcross() * (way === 'across' ? 1 : -1));
       } else if (chip.dataset.ctxPleats) {
         if (pleatsAtHand()) playPleats({ as: chip.dataset.ctxPleats });
+      } else if (chip.dataset.ctxPleatOn) {
+        pleatToTheEnd();
       } else if (chip.dataset.ctxBehind) {
         foldLastBehind();
       } else if (chip.dataset.ctxWay !== undefined) {

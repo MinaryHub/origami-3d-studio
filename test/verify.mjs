@@ -2,7 +2,7 @@ import fs from 'fs';
 import { ORIGAMI_CATALOG } from '../src/kinematicModels.js';
 import { compilePlanarTimeline, blowsUp, comesOutOver, sheetsGoneAlong, turnsPage, bodyBehind, sheetsEndingAt, tipOfGrip, compactLayers, computeSnapPoints, computeAngleBisectorTargets, getScaleTicks, analyzeLineFoldSides, compilePlanarStep, foldWithPile, seekPairVariants, createInitialPaper, estimateBendRadius, bendTipOffset, paperAreaBySide, suggestGrabLayer, analyzeGrabPoint, findUnfoldTargetForUV,
   findHeldFace, reachPinchedPaper, limitFoldReach, sheetsLiftedWith, twinGap, sheetsBoundTo, paperPassesThroughItself, coversStandingFlap, stackOrderBroken, listSheetsAt, sheetAndCovers, withoutStep, foldedLast, stepsWithout, stepsWith, sheetsOverlap, isFlatPaper,
-  bodiesAtTip, bodiesBeside, closeStackRules, foldVariants, ridgesOfSheet, wanderingCreases, tipAxis, otherPlies, endOfBox, repeatBehind, flapBehind } from '../src/planarEngine.js';
+  bodiesAtTip, bodiesBeside, closeStackRules, foldVariants, ridgesOfSheet, wanderingCreases, tipAxis, otherPlies, endOfBox, repeatBehind, flapBehind, pleatOn, foldsInTurn } from '../src/planarEngine.js';
 import { localizeModel } from '../src/i18n.js';
 import { GifEncoder, buildGifWorkerSource } from '../src/gifEncoder.js';
 import { analyzeCreasePatternKawasaki, checkFlatFoldable, buildFoldFileObject, parseFoldFileText, hitTestCrease2D } from '../src/origamiAnalysis.js';
@@ -6391,6 +6391,48 @@ console.log('\n=== 78. Pleating by hand: the next strip becomes as wide as the l
   assert(doubt('scar') < doubt('pleat') && doubt('pleat') < doubt('center') && doubt('center') < doubt('wrap'), '78d: what one feels, sees and guesses');
   assert(['en', 'ko'].every(lang => UI_STRINGS[lang].snapPleat && UI_STRINGS[lang].snapWrap), '78d: both have a name');
   console.log('  [OK] The hand feels where the strips behind end');
+}
+
+console.log('\n=== 79. Pleated to the end: the rest of the paper is folded on in one go, always as wide ===');
+{
+  const over = { type: 'flip', axis: 'y' }, fold = (at, more = {}) => ({ type: 'valley', foldDir: 'valley', p1: [-3, at], p2: [3, at], side: -1, angleDeg: 180, layerScope: 'all', ...more });
+  const made = (steps, paper = { width: 2, height: 2 }) => compilePlanarTimeline(paper, steps), pull = { type: 'shape3d', mode: 'pleats', as: 'fan' };
+  const area = (faces) => faces.reduce((sum, f) => sum + polyArea3D(f.pts), 0);
+  /** `k` strips folded by hand, each time turned over or by turns forward and back. */
+  const byHand = (width, k, isTurned) => Array.from({ length: k }, (_, i) => {
+    const at = -1 + width * (i + 1);
+    return isTurned ? [fold(at), over] : [fold(at, i % 2 ? { type: 'mountain', foldDir: 'mountain' } : {})];
+  }).flat();
+  for (const [width, strips] of [[0.4, 5], [0.25, 8], [2 / 7, 7], [0.3, 7], [0.38, 6], [0.385, 5], [0.1, 20]]) for (const isTurned of [true, false]) for (const k of [2, 3]) {
+    const say = `79a: strips of ${width.toFixed(3)}, ${k} by hand${isTurned ? ', turned over each time' : ''}`, steps = byHand(width, k, isTurned), before = made(steps), step = pleatOn(before.finalState);
+    assert(step?.folds.length === strips - 1 - k, `${say}: ${step?.folds.length} to come, ${strips} strips in all`);
+    const whole = made([...steps, step]), { faces } = whole.finalState, ys = faces.flatMap(f => f.pts.map(p => p.y)), long = Math.max(...ys) - Math.min(...ys);
+    assert(!whole.compiledSteps.at(-1).blocked && faces.length === strips && Math.abs(area(faces) - 4) < 1e-6, `${say}: every strip one sheet, no paper lost (${faces.length})`);
+    assert(long < width * 1.27 && long > width - 1e-9, `${say}: all of them over each other (${long.toFixed(3)})`);
+    assert(!stackOrderBroken(faces) && !paperPassesThroughItself(faces) && !pleatOn(whole.finalState), `${say}: lying as paper does, and there is nothing left to fold`);
+    const { evaluate } = whole.compiledSteps.at(-1);
+    for (let t = 0.02; t < 1; t += 0.07) if (paperPassesThroughItself(evaluate(t).faces)) assert(false, `${say}: through itself at ${t.toFixed(2)}`);
+    const opened = made([...steps, step, pull]);
+    assert(!opened.compiledSteps.at(-1).blocked && opened.pleats.isEven && opened.pleats.strips === strips, `${say}: and opens as a fan`);
+  }
+
+  // It counts as one step, but every strip can be opened by itself; then there is one to fold again
+  const steps = byHand(0.25, 2, true), step = pleatOn(made(steps).finalState), one = made([...steps, step, { type: 'unfoldLast' }]);
+  assert(foldsInTurn(step) === 5 && one.activeFoldCount === 6 && pleatOn(one.finalState)?.folds.length === 1, `79b: one strip opened again (${one.activeFoldCount})`);
+  const { evaluate } = made([...steps, step]).compiledSteps.at(-1), lines = [0.01, 0.5, 0.99].map(t => evaluate(t).guides.length);
+  assert(lines.join() === '5,3,1', `79b: the creases still to come are shown (${lines})`);
+  assert(evaluate(0.01).guides.every((g, i, all) => !i || g.type !== all[i - 1].type), '79b: to the back and to the front by turns');
+
+  // From one corner of the square to the other: the strips are as wide, but not as long
+  const across = [{ type: 'rotate', angleDeg: 45 }, fold(-Math.SQRT2 + 0.4), over, fold(-Math.SQRT2 + 0.8), over], rest = pleatOn(made(across).finalState), whole = made([...across, ...(rest ? [rest] : [])]).finalState.faces;
+  assert(rest?.folds.length === 4 && whole.length === 7 && Math.abs(area(whole) - 4) < 1e-6 && !paperPassesThroughItself(whole) && !stackOrderBroken(whole), `79c: from corner to corner (${rest?.folds.length}, ${whole.length})`);
+
+  // Nothing of the kind: one strip only, strips of different widths, paper rolled up, a letter in three, a crease opened again, flaps standing
+  for (const [name, list] of [['blank', []], ['one strip', byHand(0.3, 1, true)], ['different widths', [fold(-0.8), over, fold(-0.4), over]], ['rolled up', [fold(-0.8), fold(-0.6)]],
+    ['a letter in three', [fold(-1 / 3), over, fold(1 / 3), over]], ['opened again', [fold(-0.8), { type: 'unfoldLast' }]], ['a corner', [fold(0, { p1: [-1, 0], p2: [0, -1] })]],
+    ['the last one standing', [fold(-0.75), over, fold(-0.5, { angleDeg: 90 })]]]) assert(!pleatOn(made(list).finalState), `79d: ${name}: nothing to go on with`);
+  assert(['en', 'ko'].every(lang => UI_STRINGS[lang].pleatOn && UI_STRINGS[lang].pleatOnTitle), '79d: the button has a name');
+  console.log('  [OK] The rest is pleated in one go');
 }
 
 console.log(`\nSUMMARY: ${passed} passed, ${failed} failed`);

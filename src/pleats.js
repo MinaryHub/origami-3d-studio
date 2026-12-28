@@ -8,6 +8,8 @@ import { levelOf } from './pockets.js';
 
 /** How far a hand-made crease may be off the straight line it should be. */
 const PLEAT_OFF = 0.012;
+/** What remains at the end of the paper makes a strip of its own if it is wider than this part of one. */
+const PLEAT_REST = 0.25;
 
 /** The strips of a flat paper from the bottom of the stack up, if all its folds across `d` are pleats: { d, q, strips: [{ sheets, from, to }] } or null. */
 function stripsAcross(d, sheets, seams) {
@@ -57,6 +59,46 @@ function stripsAcross(d, sheets, seams) {
   return strips.every(Boolean) ? { d, q, strips } : null;
 }
 
+/** The strips of a flat paper folded to and fro (see stripsAcross), whichever way its pleats run, or null. */
+function pleatedIn(sheets, findJoints) {
+  if (sheets.length < 3 || sheets.some(f => f.pts.some(p => Math.abs(p.z || 0) > 1e-3))) return null;
+  const isOver = sheets.map(f => frontOfSheet(f).n.z < 0), seams = [], tried = [];
+  findJoints(sheets).forEach((runs, i) => runs.forEach((list, j) => {
+    if (j > i) for (const s of list) if (s.len > 1e-3) seams.push({ i, j, ...s, isFold: isOver[i] !== isOver[j] });
+  }));
+  for (const { a, b } of seams.filter(s => s.isFold).sort((s, t) => t.len - s.len)) {
+    let d = norm(sub(b, a));
+    if (d.y < -0.02 || (d.y <= 0.02 && d.x < 0)) d = scale(d, -1); // (away from who sits there, or to the right)
+    if (tried.some(t => Math.abs(cross(t, d).z) < 0.02)) continue;
+    tried.push(d);
+    const found = stripsAcross(d, sheets, seams);
+    if (found) return found;
+  }
+  return null;
+}
+
+/**
+ * Paper that has been pleated from one end, twice or more and always as wide: the folds that go on like that until
+ * nothing is left of it, [{ type, p1, p2, side }], to the back and to the front by turns. The last strip is as wide
+ * as what remains; a mere sliver stays on the one before. Null if there is nothing to go on with.
+ */
+export function pleatsToCome(sheets, findJoints) {
+  const found = pleatedIn(sheets, findJoints);
+  if (!found) return null;
+  const { d, q, strips } = found, N = strips.length, widths = strips.map(s => Math.abs(s.to - s.from));
+  // What is not pleated yet lies at the bottom of the stack or on top of it, and is much wider than the strips
+  const isLow = widths[0] > widths[N - 1], rest = strips[isLow ? 0 : N - 1], pile = isLow ? widths.slice(1) : widths.slice(0, -1).reverse(), width = Math.max(...pile);
+  // (the very first of them may have become narrower)
+  if (Math.min(...pile.slice(0, Math.max(2, pile.length - 1))) < width * 0.92) return null;
+  const [from, to] = isLow ? [rest.to, rest.from] : [rest.from, rest.to], way = Math.sign(to - from), count = Math.ceil(Math.abs(to - from) / width - 1 - PLEAT_REST);
+  if (count < 1 || count > 40) return null;
+  const us = rest.sheets.flatMap(i => sheets[i].pts.map(p => dot(p, d))), ends = [Math.min(...us) - 0.1, Math.max(...us) + 0.1];
+  return Array.from({ length: count }, (_, k) => {
+    const [p1, p2] = ends.map(u => add(scale(d, u), scale(q, from + way * width * (k + 1)))).map(p => [p.x, p.y]);
+    return { type: isLow === (k % 2 === 0) ? 'mountain' : 'valley', p1, p2, side: -way, angleDeg: 180, layerScope: 'all' };
+  });
+}
+
 /** How far each way of opening goes, as the sine of half the angle between two strips: [shut, as a rule, at most]. */
 export const PLEAT_WAYS = { ridges: [0.12, 0.77, 0.97], screen: [0.12, 0.72, 0.95], fan: [0.14, 0.84, 0.84] };
 
@@ -68,23 +110,8 @@ export const PLEAT_WAYS = { ridges: [0.12, 0.77, 0.97], screen: [0.12, 0.72, 0.9
  * afterwards, by a flip, and is to rest on the table then, a screen on its feet.)
  */
 export function pleatsOf(sheets, findJoints) {
-  if (sheets.length < 3 || sheets.some(f => f.pts.some(p => Math.abs(p.z || 0) > 1e-3))) return null;
-  const isOver = sheets.map(f => frontOfSheet(f).n.z < 0), seams = [];
-  findJoints(sheets).forEach((runs, i) => runs.forEach((list, j) => {
-    if (j > i) for (const s of list) if (s.len > 1e-3) seams.push({ i, j, ...s, isFold: isOver[i] !== isOver[j] });
-  }));
-  let found = null;
-  const tried = [];
-  for (const { a, b } of seams.filter(s => s.isFold).sort((s, t) => t.len - s.len)) {
-    let d = norm(sub(b, a));
-    if (d.y < -0.02 || (d.y <= 0.02 && d.x < 0)) d = scale(d, -1); // (away from who sits there, or to the right)
-    if (tried.some(t => Math.abs(cross(t, d).z) < 0.02)) continue;
-    tried.push(d);
-    found = stripsAcross(d, sheets, seams);
-    if (found) break;
-  }
+  const found = pleatedIn(sheets, findJoints);
   if (!found) return null;
-
   const { d, q, strips } = found, N = strips.length, widths = strips.map(s => Math.abs(s.to - s.from)), upTo = [0];
   for (const w of widths) upTo.push(upTo[upTo.length - 1] + w);
   const all = sheets.flatMap(f => f.pts), us = all.map(p => dot(p, d)), offs = all.map(p => dot(p, q));
@@ -165,6 +192,6 @@ export function pleatsOf(sheets, findJoints) {
   };
 
   const inner = widths.slice(1, -1), typical = inner.reduce((sum, w) => sum + w, 0) / inner.length;
-  const isEven = N > 3 && inner.every(w => Math.abs(w / typical - 1) < 0.2) && [widths[0], widths[N - 1]].every(w => w < typical * 1.25 && w > typical * 0.3);
+  const isEven = N > 3 && inner.every(w => Math.abs(w / typical - 1) < 0.2) && [widths[0], widths[N - 1]].every(w => w < typical * (1.02 + PLEAT_REST) && w > typical * (PLEAT_REST - 0.02));
   return { isEven, strips: N, shut, shapeOf, between, at };
 }

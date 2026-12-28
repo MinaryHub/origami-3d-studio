@@ -6,6 +6,7 @@
 import { renderOrigami3D, renderCreasePattern2D, isBoundaryUVEdge, isOnCutUV } from './renderer3d.js';
 import { buildFoldFileObject } from './origamiAnalysis.js';
 import { creasePatternOf, countCreases } from './creasePattern.js';
+import { foldsInTurn } from './planarEngine.js';
 
 function escapeXml(str) {
   return String(str || '')
@@ -396,10 +397,10 @@ export function renderInstructionSheetCanvas(model, evaluateAtPos, options = {})
     } else {
       // Step cell (mid-fold snapshot with guides!)
       const sIdx = i - 1;
-      const stepMeta = steps[sIdx];
-      const frame = evaluateAtPos(sIdx + 0.35);
+      const stepMeta = steps[sIdx], pos = sIdx + 0.35 / foldsInTurn(stepMeta); // (the first of its folds, if it makes several)
+      const frame = evaluateAtPos(pos);
       renderOrigami3D(thumbCtx, thumbCanvas.width, thumbCanvas.height, frame, {
-        camera: viewOf(frame.faces, sIdx + 0.35),
+        camera: viewOf(frame.faces, pos),
         frontColor,
         backColor,
         paperPattern,
