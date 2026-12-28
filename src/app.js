@@ -6196,41 +6196,51 @@ export function initOrigamiStudio() {
         return all;
       };
       /**
-       * Held by its edge a flap can be turned over like the page of a book, on a ridge it hangs on. Led on beyond that place it
-       * goes no farther, nor takes anything else along: `over` is where the spot in the hand comes to lie then; `isAhead`: the
-       * hand is on the way there with an edge that lies alongside the ridge.
+       * A flap can be turned over like the page of a book, on a ridge it hangs on. A hand that goes on beyond that place leaves
+       * it there: `over` is where the spot in the hand comes to lie then. `isAhead`: the hand is on the way there with an edge
+       * that lies alongside the ridge.
        */
       const pageInHand = () => {
-        const { dragHeldEdge: edge, dragSheets: had, dragLegs: legs } = state;
-        if (!state.dragByEdge || !edge?.a || !heldUV || picked || tilt || slid || state.dragAltFree || ending?.length) return {};
-        const goal = sub(tip, scale(fold.u, fold.radius * 2)), out = sub(goal, tip), sheet = String(heldUV), e = norm(sub(edge.b, edge.a));
+        const { dragByEdge: byEdge, dragHeldEdge: edge, dragSheets: had, dragLegs: legs } = state, all = state.dragTook?.all || had, sheets = byEdge ? '' : [had, all].join('|');
+        if (!heldUV || picked || tilt || slid || state.dragAltFree || ending?.length || (byEdge && !edge?.a)) return {};
+        const goal = sub(tip, scale(fold.u, fold.radius * 2)), out = sub(goal, tip), sheet = String(heldUV), e = byEdge && norm(sub(edge.b, edge.a));
         if (!state.dragPages || Object.entries({ S, base, sheet, legs }).some(([what, now]) => state.dragPages[what] !== now)) state.dragPages = { S, base, sheet, legs, ridges: ridgesOfSheet(base.faces, heldUV) };
         const turnsOn = (landing) => {
           const line = creaseTo(landing), build = () => plainStep(buildAt(line, line.radius).step);
+          const goesOver = (sheets) => {
+            state.dragSheets = sheets;
+            const step = build();
+            if (reachPinchedPaper(base, step, tip, landing, sheetNormal).limited) return false;
+            const { blocked, movingBase } = compilePlanarStep(base, step);
+            return !blocked && turnsPage(base, step, movingBase);
+          };
           state.dragSheets = null;
-          state.dragSheets = inFingers(sheetsLiftedWith(base, build(), tip, line.u, liftedEarly, { byEdge: true, also: legs?.also }));
-          const step = build();
+          // (a corner takes along what has come up with it, an edge what hangs on it that way)
+          const isPage = byEdge ? goesOver(inFingers(sheetsLiftedWith(base, build(), tip, line.u, liftedEarly, { byEdge, also: legs?.also }))) : [had, all].some(goesOver);
           state.dragSheets = had;
-          if (reachPinchedPaper(base, step, tip, landing, sheetNormal).limited) return false;
-          const { blocked, movingBase } = compilePlanarStep(base, step);
-          return !blocked && turnsPage(base, step, movingBase);
+          return isPage;
         };
         let found = null, least = Infinity, isAhead = false;
         for (const ridge of state.dragPages.ridges) {
           const { a, d } = ridge, w = sub(a, tip), way = scale(sub(w, scale(d, dot(w, d))), 2), len = Math.hypot(way.x, way.y), landing = add(tip, way), gap = dist(landing, goal);
-          const along = dot(out, way) / (len * Math.hypot(out.x, out.y));
-          if (len < leastWay || along < 0.5) continue;
-          // (the edge as it lies then, and how far the hand is on the other side of it)
-          const there = sub(scale(d, 2 * dot(d, e)), e), n = v3(-there.y, there.x, 0), beyond = dot(sub(goal, landing), n) * Math.sign(dot(way, n)) * landScale;
-          if (beyond < 3 ? along < 0.9 || Math.abs(dot(d, e)) < 0.9 : gap >= least) continue;
-          if (!(ridge.isPage ??= turnsOn(landing))) continue;
-          if (beyond < 3) isAhead = true;
+          const on = dot(out, way) / len;
+          if (len < leastWay || on < 0.5 * Math.hypot(out.x, out.y)) continue;
+          // How far is the hand beyond it, that is on the other side of the edge as it lies then?
+          let beyond = on - len;
+          if (byEdge) {
+            const there = sub(scale(d, 2 * dot(d, e)), e), n = v3(-there.y, there.x, 0);
+            beyond = dot(sub(goal, landing), n) * Math.sign(dot(way, n));
+          } else if (Math.sqrt(Math.max(0, dot(out, out) - on * on)) > Math.max(beyond, 24 / landScale)) continue;
+          if (beyond * landScale < 3 ? !byEdge || on < 0.9 * Math.hypot(out.x, out.y) || Math.abs(dot(d, e)) < 0.9 : gap >= least) continue;
+          if (ridge.sheets !== sheets) Object.assign(ridge, { isPage: turnsOn(landing), sheets });
+          if (!ridge.isPage) continue;
+          if (beyond * landScale < 3) isAhead = true;
           else [found, least] = [landing, gap];
         }
         const at = found && projectPoint(worldToCamera(found, lastCam), w, h);
         return { over: at && { landing: found, sx: at.x, sy: at.y, isPage: true }, isAhead };
       };
-      const page = isOver || state.settle?.kind === 'lower' ? {} : pageInHand();
+      const page = isOver || !state.dragByEdge || state.settle?.kind === 'lower' ? {} : pageInHand();
       if (page.over) {
         settleBeside(page.over);
         return;
@@ -6390,7 +6400,7 @@ export function initOrigamiStudio() {
             followFinger();
             return;
           }
-          const arrived = !state.dragAltFree && !slid && !tilt ? besideTaut(got.landing) : null;
+          const arrived = !state.dragAltFree && !slid && !tilt ? besideTaut(got.landing) || (isOver || state.dragByEdge ? null : pageInHand().over) : null;
           if (arrived) {
             settleBeside(arrived);
             return;
