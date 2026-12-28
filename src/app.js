@@ -36,7 +36,7 @@ import {
 import {
   HAND_HOME_PITCH, findPaperEdgeGrab, restingEdgeGrab, coverTest, showsBeside, paperAngleAt, goesOnBehind, collectFlatPaperLines, endsBehind, pleatEnds, isPleatedAlong, computeHandAlignTargets, edgesMeetingAt, marksAcross, materialPointAt,
   materialUVOnFace, mirroredSpot, shapeBetween, sampleMaterialPath, projectHandPath, closestOnHandPath, handPathSag, resolveHingeRelease, trackStillness, asksWhereStill, standsAbove, staysUp, HAND_STAND_MS, HAND_BACK_REST_MS, HAND_BACK_STOP_MS, HAND_BACK_STAND_MS, shareOfSwing, trackCarry, carriesOver,
-  snapStandingAngle, snapDoubt, cleanPullTolerance, createCreaseRub, advanceCreaseRub, rubbedSpans, isRubMotion, resolveTurnRelease, flickOver, pushOver,
+  snapStandingAngle, snapDoubt, cleanPullTolerance, createCreaseRub, advanceCreaseRub, rubbedSpans, isRubMotion, resolveTurnRelease, flickOver, pushOver, tookAim,
   deskVisibility, paperOutlineAngles, settleSpin, landingsAhead, layOnTable, trackHandRest, middlesAlong, halvingSpots, landingsOnMiddle, halfBeside,
   handAngleBetween, askewOfSwing, widthAt, ridgeOnPaper, middleLineAlong, thirdLineAlong, cornerHalves, wholeEdgeLandings, slantLandings, twinCreases, twinsOnSheet, sampleHandFrames, trackSpotPath, pickCarryCorner, wayOfCorner,
   outwardPath, carriedFraction, trackHandSwing, withoutDrift, swingRouteGap, swingUnderHand, endUnderHand, readFlapPull, trackFlapOpening, HAND_OPEN_REST_MS, hingeOfArc, liesAlike, pullsOffPaper, pullsTipAside, takesHingeAlong, isWithinPile, slideReach,
@@ -9541,21 +9541,21 @@ export function initOrigamiStudio() {
   /**
    * A hand in a hurry folds as well: it took the paper by its rim, or a flap by its end, and brought it just to its place.
    * If it had stopped before it let go (`stopped`), any flap that has begun to open counts, any fold in line with something
-   * and whatever was folded from the rim.
+   * and whatever was folded from the rim. But nobody takes aim in no time: a short push from amid the paper turns it over.
    */
   function landsInFlight(w, h, stopped = false) {
-    const { dragStart: S, dragPointer: at, dragTaken: took } = state, reach = handGrabReach();
-    if (!at || !took || (!stopped && Math.hypot(took.dx, took.dy) > (state.dragByEdge ? reach.edge : reach.corner))) return false;
+    const { dragStart: S, dragPointer: at, dragTaken: took } = state, reach = handGrabReach(), aims = stopped && tookAim(handTrail);
+    if (!at || !took || (!aims && !(stopped && state.dragIsUnfold) && Math.hypot(took.dx, took.dy) > (state.dragByEdge ? reach.edge : reach.corner))) return false;
     const isAmidPaper = (r) => Array.from({ length: 12 }, (_, i) => (i * Math.PI) / 6).every(a => isPointOnPaper(v3(S.x + r * Math.cos(a), S.y + r * Math.sin(a), 0)));
     if (!stopped && state.dragInside && isAmidPaper(reach.corner / took.scale)) return false; // (a flap by its face, which lies at the rim)
     if (state.dragReopened && !state.dragSlid && state.dragCancelZone) return true; // (it lies open, the hand flew on past that place)
     // (a tip on its way over goes over; an edge or a face is where a hand that turns the sheet may come down as well)
     if (state.dragIsUnfold) return (state.dragHingeActive ? 1 - state.dragProgress : state.dragProgress) > (stopped ? 0.3 : state.dragInside ? 0.9 : state.dragByEdge ? 0.74 : 0.5);
     const isInner = isAmidPaper(0.04);
-    if (!stopped && (state.dragInside || isInner)) return false;
+    if (!aims && (state.dragInside || isInner)) return false;
     state.dragPace = 0; // (let go, the paper finds its place)
     updateDirectDragFold(at.x, at.y, w, h);
-    return (state.dragSnapped || (stopped && !isInner)) && !!state.dragPlaced && !state.dragIsUnfold && !state.dragSlid; // (nobody puts a fold right in a hurry)
+    return (state.dragSnapped || (aims && !isInner)) && !!state.dragPlaced && !state.dragIsUnfold && !state.dragSlid; // (nobody puts a fold right in a hurry)
   }
 
   /** The hand did not mean to fold: what it had lifted falls back. */

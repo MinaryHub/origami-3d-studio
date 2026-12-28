@@ -1559,6 +1559,21 @@ export function flickOver(trail, now) {
   return Math.abs(vx) > 0.75 && Math.abs(vx) > Math.abs(vy) * 1.4 && vx * (to.x - from.x) > 0 ? vx : 0;
 }
 
+/** No fold is made in less time than that: who takes aim is under way for longer. */
+export const HAND_AIM_MS = 260;
+
+/** From when to when did the hand really move, without the time it lay still before and after? */
+function underWay(trail) {
+  const from = trail[0], to = trail[trail.length - 1], away = (p, q) => Math.hypot(p.x - q.x, p.y - q.y) > 4;
+  return { start: trail[Math.max(0, trail.findIndex(q => away(q, from)) - 1)].t, end: trail.find(q => !away(q, to)).t };
+}
+
+/** Did the hand take its time on the way? */
+export function tookAim(trail) {
+  const { start, end } = underWay(trail);
+  return end - start > HAND_AIM_MS;
+}
+
 /**
  * A flick that came to a stop before the hand let go, as most do with a mouse: one short push, far and
  * straight to the side. Somebody may also fold in such a hurry: only ask when the paper found no place to go.
@@ -1567,10 +1582,10 @@ export function flickOver(trail, now) {
 export function pushOver(trail, now) {
   const from = trail[0], to = trail[trail.length - 1];
   if (!from || now - from.t > 380 || now - to.t > 120) return 0;
-  const dx = to.x - from.x, away = (p, q) => Math.hypot(p.x - q.x, p.y - q.y) > 4;
+  const dx = to.x - from.x, way = Math.sign(dx);
   if (Math.abs(dx) < 80 || Math.abs(to.y - from.y) > Math.abs(dx) * 0.36) return 0;
-  const start = trail[Math.max(0, trail.findIndex(q => away(q, from)) - 1)], end = trail.find(q => !away(q, to)), way = Math.sign(dx);
-  return Math.abs(dx) / Math.max(16, end.t - start.t) > 0.42 && trail.every((q, i) => !i || (q.x - trail[i - 1].x) * way > -3) ? way : 0;
+  const { start, end } = underWay(trail);
+  return Math.abs(dx) / Math.max(16, end - start) > 0.42 && trail.every((q, i) => !i || (q.x - trail[i - 1].x) * way > -3) ? way : 0;
 }
 
 /**

@@ -31,7 +31,7 @@ import {
   trackHandRest, thirdLineAlong, middlesAlong, cornerHalves, slantLandings, mirrorLines, halvingSpots, landingsOnMiddle, halfBeside, twinCreases, slideReach, swingUnderHand,
   layOnTable, twinsOnSheet, hingeOfArc, endUnderHand, withoutDrift, wayOfCorner, askewOfSwing, widthAt,
   trackStillness, asksWhereStill, standsAbove, HAND_BACK_REST_MS, HAND_BACK_STAY_MS, HAND_BACK_STOP_MS, HAND_BACK_SURE_MS, HAND_BACK_STAND_MS, HAND_STAND_MS, wholeEdgeLandings, showsBeside,
-  paperAngleAt, goesOnBehind, pushOver
+  paperAngleAt, goesOnBehind, pushOver, tookAim
 } from '../src/handFold.js';
 import { UI_STRINGS } from '../src/i18n.js';
 
@@ -5581,6 +5581,14 @@ console.log('\nTest Group 66: What the Hand Means, Read From Where and How It Pu
   };
   assert(push(100, 200) === 1 && push(-150, 250) === -1 && push(180, 220, { rest: 60 }) === 1, '66a: a short straight push turns the sheet over');
   assert(!push(70, 150) && !push(260, 420) && !push(150, 250, { dy: 80 }) && !push(150, 250, { back: 12 }) && !push(150, 200, { rest: 150 }), '66a: not a small one, a slow one, one that goes down as well, that comes back or that waits');
+
+  // Did it take aim? The time it lay still before and after does not count
+  const path = (ms, { before = 0, after = 0, dx = 150 } = {}) => {
+    const n = 16, way = Array.from({ length: n + 1 }, (_, i) => { const t = i / n; return { x: 200 + dx * t * t * (3 - 2 * t), y: 300, t: 1000 + before + ms * t }; });
+    return [...(before ? [{ x: 200, y: 300, t: 1000 }, { x: 201, y: 301, t: 1000 + before / 2 }] : []), ...way, ...(after ? [{ x: 200 + dx + 1, y: 300, t: way.at(-1).t + after }] : [])];
+  };
+  assert([150, 200, 250].every(ms => !tookAim(path(ms)) && !tookAim(path(ms, { before: 120 })) && !tookAim(path(ms, { after: 90 }))), '66a: a push done in no time turns the sheet over, even if the finger rests before and after');
+  assert([380, 500, 900].every(ms => tookAim(path(ms)) && tookAim(path(ms, { before: 100, after: 80 }))) && !tookAim([{ x: 0, y: 0, t: 0 }]), '66a: a fold takes longer');
 
   // How much paper lies around a corner, and whether it goes on behind the hand
   const square = { width: 2, height: 2 }, sheet = createInitialPaper(2, 2).faces;
