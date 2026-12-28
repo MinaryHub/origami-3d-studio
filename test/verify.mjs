@@ -2,7 +2,7 @@ import fs from 'fs';
 import { ORIGAMI_CATALOG } from '../src/kinematicModels.js';
 import { compilePlanarTimeline, blowsUp, comesOutOver, sheetsGoneAlong, turnsPage, bodyBehind, sheetsEndingAt, tipOfGrip, compactLayers, computeSnapPoints, computeAngleBisectorTargets, getScaleTicks, analyzeLineFoldSides, compilePlanarStep, foldWithPile, seekPairVariants, createInitialPaper, estimateBendRadius, bendTipOffset, paperAreaBySide, suggestGrabLayer, analyzeGrabPoint, findUnfoldTargetForUV,
   findHeldFace, reachPinchedPaper, limitFoldReach, sheetsLiftedWith, twinGap, sheetsBoundTo, paperPassesThroughItself, coversStandingFlap, stackOrderBroken, listSheetsAt, sheetAndCovers, withoutStep, foldedLast, stepsWithout, stepsWith, asSavedThen, sheetsOverlap, isFlatPaper,
-  bodiesAtTip, bodiesBeside, closeStackRules, foldVariants, ridgesOfSheet, sheetsOverRidge, wanderingCreases, tipAxis, otherPlies, endOfBox, repeatBehind, flapBehind, pleatOn, foldsInTurn } from '../src/planarEngine.js';
+  bodiesAtTip, bodiesBeside, piecesOf, closeStackRules, foldVariants, ridgesOfSheet, sheetsOverRidge, wanderingCreases, tipAxis, otherPlies, endOfBox, repeatBehind, flapBehind, pleatOn, foldsInTurn } from '../src/planarEngine.js';
 import { localizeModel } from '../src/i18n.js';
 import { GifEncoder, buildGifWorkerSource } from '../src/gifEncoder.js';
 import { analyzeCreasePatternKawasaki, checkFlatFoldable, buildFoldFileObject, parseFoldFileText, hitTestCrease2D } from '../src/origamiAnalysis.js';
@@ -15,7 +15,7 @@ import {
 import { squeezeJs, squeezeCss } from '../tools/squeeze.js';
 import { createPaperAudio } from '../src/paperAudio.js';
 import { squeezeText, unsqueezeText } from '../src/shortLink.js';
-import { ledOut, outlinesOf, seamsOf, snipAlong, strokeMeant } from '../src/scissors.js';
+import { ledOut, outlinesOf, runOn, seamsOf, snipAlong, strokeMeant } from '../src/scissors.js';
 import { buildCreasePatternSvg, renderInstructionSheetCanvas, isCreasedOnly, sheetMoment, pagesOfSheet, closeUp, sizeInWords } from '../src/studioExporters.js';
 import { evenness } from '../src/bag.js';
 import { outcomeOf, picturesOfWays } from '../src/foldPictures.js';
@@ -33,7 +33,7 @@ import {
   endsBehind, pleatEnds, isPleatedAlong, middleLineAlong, computeHandAlignTargets, snapStandingAngle, staysUp, resolveHingeRelease, createCreaseRub,
   advanceCreaseRub, rubbedSpans, ridgeOnPaper, isRubMotion, HAND_HOME_PITCH, resolveTurnRelease, flickOver, letGoOnTheWay, deskVisibility,
   swingRouteGap, trackFlapOpening, HAND_OPEN_REST_MS, trackCarry, carriesOver, shareOfSwing, liesAlike, readFlapPull, coverTest, edgesMeetingAt, marksAcross,
-  pullsOffPaper, isDrawnAside, pullsTipAside, takesHingeAlong, isWithinPile, landingsAhead, snapDoubt, cleanPullTolerance, paperOutlineAngles, settleSpin,
+  pullsOffPaper, beyondPage, isDrawnAside, pullsTipAside, takesHingeAlong, isWithinPile, landingsAhead, snapDoubt, cleanPullTolerance, paperOutlineAngles, settleSpin,
   trackHandRest, thirdLineAlong, middlesAlong, cornerHalves, slantLandings, mirrorLines, halvingSpots, landingsOnMiddle, halfBeside, twinCreases, slideReach, swingUnderHand,
   layOnTable, twinsOnSheet, hingeOfArc, endUnderHand, withoutDrift, wayOfCorner, askewOfSwing, widthAt,
   trackStillness, thinkAgain, HAND_AGAIN_MS, asksWhereStill, standsAbove, HAND_BACK_REST_MS, HAND_BACK_STAY_MS, HAND_BACK_STOP_MS, HAND_BACK_SURE_MS, HAND_BACK_STAND_MS, HAND_STAND_MS, wholeEdgeLandings, showsBeside,
@@ -7195,6 +7195,148 @@ console.log('--- Testing 90: Paper in half, and in half again ---');
     assert(!compilePlanarStep(tl.finalState, { type: 'shape3d', mode: 'pleats', as: 'ridges' }).blocked, '94b: … and they open like a fan');
   }
   console.log('  [OK] Ready shapes show what comes out, eight pleats are eight equal ones');
+}
+
+{
+  // 95. Cut paper comes in several pieces: nobody sees or feels where they meet
+  const FULL = { side: 1, angleDeg: 180, layerScope: 'all' }, notch = { type: 'cut', lines: [[[-0.3, 1.1], [0.05, 0.35], [0.4, 1.1]]] };
+  const bow = { type: 'cut', lines: [[[-1.1, -0.5], [-0.85, -0.49], [-0.82, -0.6], [-0.88, -0.71], [-1.1, -0.7]]] };
+  const notched = compilePlanarTimeline({ width: 2, height: 2 }, [notch, bow]).finalState, wholes = outlinesOf(notched.faces, notched.creases);
+  const isCorner = (p) => wholes.some(({ pts }) => pts.some(q => Math.hypot(p.x - q.x, p.y - q.y) < 1e-6));
+  assert(notched.faces.length > 2 && wholes.length === 1, `95a: one sheet in several pieces (${notched.faces.length}, ${wholes.length})`);
+  const lines = collectFlatPaperLines(notched.faces, { viewSign: 1 });
+  assert(lines.length >= 6 && lines.every(({ a, b, interior }) => !interior && isCorner(a) && isCorner(b)), `95a: only its rims are lines for the hand (${lines.length}, ${lines.filter(l => l.interior).length} inside)`);
+  // 95b. A piece of a rim stands for all of it, but not for what goes on beyond a notch
+  const rims = notched.faces.flatMap((f, i) => f.pts.flatMap((a, e) => (seamsOf(notched.faces, notched.creases)[i][e] ? [] : [{ f, e, a, b: f.pts[(e + 1) % f.pts.length] }]))), whole = rims.map(({ f, e, a, b }) => ({ a, b, all: runOn(notched.faces, f, e) }));
+  assert(whole.every(({ all }) => isCorner(all.a) && isCorner(all.b)) && whole.some(({ a, b, all }) => Math.hypot(all.b.x - all.a.x, all.b.y - all.a.y) > Math.hypot(b.x - a.x, b.y - a.y) + 0.05), '95b: every piece of a rim leads from corner to corner');
+  assert(whole.filter(({ all }) => Math.abs(all.a.y - 1) < 1e-6 && Math.abs(all.b.y - 1) < 1e-6).every(({ all }) => Math.abs(all.a.x - all.b.x) < 0.8), '95b: … and not over the notch');
+  const creased = compilePlanarTimeline({ width: 2, height: 2 }, [{ type: 'precrease', p1: [0.6, -1.1], p2: [0.6, 1.1], side: 1, angleDeg: 180 }, notch]).finalState.faces, top = creased.flatMap(f => f.pts.map((a, e) => ({ a, b: f.pts[(e + 1) % f.pts.length], f, e }))).filter(({ a, b }) => Math.abs(a.y - 1) + Math.abs(b.y - 1) < 1e-6);
+  assert(top.some(({ f, e }) => { const { a, b } = runOn(creased, f, e); return Math.abs(Math.max(a.x, b.x) - 1) < 1e-6 && Math.abs(Math.min(a.x, b.x) - 0.6) < 1e-6; }), '95b: … nor over an old crease');
+  // 95c. Marks to fold through are corners, too
+  const legs = edgesMeetingAt(notched.faces, { x: 1, y: -1 }), marks = marksAcross(notched.faces, { x: 1, y: -1 }).flatMap(({ a, b }) => [a, b]);
+  assert(legs.length === 2 && legs.every(({ a, b }) => isCorner(a) && isCorner(b)), `95c: two rims meet in a corner (${legs.length})`);
+  assert(marks.length >= 2 && marks.every(isCorner), `95c: no marks where only pieces meet (${marks.filter(p => !isCorner(p)).length} of ${marks.length})`);
+  // 95d. A folded and cut sheet: no ridge is painted between two pieces of one sheet, and no crease beside the ridge it is
+  const doily = compilePlanarTimeline({ width: 2, height: 2 }, [{ ...FULL, type: 'valley', p1: [1.1, 1.1], p2: [-1.1, -1.1] }, { ...FULL, type: 'valley', p1: [-1.1, 1.1], p2: [1.1, -1.1] }, { ...FULL, type: 'valley', p1: [-1.2, 0], p2: [0.2, 0] },
+    { type: 'cut', lines: [[[-0.733, 0.055], [-0.621, -0.19], [-0.484, 0.025]]] }, { type: 'cut', lines: [[[-1, -0.5], [-0.854, -0.493], [-0.829, -0.575], [-0.836, -0.652], [-0.876, -0.715], [-1.029, -0.705]]] }]).finalState;
+  let ink = '', path = [], shadows = 0;
+  const scars = [], pen = new Proxy(makeMockCtx(), {
+    get: (t, key) => (key === 'beginPath' ? () => { path = []; } : key === 'moveTo' || key === 'lineTo' ? (x, y) => path.push([x, y]) : key === 'stroke' ? () => { if (/^rgba\(52, 34, 20/.test(ink)) scars.push(path); } : t[key]),
+    set: (t, key, v) => { if (key === 'strokeStyle') ink = String(v); if (key === 'shadowColor' && v === 'rgba(42, 28, 16, 0.22)') shadows++; t[key] = v; return true; },
+  });
+  const { paperItems } = renderOrigami3D(pen, 900, 650, { ...doily, guides: [] }, { camera: { yaw: 0, pitch: -0.4, distance: 4.6, target: { x: -0.5, y: -0.4, z: 0 } }, desk: { half: 1.6, alpha: 1 } });
+  const layers = new Set(doily.faces.map(f => f.layer)).size, sheets = new Set(paperItems.map(it => it.sheetBox).filter(Boolean)).size;
+  assert(layers === 8 && sheets === 8 && paperItems.length > 40, `95d: eight sheets, all of them in pieces (${layers}, ${sheets}, ${paperItems.length})`);
+  assert(shadows === layers - 1, `95d: each sheet casts one shadow on the one beneath it, none of its pieces one on the next (${shadows})`);
+  assert(scars.length === 0, `95d: where all creases are ridges no other line is drawn (${scars.length})`);
+  console.log('  [OK] Where the pieces of cut paper meet there is nothing to see, to feel or to fold along');
+}
+
+{
+  // 96. Cut paper is folded on like any other: a sheet is a sheet, however many pieces a cut has left it in
+  const near = (a, b, tol = 1e-6) => Math.abs(a - b) < tol, paper = { width: 2, height: 2 }, FOLD = { type: 'valley', side: 1, angleDeg: 180, layerScope: 'all' };
+  const hole = (x, y, r = 0.03) => ({ type: 'cut', lines: [[[x, y + r], [x + r, y + 0.0028], [x - 0.0064, y - r], [x - r, y], [x, y + r]]] });
+  const areaOf = (faces) => faces.reduce((sum, f) => sum + polyArea3D(f.pts), 0);
+  /** Does the paper of A lie in B where it lies in A? (looked at in the inside of all the faces of A) */
+  const goneAstray = (A, B) => Math.max(...A.faces.flatMap((f) => {
+    const c = f.uvs.reduce((s, q) => ({ u: s.u + q.u / f.uvs.length, v: s.v + q.v / f.uvs.length }), { u: 0, v: 0 });
+    return f.uvs.map((q) => { const at = { u: c.u + (q.u - c.u) * 0.7, v: c.v + (q.v - c.v) * 0.7 }, [p, r] = [A, B].map(s => materialPointAt(s.faces, at)); return p && r ? dist(p, r) : 0; });
+  }));
+  // 96a. A cushion with a hole through it, folded over in the middle: no paper is said to pass through paper, and all of it goes over
+  const cushion = [[[-1, 0], [0, 1]], [[0, 1], [1, 0]], [[1, 0], [0, -1]], [[0, -1], [-1, 0]]].map(([p1, p2]) => ({ ...FOLD, p1, p2 }));
+  const over = { ...FOLD, layerScope: 'top', targetLayer: 0.5, p1: [-0.5, 0.5], p2: [1.5, -1.5], heldUV: [0.995, 0.49] };
+  const pillow = compilePlanarTimeline(paper, [...cushion, hole(-0.3, 0.3)]).finalState, turned = compilePlanarStep(pillow, over);
+  assert(pillow.faces.length > 5 && !turned.blocked, `96a: folded over (${pillow.faces.length} pieces, '${turned.blocked}')`);
+  assert(near(areaOf(turned.endState.faces), areaOf(pillow.faces)), '96a: nothing is lost');
+  const [plainOver, holedOver] = [[...cushion, over], [...cushion, hole(-0.3, 0.3), over]].map(steps => compilePlanarTimeline(paper, steps).finalState);
+  assert(goneAstray(plainOver, holedOver) < 1e-6, `96a: … just as without the hole (${goneAstray(plainOver, holedOver).toFixed(3)})`);
+  // 96b. The ready bases and the models of the library come out the same if a hole is cut on the way
+  for (const [id, before, at] of [['tech-squash', 0, [0.79, 0.68]], ['model-boat', 1, [-0.18, -0.24]], ['model-boat', 0, [0.45, 0.48]], ['model-crane', 2, [-0.37, -0.29]], ['tech-rabbit-ear', 1, [0.3, 0.2]], ['tech-tuck', 0, [0.81, -0.7]]]) {
+    const { steps, paper: own } = ORIGAMI_CATALOG.find(m => m.id === id), sheet = own || paper, later = steps.slice(before).map(s => (s.targetFoldId >= before ? { ...s, targetFoldId: s.targetFoldId + 1 } : s));
+    const [plain, holed] = [steps, [...steps.slice(0, before), hole(...at, 0.02), ...later]].map(list => compilePlanarTimeline(sheet, list));
+    assert(!holed.compiledSteps[before].blocked && holed.finalState.faces.length > plain.finalState.faces.length, `96b: there is a hole in ${id}`);
+    const off = holed.compiledSteps.slice(before + 1).map((c, k) => ((c.blocked || '') !== (plain.compiledSteps[before + k].blocked || '') ? 9 : goneAstray(plain.compiledSteps[before + k].endState, c.endState)));
+    assert(off.length === steps.length - before && off.every(d => d < 0.02), `96b: ${id} is folded on as without it (${off.map(d => d.toFixed(2)).join(' ')})`);
+  }
+  // 96c. What comes up with the pinched corner is told sheet by sheet, and the second ply of doubled paper is found
+  const twice = [{ ...FOLD, p1: [-1, 0], p2: [1, 0] }, { ...FOLD, p1: [0, -1], p2: [0, 1] }], [quarter, holedQuarter] = [twice, [...twice, hole(-0.45, 0.52)]].map(steps => compilePlanarTimeline(paper, steps).finalState);
+  const corner = quarter.faces.flatMap(f => f.pts).reduce((m, p) => (Math.hypot(p.x, p.y) > Math.hypot(m.x, m.y) + 1e-9 ? p : m)), top = (faces) => faces.reduce((m, f) => (f.layer > m.layer + 1e-6 ? f : m));
+  const plies = [quarter, holedQuarter].map(({ faces }) => { const more = otherPlies({ faces }, piecesOf(faces, top(faces)).map(f => faces.indexOf(f))); return new Set(more.map(i => faces[i].layer)).size; });
+  assert(plies[0] === 1 && plies[1] === 1, `96c: as many plies with a hole as without (${plies.join(', ')})`);
+  const said = [quarter, holedQuarter].map(({ faces, ...rest }) => { const f = top(faces), i = f.pts.findIndex(p => Math.hypot(p.x - corner.x, p.y - corner.y) < 1e-6), q = (faces.find(g => g.layer === f.layer && g.pts.some(p => Math.hypot(p.x - corner.x, p.y - corner.y) < 1e-6)) || f);
+    const at = q.uvs[Math.max(0, q.pts.findIndex(p => Math.hypot(p.x - corner.x, p.y - corner.y) < 1e-6))], c = q.uvs.reduce((s, r) => ({ u: s.u + r.u / q.uvs.length, v: s.v + r.v / q.uvs.length }), { u: 0, v: 0 });
+    const n = norm(v3(-corner.x, -corner.y, 0)), foot = scale(v3(corner.x, corner.y, 0), 0.6); const uv = [at.u + (c.u - at.u) * 0.03, at.v + (c.v - at.v) * 0.03];
+    return (sheetsLiftedWith({ faces, ...rest }, { type: 'valley', layerScope: 'top', side: 1, angleDeg: 180, p1: [foot.x - n.y, foot.y + n.x], p2: [foot.x + n.y, foot.y - n.x], heldUV: uv }, v3(corner.x, corner.y, 0), n, 0.3) || []).length; });
+  assert(said[0] === said[1], `96c: one spot for each sheet in the hand (${said.join(', ')})`);
+  // 96d. Two pieces of a sheet always know each other, however round the numbers are
+  let seams = 0, known = 0;
+  for (let k = 0; k < 40; k++) {
+    const [x, y] = [-0.6 + (k % 8) * 0.17, -0.5 + Math.floor(k / 8) * 0.23].map(v => +v.toFixed(2)), { faces, creases } = compilePlanarTimeline(paper, [{ type: 'cut', lines: [[[x, y], [x + 0.1, y], [x + 0.1, y + 0.1], [x, y + 0.1], [x, y]]] }]).finalState;
+    const rows = seamsOf(faces, creases);
+    faces.forEach((f, i) => f.pts.forEach((p, e) => { const m = lerp3(p, f.pts[(e + 1) % f.pts.length], 0.5); if (!faces.some((g, j) => j !== i && g.pts.some((q, s) => dist(lerp3(q, g.pts[(s + 1) % g.pts.length], 0.5), m) < 1e-9))) return; seams++; known += rows[i][e] ? 1 : 0; }));
+  }
+  assert(seams > 200 && known === seams, `96d: all seams are known (${known} of ${seams})`);
+  // 96e. An edge that is pulled over a ridge like the page of a book, aslant or straight, always knows how far it is
+  const ridge = v3(0, 1, 0), way = v3(-0.8, 0, 0), square = v3(1, 0, 0), along = v3(0, 1, 0);
+  assert(near(beyondPage(v3(-1, 0.02, 0), way, { d: ridge, e: square, room: 0.05 }), 0.2) && beyondPage(v3(-1, 0.4, 0), way, { d: ridge, e: square, room: 0.05 }) === null, '96e: an edge square to the ridge goes with the spot in the hand');
+  assert([-1e-9, 0, 1e-9].map(t => beyondPage(v3(-0.9, 0.3, 0), way, { d: ridge, e: norm(v3(1, t, 0)), room: 0.05 })).every(b => b === null), "96e: a hair's breadth does not decide");
+  assert(near(beyondPage(v3(-1, 0.5, 0), way, { d: ridge, e: along, room: 0.05 }), 0.2), '96e: one alongside it goes over as a whole');
+  // 96f. While a corner still springs up a little, the pieces of the sheet beneath are painted one right after the other: no light line shows between them
+  const whole = { side: 1, layerScope: 'all', angleDeg: 180 }, springy = compilePlanarTimeline({ width: 2, height: 2 }, [{ ...whole, type: 'valley', p1: [-1.2, 0], p2: [1.2, 0] }, { type: 'cut', lines: [[[-0.62, -0.33], [-0.5, -0.47], [-0.6, -0.62], [-0.75, -0.5], [-0.62, -0.33]]] },
+    { ...whole, type: 'valley', p1: [-0.5, 0], p2: [-1, -0.5], side: -1 }]).evaluate(2, 0.947, { progress: 0.947 });
+  const lit = renderOrigami3D(makeMockCtx(), 900, 650, { ...springy, guides: [] }, { camera: { yaw: 0, pitch: -0.4, distance: 4.6, target: { x: 0, y: -0.4, z: 0 } }, desk: { half: 1.6, alpha: 1 } }).paperItems;
+  const changes = lit.filter((it, i) => it.sheetBox && it.sheetBox !== lit[i - 1]?.sheetBox).length, boxes = new Set(lit.map(it => it.sheetBox).filter(Boolean)).size;
+  assert(boxes > 1 && changes === boxes, `96f: the pieces of a sheet are painted as one (${boxes} sheets in ${changes} runs)`);
+  console.log('  [OK] Paper with holes and notches is folded on like any other');
+}
+
+{
+  // 97. Drawing a line on cut paper: what the line clicks to are the rims one sees, never the seams between the pieces
+  const near = (a, b, tol = 1e-6) => Math.abs(a - b) < tol, all = { side: 1, layerScope: 'all', angleDeg: 180 }, hole = [[-0.62, -0.33], [-0.5, -0.47], [-0.6, -0.62], [-0.75, -0.5], [-0.62, -0.33]], notch = [[0.2, -1.1], [0.35, -0.72], [0.5, -1.1]];
+  const cutHalf = compilePlanarTimeline({ width: 2, height: 2 }, [{ ...all, type: 'valley', p1: [-1.2, 0], p2: [1.2, 0] }, { type: 'cut', lines: [hole] }, { type: 'cut', lines: [notch] }]).finalState;
+  // 97a. The bisector of a corner goes on to the opposite rim; from the tip of a notch and from the corner of a hole it goes into the paper
+  const endOf = (x, y) => computeAngleBisectorTargets(cutHalf, v3(x, y, 0)), isNear = (list, x, y) => list.length === 1 && Math.hypot(list[0].x - x, list[0].y - y) < 1e-6;
+  assert(isNear(endOf(1, 0), 0, -1), `97a: from the corner of the sheet to the rim (${JSON.stringify(endOf(1, 0).map(t => [t.x, t.y]))})`);
+  assert(isNear(endOf(0.35, -0.72), 0.35, 0), `97a: from the tip of the notch to the ridge (${JSON.stringify(endOf(0.35, -0.72).map(t => [t.x, t.y]))})`);
+  const [fromHole] = endOf(-0.62, -0.33);
+  assert(fromHole && near(fromHole.y, 0) && fromHole.bisectorDir.y > 0.9, `97a: from the corner of the hole away from it (${fromHole && [fromHole.x, fromHole.y]})`);
+  // 97b. The middle of a sheet stays where it was before something was cut out of its rim
+  const middles = computeSnapPoints(cutHalf, { dense: true }).filter(q => q.kind === 'face' || q.kind === 'center');
+  assert(middles.some(q => near(q.x, 0) && near(q.y, -0.5)) && middles.length === 2 && middles.every(q => near(q.x, 0) || Math.hypot(q.x + 0.6175, q.y + 0.48) < 1e-6), `97b: the middle of the sheet and that of the hole (${middles.map(q => `${q.x.toFixed(2)},${q.y.toFixed(2)}`).join(' ')})`);
+  // 97c. Uncut paper has the same marks as ever
+  const blank = createInitialPaper(2, 2, 0);
+  assert(near(computeAngleBisectorTargets(blank, v3(-1, -1, 0))[0]?.x, 1) && computeSnapPoints(blank, { dense: true }).filter(q => q.kind === 'center').length === 1, '97c: a blank sheet');
+  console.log('  [OK] Lines drawn on cut paper click to its rims, not to its seams');
+}
+
+{
+  // 98. While the scissors are at work and the scrap flies off, there are no lines but the rims and the cut itself
+  const whole = { side: -1, angleDeg: 180, layerScope: 'all', type: 'valley' }, sheet = { width: 2, height: 2 }, view = { camera: { yaw: 0, pitch: -0.4, distance: 4.6, target: { x: -0.5, y: 0.4, z: 0 } }, desk: { half: 1.6, alpha: 1 } };
+  const hole = [[-0.69, 0.56], [-0.64, 0.71], [-0.48, 0.73], [-0.41, 0.59], [-0.46, 0.41], [-0.62, 0.42], [-0.69, 0.56]];
+  const snowed = compilePlanarTimeline(sheet, [{ ...whole, p1: [0, -1], p2: [0, 1] }, { ...whole, p1: [-1, 0], p2: [1, 0] }, { type: 'cut', lines: [hole] }, { type: 'cut', lines: [[[0, 0.5], [-0.19, -0.03]]] }]);
+  assert(snowed.compiledSteps.every(c => !c.blocked), '98: folded twice, a hole, a corner off');
+  for (const [step, t] of [[2, 0.01], [2, 0.1], [2, 0.25], [2, 0.4], [2, 0.7], [3, 0.01], [3, 0.15], [3, 0.4], [3, 0.7]]) {
+    let ink = '', path = [];
+    const scars = [], pen = new Proxy(makeMockCtx(), {
+      get: (c, key) => (key === 'beginPath' ? () => { path = []; } : key === 'moveTo' || key === 'lineTo' ? (x, y) => path.push([x, y]) : key === 'stroke' ? () => { if (/^rgba\(52, 34, 20/.test(ink)) scars.push(path); } : c[key]),
+      set: (c, key, v) => { if (key === 'strokeStyle') ink = String(v); c[key] = v; return true; },
+    });
+    const frame = snowed.evaluate(step, t), lit = renderOrigami3D(pen, 900, 650, { ...frame, guides: [] }, view).paperItems, halves = [false, true].map(is => frame.faces.filter(f => (f.scrap !== undefined) === is));
+    const seams = new Map(halves.flatMap(part => seamsOf(part, frame.creases).map((edges, i) => [part[i], edges])));
+    // 98a. No crease leads through the air from the paper to what has been cut off
+    assert(scars.length === 0, `98a: no creases where all of them are ridges (${step}, ${t}: ${scars.length})`);
+    // 98b. Where only pieces of a sheet meet there is nothing to see, from the first moment on
+    const drawn = lit.flatMap(it => (seams.get(it.origFace) || []).filter((is, e) => is && ['border', 'fold', 'crease'].includes(it.edgeKinds?.[e]) && !it.seamEdges?.[e])).length;
+    assert([...seams.values()].flat().some(Boolean) && drawn === 0, `98b: no seams (${step}, ${t}: ${drawn})`);
+    // 98c. The pieces of a sheet are painted right after one another, though the scrap slips out beneath a few of them only
+    const changes = lit.filter((it, i) => it.sheetBox && it.sheetBox !== lit[i - 1]?.sheetBox).length, boxes = new Set(lit.map(it => it.sheetBox).filter(Boolean)).size;
+    assert(boxes >= 4 && changes === boxes, `98c: ${boxes} sheets in as many runs (${step}, ${t}: ${changes})`);
+    // 98d. It is lifted off and goes over the paper, never through it; the paper itself stays
+    const last = lit.findLastIndex(it => it.origFace.scrap === undefined), scraps = frame.faces.filter(f => f.scrap !== undefined);
+    if (step === 2 && t > 0.05 && t < 0.5) assert(scraps.length && lit.slice(0, last + 1).every(it => it.origFace.scrap === undefined), `98d: what is cut off lies on top (${step}, ${t})`);
+    assert(scraps.every(f => f.pts.every(p => p.z > 0) && f.scrap >= 0 && f.scrap <= 1) && frame.faces.length - scraps.length === snowed.compiledSteps[step].endState.faces.length, `98d: and the rest stays (${step}, ${t})`);
+  }
+  console.log('  [OK] No stray lines while the scissors are at work');
 }
 
 console.log(`\nSUMMARY: ${passed} passed, ${failed} failed`);

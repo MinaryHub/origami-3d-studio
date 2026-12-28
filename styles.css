@@ -1466,6 +1466,7 @@ button, summary, label, .topbar, .viewport-wrap {
     white-space: nowrap;
   }
 
+  .mob-pill-dir:disabled,
   .mob-pill-unfold:disabled {
     opacity: 0.36;
     cursor: not-allowed;

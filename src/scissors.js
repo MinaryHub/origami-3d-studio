@@ -3,7 +3,7 @@
 //               What is no longer joined to the rest falls off, in every layer.
 // ============================================================================
 
-import { v3, sub, scale, dot, dist, lerp3, polyArea3D, polyNormal } from './math3d.js';
+import { v3, sub, scale, dot, cross, norm, dist, lerp3, polyArea3D, polyNormal } from './math3d.js';
 
 const HAIR = 1e-4; // nearer than this, two spots are one
 const TOUCH = 5e-6; // … and a spot is on a line
@@ -262,14 +262,17 @@ function liesOn(p, q, segs) {
   });
 }
 
+/** The name of a spot on the paper, the same for all the pieces that meet there. (A little aside: then no round number lies just between two names) */
+const spotName = ({ u, v }) => `${Math.round(u * 5e3 + 0.3137)},${Math.round(v * 5e3 + 0.3137)}`;
+
 /**
  * Where paper was cut, a flat sheet comes in several pieces: of which of their edges are there no traces on the paper, no rim and no crease?
  * For each face its edges as true or false.
  */
 export function seamsOf(faces, creases = []) {
-  const sides = new Map(), name = ({ u, v }) => `${Math.round(u * 5e3)},${Math.round(v * 5e3)}`, flags = faces.map(f => f.uvs.map(() => false)), normals = faces.map(f => polyNormal(f.pts));
+  const sides = new Map(), flags = faces.map(f => f.uvs.map(() => false)), normals = faces.map(f => polyNormal(f.pts));
   faces.forEach(({ uvs }, i) => uvs.forEach((p, e) => {
-    const key = [name(p), name(uvs[(e + 1) % uvs.length])].sort().join(' ');
+    const key = [spotName(p), spotName(uvs[(e + 1) % uvs.length])].sort().join(' ');
     if (!sides.has(key)) sides.set(key, []);
     sides.get(key).push([i, e]);
   }));
@@ -282,17 +285,53 @@ export function seamsOf(faces, creases = []) {
   return flags;
 }
 
+/** For faces that were looked at once (`noteSeams`): which of their edges are seams. */
+const SEAMS = new WeakMap();
+
+/** The hand is to find nothing at the seams of these sheets, neither a crease nor an edge: remember where they are. */
+export function noteSeams(faces, creases = []) {
+  if (!faces.every(f => SEAMS.has(f))) seamsOf(faces, creases).forEach((row, i) => SEAMS.set(faces[i], row));
+}
+
+/** Is there nothing to see or to feel at edge `e` of this face, as it only parts two pieces of one sheet? */
+export function isMereSeam(face, e) {
+  return !!SEAMS.get(face)?.[e];
+}
+
+/** Edge `e` of this face, a rim or a crease, together with all of it that runs on straight over the next pieces of the same sheet: { a, b }. */
+export function runOn(faces, face, e) {
+  const { pts } = face, a = pts[e], b = pts[(e + 1) % pts.length], long = dist(a, b);
+  if (!SEAMS.has(face) || long < 1e-6) return { a, b };
+  const u = scale(sub(b, a), 1 / long), isAt = (p, q) => dist(p, q) < HAIR, along = (p, q, w) => { const d = sub(q, p), l = dist(p, q); return l > HAIR && Math.abs(dot(d, w)) > l * (1 - 1e-6); };
+  // From piece to piece around the end of the edge, over the seams that end there, up to the edge that is no seam
+  const next = (at, way) => {
+    const P = at.f.pts[way > 0 ? (at.e + 1) % at.f.pts.length : at.e];
+    for (let { f, e: k } = at, n = 0; n < 12; n++) {
+      k = (k + way + f.pts.length) % f.pts.length;
+      // (its own rim may have a corner that is none, where only a piece of the sheet beneath ends)
+      if (!isMereSeam(f, k)) return along(f.pts[k], f.pts[(k + 1) % f.pts.length], u) ? { f, e: k } : null;
+      const w = norm(sub(f.pts[k], f.pts[(k + 1) % f.pts.length])), own = f, on = (g, i) => g.pts[way > 0 ? (i + 1) % g.pts.length : i];
+      f = faces.find(g => g !== own && Math.abs((g.layer || 0) - (own.layer || 0)) < 0.05 && g.pts.some((q, i) => isMereSeam(g, i) && isAt(on(g, i), P) && along(q, g.pts[(i + 1) % g.pts.length], w)));
+      if (!f) return null;
+      k = f.pts.findIndex((q, i) => isMereSeam(f, i) && isAt(on(f, i), P) && along(q, f.pts[(i + 1) % f.pts.length], w));
+    }
+    return null;
+  };
+  const end = (way) => { let at = { f: face, e }; for (let n = 0; n < faces.length; n++) { const to = next(at, way); if (!to) break; at = to; } return at.f.pts[way > 0 ? (at.e + 1) % at.f.pts.length : at.e]; };
+  return { a: end(-1), b: end(1) };
+}
+
 /**
- * The sheets as one sees them, whatever pieces they come in: the outlines { pts, uvs, layer, bows }, no corner of which lies straight
- * between its neighbors. `bows`: at which of them there is no corner for the eye, only a rim that was cut in a bow.
+ * The sheets as one sees them, whatever pieces they come in: the outlines { pts, uvs, layer, bows, hollow }, no corner of which lies straight
+ * between its neighbors. `bows`: at which of them there is no corner for the eye, only a rim that was cut in a bow; `hollow`: at which of
+ * them the paper reaches round the corner, as at the tip of a notch and all around a hole.
  */
 export function outlinesOf(faces, creases = []) {
   const flags = seamsOf(faces, creases), out = [];
   if (!flags.some(row => row.includes(true))) return faces;
-  const name = ({ u, v }) => `${Math.round(u * 5e3)},${Math.round(v * 5e3)}`, from = new Map();
-  const edges = faces.flatMap((f, i) => f.uvs.map((uv, e) => ({ f, e, uv, to: name(f.uvs[(e + 1) % f.uvs.length]), isSeam: flags[i][e] }))).filter(edge => !edge.isSeam);
+  const from = new Map(), edges = faces.flatMap((f, i) => f.uvs.map((uv, e) => ({ f, e, uv, to: spotName(f.uvs[(e + 1) % f.uvs.length]), isSeam: flags[i][e] }))).filter(edge => !edge.isSeam);
   for (const edge of edges) {
-    const key = `${edge.f.layer} ${name(edge.uv)}`;
+    const key = `${edge.f.layer} ${spotName(edge.uv)}`;
     if (!from.has(key)) from.set(key, []);
     from.get(key).push(edge);
   }
@@ -313,7 +352,8 @@ export function outlinesOf(faces, creases = []) {
       const a = sub(p, kept[(k + m - 1) % m].p), b = sub(kept[(k + 1) % m].p, p), la = dist(a, v3(0, 0, 0)), lb = dist(b, v3(0, 0, 0)), turn = Math.acos(Math.max(-1, Math.min(1, dot(a, b) / (la * lb))));
       return turn < 0.35 || (turn < 0.82 && Math.min(la, lb) < 0.15);
     });
-    if (m > 2) out.push({ pts: kept.map(q => q.p), uvs: kept.map(q => q.uv), layer: start.f.layer, up: start.f.up, bows });
+    const way = polyNormal(start.f.pts), hollow = kept.map(({ p }, k) => dot(cross(sub(p, kept[(k + m - 1) % m].p), sub(kept[(k + 1) % m].p, p)), way) < 0);
+    if (m > 2) out.push({ pts: kept.map(q => q.p), uvs: kept.map(q => q.uv), layer: start.f.layer, up: start.f.up, bows, hollow });
   }
   return out;
 }

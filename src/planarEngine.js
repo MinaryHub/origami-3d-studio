@@ -14,7 +14,7 @@ import { blowUp, blowUpInPieces } from './bag.js';
 import { fourPockets, pocketsAtRest, mouthBetween } from './pockets.js';
 import { creasesAsBent } from './creasePattern.js';
 import { pleatsOf, pleatsToCome, stripsHanging } from './pleats.js';
-import { applyCutMasks, makeCutMask, outlinesOf, snipAlong, splitFaceByUVLine, uvBounds } from './scissors.js';
+import { applyCutMasks, isMereSeam, makeCutMask, noteSeams, outlinesOf, snipAlong, splitFaceByUVLine, uvBounds } from './scissors.js';
 
 // Each face may carry `up`: the unit direction in which higher layer indices stack for
 // that face. It is +z for paper lying in the table plane and is rotated together with
@@ -570,7 +570,7 @@ function pinchedFaces(faces, pinch) {
     const held = findHeldFace(faces, pinch.uv);
     pinch.of = faces;
     pinch.kin = [];
-    pinch.sheets = held < 0 ? [] : [held, ...pinch.also.map(uv => findHeldFace(faces, uv)).filter(i => i >= 0)];
+    pinch.sheets = held < 0 ? [] : withMates(faces, [held, ...pinch.also.map(uv => findHeldFace(faces, uv)).filter(i => i >= 0)]);
   }
   return pinch ? pinch.sheets : [];
 }
@@ -612,6 +612,68 @@ function pileInHand(faces, held, movingSide, planeOrigin, planeNormal) {
   return out;
 }
 
+/** For every piece of cut paper all the others of its sheet (see `noteSeams`); null where every sheet is in one piece. */
+function matesOf(faces) {
+  const facts = factsOf(faces);
+  if (facts.mates === undefined) {
+    const inPieces = faces.map(f => f.pts.some((_, e) => isMereSeam(f, e))), box = faces.map(f => f.uvs && uvBox(f));
+    const next = !inPieces.some(Boolean) ? null : faces.map((f, i) => (!inPieces[i] ? [] : faces.map((_, j) => j).filter((j) => {
+      let isOne = false;
+      if (j !== i && inPieces[j] && uvBoxesMeet(box[i], box[j])) forEachUVSeam(f, faces[j], (e) => { isOne ||= isMereSeam(f, e); });
+      return isOne;
+    })));
+    facts.mates = next && next.map((_, i) => {
+      const all = new Set([i]);
+      for (const k of all) next[k].forEach(j => all.add(j));
+      all.delete(i);
+      return [...all];
+    });
+  }
+  return facts.mates;
+}
+
+/** These pieces (indices), and then all the others of their sheets. */
+function withMates(faces, list) {
+  const mates = matesOf(faces), own = [...list];
+  return mates ? [...new Set([...own, ...own.flatMap(i => mates[i])])] : own;
+}
+
+/** Paper that was cut comes in pieces: this one and the others of its sheet, up to the creases and rims around them. */
+export function piecesOf(faces, face) {
+  const i = matesOf(faces) ? faces.indexOf(face) : -1;
+  return i < 0 ? [face] : withMates(faces, [i]).map(j => faces[j]);
+}
+
+/** All of the ridge between the sheets of i and j that this stretch of it belongs to, though a cut may have left them in pieces: { a, b }. */
+function wholeRidge(faces, i, j, { a, b }) {
+  if (!matesOf(faces)) return { a, b };
+  const joints = jointsOf(faces), others = withMates(faces, [j]), d = sub(b, a), far = (p) => dot(sub(p, a), d);
+  const ends = withMates(faces, [i]).flatMap(p => others.flatMap(q => (joints[p].get(q) || []).flatMap(run => [run.a, run.b])));
+  return { a: ends.reduce((m, p) => (far(p) < far(m) ? p : m), a), b: ends.reduce((m, p) => (far(p) > far(m) ? p : m), b) };
+}
+
+/** The sheet at this spot of the paper: the index of its face, of a sheet in pieces always the same one. -1 beside the paper. */
+export function findHeldSheet(faces, uv) {
+  const i = findHeldFace(faces, uv);
+  return i < 0 ? i : Math.min(...withMates(faces, [i]));
+}
+
+/** One piece for every sheet that these belong to, the one that comes first. */
+export function onePerSheet(faces, list) {
+  const known = new Set();
+  return [...list].filter(i => !known.has(i) && withMates(faces, [i]).forEach(j => known.add(j)) === undefined);
+}
+
+/** What `area` gives for a piece, taken together for all of its sheet. */
+const inAllPieces = (faces, i, area) => withMates(faces, [i]).reduce((sum, j) => sum + area(j), 0);
+
+/** Where one piece of a cut sheet goes over a crease the others go along with all they have beyond it, however little that is. */
+function wholeSheets(faces, moving, movingSide, planeOrigin, planeNormal) {
+  const mates = matesOf(faces);
+  if (mates) for (const i of moving) for (const j of mates[i]) if (!moving.has(j) && faces[j].pts.some(p => dot(sub(p, planeOrigin), planeNormal) * movingSide > 1e-4)) moving.add(j);
+  return moving;
+}
+
 /** The sheets in one plane with the held one; unless all are taken, for each of them those joined to it in the same layer. */
 function kinOf(faces, heldIdx, layerScope) {
   const facts = factsOf(faces), n = facts.n[heldIdx], c = facts.c[heldIdx], { layer } = faces[heldIdx];
@@ -627,14 +689,17 @@ function kinOf(faces, heldIdx, layerScope) {
  * (isolates ONLY the UV-connected continuous flap — including any physically joined
  * layers of a multi-layer folded tab — without dragging the untouched base sheet).
  */
-function selectLayerEligible(faces, movingSide, planeOrigin, planeNormal, layerScope, targetLayerOverride = null, seedPoint = null, pinch = null) {
+function selectLayerEligible(faces, movingSide, planeOrigin, planeNormal, ...how) {
+  return wholeSheets(faces, pickLayerEligible(faces, movingSide, planeOrigin, planeNormal, ...how), movingSide, planeOrigin, planeNormal);
+}
+function pickLayerEligible(faces, movingSide, planeOrigin, planeNormal, layerScope, targetLayerOverride = null, seedPoint = null, pinch = null) {
   // The sheet between the fingers is known exactly: never guess it again from screen positions
   const pinched = pinchedFaces(faces, pinch);
   if (pinched.length && pinch.isPile) return pileInHand(faces, pinched, movingSide, planeOrigin, planeNormal);
   if (pinched.length) {
     const reaches = beyondCrease(faces, movingSide, planeOrigin, planeNormal), { kin } = pinch;
     const pick = (idx) => selectHeldPaper(faces, idx, movingSide, planeOrigin, planeNormal, layerScope, reaches, kin[idx] ||= kinOf(faces, idx, layerScope));
-    const out = pick(pinched[0]);
+    const out = pick(withMates(faces, [pinched[0]]).find(reaches) ?? pinched[0]);
     if (!out.size) return out;
     for (const idx of pinched.slice(1)) if (reaches(idx)) for (const i of pick(idx)) out.add(i);
     return out;
@@ -949,7 +1014,7 @@ function closePhysicalFoldSet(faces, selected, movingSide, planeOrigin, planeNor
   const set = new Set(selected);
   const minTear = 4e-3; // numerical noise only: any real shared seam beyond the crease tears
   if (set.size === 0) return { set, note: '' };
-  const joints = jointsOf(faces);
+  const joints = jointsOf(faces), isInPieces = !!matesOf(faces);
   // Does moving sheet i take sheet j along, seen how they are tied? The answer does not depend on the other sheets
   const pulls = (i, j, tie) => {
     // 1. Hinged to a moving face along an edge that reaches the moving side -> must come along
@@ -967,9 +1032,12 @@ function closePhysicalFoldSet(faces, selected, movingSide, planeOrigin, planeNor
       for (; !pull && k < moving.length; k++) if (rows[k][j]) pull = pulls(moving[k], j, rows[k][j]);
       asked[j] = k;
       if (!pull) continue;
-      set.add(j);
-      moving.push(j);
-      rows.push(ties(j));
+      for (const k of isInPieces ? wholeSheets(faces, new Set([j]), movingSide, planeOrigin, planeNormal) : [j]) {
+        if (set.has(k)) continue;
+        set.add(k);
+        moving.push(k);
+        rows.push(ties(k));
+      }
       changed = true;
       if (!note || pull === 'tear') note = pull;
     }
@@ -987,7 +1055,7 @@ function filterLayerEligible(faces, movingSide, planeOrigin, planeNormal, layerS
     return base;
   }
   const { set, note } = closePhysicalFoldSet(faces, base, movingSide, planeOrigin, planeNormal, motion, crease);
-  set.physicsNote = note;
+  wholeSheets(faces, set, movingSide, planeOrigin, planeNormal).physicsNote = note;
   if (!note && !crease && pinched && pinch.also.length) {
     const alone = selectLayerEligible(faces, movingSide, planeOrigin, planeNormal, layerScope, null, null, pinchOf({ heldUV: pinch.uv }));
     set.physicsNote = closePhysicalFoldSet(faces, alone, movingSide, planeOrigin, planeNormal, motion).note;
@@ -1167,8 +1235,8 @@ function liftedWith(baseState, step, tip, n, q, byEdge, also) {
   const apart = new Set(ends ? bodiesBeside(ends, heldIdx).flatMap(b => b.sheets) : []);
   const inBend = faces.flatMap((f, i) => (also.includes(i) || (spots[i] && !apart.has(i) && (f.layer || 0) > from && (f.layer || 0) < to) ? [i] : []));
   const middle = (i) => middleOfFace(faces[i]);
-  const first = new Set([heldIdx, ...around, ...inBend]);
-  const grip = first.size > 1 ? { ...step, heldWith: [...(step.heldWith || []), ...[...first].filter(i => i !== heldIdx).map(middle)] } : step;
+  const first = new Set(withMates(faces, [heldIdx, ...around, ...inBend])), mates = (list) => onePerSheet(faces, [heldIdx, ...list]).slice(1).map(middle);
+  const grip = first.size > 1 ? { ...step, heldWith: [...(step.heldWith || []), ...mates(first)] } : step;
   const { movers, originAt } = pulledCrease(baseState, grip, tip, n), known = new Map();
   const moversAt = (at) => known.get(at) || known.set(at, movers(at)).get(at);
   const small = faces.reduce((a, f) => a + polyArea3D(f.pts), 0) * 0.03;
@@ -1178,15 +1246,12 @@ function liftedWith(baseState, step, tip, n, q, byEdge, also) {
   /** What the first stretch of the pull brings up, `add` telling which of the sheets the crease gets to belong to those in the hand. */
   const broughtUp = (add) => {
     const start = byEdge ? 0.03 : q / 8;
-    let set = isBent ? add(first, moversAt(start), start) : first;
+    let set = isBent ? new Set(withMates(faces, add(first, moversAt(start), start))) : first;
     for (let k = 1; k <= (byEdge ? 1 : 8); k++) {
       const at = start * k, next = moversAt(at);
-      const leaps = [...next].some((i) => {
-        const part = set.has(i) ? null : movingSidePart(faces[i], originAt(at), n, 1);
-        return part && polyArea3D(part) > small;
-      });
-      if (leaps) break;
-      set = add(set, next, at);
+      const beyond = (i) => polyArea3D(movingSidePart(faces[i], originAt(at), n, 1) || []);
+      if ([...next].some(i => !set.has(i) && inAllPieces(faces, i, beyond) > small)) break;
+      set = new Set(withMates(faces, add(set, next, at)));
     }
     return set;
   };
@@ -1204,14 +1269,15 @@ function liftedWith(baseState, step, tip, n, q, byEdge, also) {
       more = false;
       for (const i of rest) {
         if (![...joints[i]].some(([j, runs]) => got.has(j) && runs.some(isNear))) continue;
-        got.add(i);
-        rest.delete(i);
+        for (const j of withMates(faces, [i])) {
+          got.add(j);
+          rest.delete(j);
+        }
         more = true;
       }
     }
     return got;
   };
-  const mates = (list) => [...list].filter(i => i !== heldIdx).map(middle);
   const goesOver = step.p1 && step.p2 ? foldsOverTogether(baseState, step, tip, n, q) : () => true;
   const settled = (list) => {
     if (!list.length || goesOver(list)) return list;
@@ -1302,10 +1368,8 @@ export function sheetsBoundTo(baseState, step, tip, n, q = 0.04) {
   if (heldIdx < 0) return null;
   const { movers, held, originAt } = pulledCrease(baseState, step, tip, n);
   const own = held(q), sliver = faces.reduce((a, f) => a + polyArea3D(f.pts), 0) * 0.004;
-  const bound = [...movers(q)].filter((i) => {
-    const part = own.has(i) ? null : movingSidePart(faces[i], originAt(q), n, 1);
-    return part && polyArea3D(part) > sliver;
-  });
+  const beyond = (i) => polyArea3D(movingSidePart(faces[i], originAt(q), n, 1) || []);
+  const bound = onePerSheet(faces, [...movers(q)].filter(i => !own.has(i))).filter(i => inAllPieces(faces, i, beyond) > sliver);
   if (!bound.length) return null;
   const isByFace = !spotOnFace(faces[heldIdx], tip), isPinched = (f) => (isByFace ? pointDistToPolySeed([tip.x, tip.y], f.pts) < 1e-6 : !!spotOnFace(f, tip));
   const pinched = new Set(faces.flatMap((f, i) => (isPinched(f) ? sheetAndCovers(faces, i).sheet : [])));
@@ -1338,12 +1402,18 @@ export function turnsPage(baseState, step, movingBase = null) {
   return opens > (to - from) * 0.6;
 }
 
+/** Is the sheet of piece i, or any other piece of it, among these? */
+function isAmong(faces) {
+  const mates = matesOf(faces);
+  return (set, i) => set.has(i) || !!mates?.[i].some(j => set.has(j));
+}
+
 /** What a fold lifts that takes the pinched corner to `landing`, besides the sheets in the hand: spots of the paper. */
 export function sheetsGoneAlong(baseState, step, tip, landing) {
   const { faces } = baseState, way = sub(tip, landing), far = Math.hypot(way.x, way.y, way.z), sliver = sheetAreas(faces).reduce((a, b) => a + b, 0) * 0.004;
   if (far < 1e-6) return [];
-  const { movers, held, partAt } = pulledCrease(baseState, step, tip, scale(way, 1 / far)), own = held(far / 2);
-  return [...movers(far / 2)].filter(i => !own.has(i) && polyArea3D(partAt(i, far / 2)?.pts || []) > sliver).map(i => middleOfFace(faces[i]));
+  const { movers, held, partAt } = pulledCrease(baseState, step, tip, scale(way, 1 / far)), own = held(far / 2), beyond = (i) => polyArea3D(partAt(i, far / 2)?.pts || []);
+  return onePerSheet(faces, [...movers(far / 2)].filter(i => !own.has(i))).filter(i => inAllPieces(faces, i, beyond) > sliver).map(i => middleOfFace(faces[i]));
 }
 
 /**
@@ -1369,11 +1439,12 @@ export function limitFoldReach(baseState, step, tip, n, reach) {
   let set = movers(lo);
   // Sheets nobody took hold of, yet dragged along from the very start in this direction
   const own = step.heldUV ? held(lo) : null;
-  const strangers = own ? [...set].filter(i => !own.has(i)) : [];
+  const strangers = own ? withMates(faces, [...set].filter(i => !own.has(i))) : [];
+  const isMuchAt = (i, q) => inAllPieces(faces, i, j => areaAt(j, q)) > sliver, isIn = isAmong(faces);
   const changed = (A, B, q) => {
     if (takesAllThere(step)) return false; // (all the paper there is in the hand: what the crease comes to goes along)
-    for (const i of B) if (!A.has(i) && areaAt(i, q) > sliver) return true;
-    for (const i of A) if (!B.has(i) && areaAt(i, q) > sliver) return true;
+    for (const i of B) if (!isIn(A, i) && isMuchAt(i, q)) return true;
+    for (const i of A) if (!isIn(B, i) && isMuchAt(i, q)) return true;
     return false;
   };
   // A crease is one straight line. A joined sheet leaning another way cannot bend along it, so
@@ -1387,7 +1458,7 @@ export function limitFoldReach(baseState, step, tip, n, reach) {
   }));
   const overdone = (B, q) => {
     let moving = 0, along = 0, isMuch = false;
-    for (const i of strangers) if (B.has(i)) { along += areaAt(i, q); isMuch ||= areaAt(i, q) > sliver; }
+    for (const i of strangers) if (B.has(i)) { along += areaAt(i, q); isMuch ||= isMuchAt(i, q); }
     for (const i of B) {
       const area = areaAt(i, q);
       if (leaning[i] && area > 1e-5 && areas[i] - area > 1e-5) return true;
@@ -1437,12 +1508,8 @@ export function foldsAsFarAs(baseState, step, tip, n, reach, limit = limitFoldRe
   const faces = baseState.faces;
   const { originAt, movers } = pulledCrease(baseState, step, tip, n);
   const before = movers(limit), after = movers(reach);
-  const sliver = faces.reduce((a, f) => a + polyArea3D(f.pts), 0) * 0.004;
-  return faces.every((f, i) => {
-    if (before.has(i) === after.has(i)) return true;
-    const part = movingSidePart(f, originAt(reach), n, 1);
-    return !part || polyArea3D(part) <= sliver;
-  });
+  const sliver = faces.reduce((a, f) => a + polyArea3D(f.pts), 0) * 0.004, isIn = isAmong(faces), beyond = (i) => polyArea3D(movingSidePart(faces[i], originAt(reach), n, 1) || []);
+  return faces.every((_, i) => isIn(before, i) === isIn(after, i) || inAllPieces(faces, i, beyond) <= sliver);
 }
 
 /**
@@ -1808,9 +1875,10 @@ export function* blowsUp(state) {
 
 /**
  * Joins panels that lie flat side by side on one sheet (an old crease runs between them) into one
- * outline, as long as that outline is convex. Corners on a straight edge are dropped.
+ * outline, as long as that outline is convex. Corners on a straight edge are dropped. `filled`: what
+ * scissors have taken out of a sheet counts as paper.
  */
-function joinFlatPanels(faces) {
+function joinFlatPanels(faces, filled = false) {
   const groups = [];
   const left = new Set(faces.keys());
   while (left.size) {
@@ -1850,7 +1918,7 @@ function joinFlatPanels(faces) {
     };
     const hull = [...chain(corners), ...chain([...corners].reverse())];
     const paper = group.reduce((sum, f) => sum + area2(f.pts.map((p, i) => ({ p, uv: f.uvs[i] }))), 0);
-    if (hull.length < 3 || Math.abs(area2(hull) - paper) > 1e-4) return group;
+    if (hull.length < 3 || (!filled && Math.abs(area2(hull) - paper) > 1e-4)) return group;
     return [{ ...group[0], pts: hull.map(c => c.p), uvs: hull.map(c => c.uv) }];
   });
 }
@@ -3135,8 +3203,8 @@ function flatSheets(faces) {
 }
 
 /**
- * The corners of a flat sheet made up of these faces (not where a crease in it merely ends), as
- * { p, uv }. With `key` 'uvs' it is the unfolded paper that is looked at: its own corners are found.
+ * The corners of a flat sheet made up of these faces (not where a crease in it merely ends, nor those of
+ * a hole or a notch), as { p, uv }. With `key` 'uvs' it is the unfolded paper that is looked at: its own corners are found.
  */
 function cornersOfSheet(parts, key = 'pts') {
   const spots = [], apart = (a, b) => (key === 'uvs' ? Math.hypot(a.u - b.u, a.v - b.v) : dist(a, b));
@@ -3148,13 +3216,30 @@ function cornersOfSheet(parts, key = 'pts') {
       if (known) known.angle += angle; else spots.push({ p: f.pts[k], uv: f.uvs[k], angle });
     });
   }
-  return spots.filter(({ angle }) => Math.abs(angle - Math.PI) > 0.02 && angle < 2 * Math.PI - 0.02);
+  // (only scissors leave corners that are not on the outline around all of it)
+  const outline = convexOutline(spots.map(spot => ({ x: spot.uv.u, y: spot.uv.v, spot })), 1e-7).map(({ spot }) => spot);
+  return spots.filter((spot) => Math.abs(spot.angle - Math.PI) > 0.02 && spot.angle < 2 * Math.PI - 0.02 && outline.includes(spot));
+}
+
+const bare = new WeakMap();
+
+/** The corners of a piece of paper, without those lying straight between their neighbours, where only a cut of the next sheet ends: { pts, uvs }. */
+function trueCorners(face) {
+  if (!bare.has(face)) {
+    const { pts, uvs } = face, n = pts.length, bends = pts.map((p, k) => {
+      const a = sub(p, pts[(k + n - 1) % n]), b = sub(pts[(k + 1) % n], p);
+      return dot(a, b) < (1 - 1e-7) * Math.sqrt(dot(a, a) * dot(b, b));
+    });
+    bare.set(face, bends.every(Boolean) ? face : { pts: pts.filter((_, k) => bends[k]), uvs: uvs.filter((_, k) => bends[k]) });
+  }
+  return bare.get(face);
 }
 
 /** What carries the paper of face `f` onto that of `g`, which has the same outline and lies on it, or null. */
-function paperOnto(f, g) {
+function paperOnto(...both) {
+  const [f, g] = both.map(trueCorners);
   if (f.pts.length !== g.pts.length) return null;
-  const on = f.pts.map(p => g.pts.findIndex(q => dist(p, q) < 2e-3)), n = on.length;
+  const nearest = (p) => g.pts.reduce((best, q, k) => (dist(p, q) < (best < 0 ? 2e-3 : dist(p, g.pts[best])) ? k : best), -1), on = f.pts.map(nearest), n = on.length;
   if (on.includes(-1) || new Set(on).size < n) return null;
   const turn = (q, [a, b, c]) => (q[b].u - q[a].u) * (q[c].v - q[a].v) - (q[c].u - q[a].u) * (q[b].v - q[a].v);
   let best = null;
@@ -3184,15 +3269,19 @@ function singlePlies(whole, held) {
   if (!pliesKnown.has(faces)) pliesKnown.set(faces, new Map());
   const known = pliesKnown.get(faces);
   if (known.has(held)) return known.get(held);
-  const isSame = (p, q) => Math.hypot(p.u - q.u, p.v - q.v) < 2e-3, found = [];
+  const isSame = (p, q) => Math.hypot(p.u - q.u, p.v - q.v) < 2e-3, found = [], outlines = faces.map(trueCorners);
   faces.forEach((mate, m) => {
     const image = m === held ? null : paperOnto(faces[held], mate);
     if (!image || found.some(o => o.twinOf.get(faces[held]) === mate)) return;
-    const to = faces.map((f, i) => {
+    const to = outlines.map((f, i) => {
       const uvs = f.uvs.map(image);
-      return faces.findIndex((g, j) => j !== i && g.uvs.length === uvs.length && uvs.every((q, k) => g.uvs.some((r, l) => isSame(q, r) && dist(f.pts[k], g.pts[l]) < 2e-3)));
+      return outlines.findIndex((g, j) => j !== i && g.uvs.length === uvs.length && uvs.every((q, k) => g.uvs.some((r, l) => isSame(q, r) && dist(f.pts[k], g.pts[l]) < 2e-3)));
     });
-    const twin = (i) => (to[i] >= 0 && to[to[i]] === i ? to[i] : -1), keeps = new Map([[held, true], [m, false]]);
+    // (of a sheet in pieces all lie on those of one and the same other sheet)
+    const mates = matesOf(faces), isTwin = (i) => to[i] >= 0 && to[to[i]] === i;
+    const twin = (i) => (isTwin(i) && (!mates || (mates[i].length === mates[to[i]].length && mates[i].every(j => isTwin(j) && mates[to[i]].includes(to[j])))) ? to[i] : -1);
+    if (twin(held) !== m) return;
+    const keeps = new Map([[held, true], [m, false]]);
     for (const queue = [held]; queue.length;) {
       for (const j of jointsOf(faces)[queue.shift()].keys()) {
         if (keeps.has(j)) continue;
@@ -3201,10 +3290,10 @@ function singlePlies(whole, held) {
         queue.push(j);
       }
     }
-    const kept = faces.map((_, i) => i).filter(i => keeps.get(i) !== false);
-    found.push({ state: { ...whole, faces: kept.map(i => faces[i]) }, whole, image, twinOf: new Map(kept.filter(i => twin(i) >= 0).map(i => [faces[i], faces[twin(i)]])) });
+    const kept = faces.map((_, i) => i).filter(i => keeps.get(i) !== false), double = kept.filter(i => twin(i) >= 0);
+    found.push({ state: { ...whole, faces: kept.map(i => faces[i]) }, whole, image, twinOf: new Map(double.map(i => [faces[i], faces[twin(i)]])), sheets: onePerSheet(faces, double).length });
   });
-  found.sort((a, b) => b.twinOf.size - a.twinOf.size);
+  found.sort((a, b) => b.sheets - a.sheets);
   known.set(held, found);
   return found;
 }
@@ -3252,7 +3341,7 @@ function openSquash(baseState, { p1, axis, inward, lift, angleDeg, seed, progres
       if (sheet[j] === sheet[i]) return;
       forEachUVSeam(f, g, (e, t0, t1) => {
         const P = f.pts[e], Q = f.pts[(e + 1) % f.pts.length];
-        const a = lerp3(P, Q, t0), b = lerp3(P, Q, t1);
+        const { a, b } = wholeRidge(faces, i, j, { a: lerp3(P, Q, t0), b: lerp3(P, Q, t1) });
         const da = dot(sub(a, p1), inward), db = dot(sub(b, p1), inward);
         if (Math.max(da, db) < 0.03 || Math.min(da, db) > 0.03 || Math.abs(da - db) < 0.02) return;
         const [far, near, dn, df] = da > db ? [a, b, db, da] : [b, a, da, db];
@@ -4597,6 +4686,7 @@ function compilePlanarStepRaw(baseState, step) {
         return !((sf.xFilter === 'pos' && c.x < -1e-4) || (sf.xFilter === 'neg' && c.x > 1e-4));
       } : null;
       const pinch = pinchOf(sf), motion = foldMotion(sfScope, fType);
+      if (baseState.cutMasks?.length) noteSeams(workFaces, [...baseState.creases, ...addedCreases]);
       const eligible = filterLayerEligible(workFaces, side, p1, planeNormal, sfScope, sf.targetLayer ?? null, sf.seedPoint ?? null, motion, xPre, pinch);
       if (eligible.physicsNote && !mfNote) mfNote = eligible.physicsNote;
       // Paper that hangs on the flap in the hand and on its like on the other half cannot go both ways
@@ -5017,8 +5107,9 @@ function compilePlanarStepRaw(baseState, step) {
       if (stayPoly) stayFaces.push({ ...stayPoly, layer: f.layer, up: f.up });
       if (movingPoly) moving.push({ ...movingPoly, layer: f.layer, up: f.up });
     }
-    // Panels parted only by an old, flat crease are one corner of paper
-    for (const f of joinFlatPanels(moving)) {
+    // Panels parted only by an old, flat crease are one corner of paper (a hole in it is made again when it is folded)
+    const masks = baseState.cutMasks;
+    for (const f of joinFlatPanels(moving, !!masks?.length)) {
       if (f.pts.length !== 3 || polyArea3D(f.pts) < 1e-3) {
         // Not a triangular corner/flap
         return {
@@ -5146,7 +5237,7 @@ function compilePlanarStepRaw(baseState, step) {
         );
       });
 
-      return { faces: outFaces, guides, landed: restacked };
+      return { faces: applyCutMasks(outFaces, masks), guides, landed: restacked };
     };
 
     return finishTechnique(baseState, move, addedCreases, { settle: maxPhi > 3.12 });
@@ -5707,7 +5798,7 @@ function compilePlanarStepRaw(baseState, step) {
       if (stayPoly) stayFaces.push({ ...stayPoly, layer: f.layer, up: f.up, ...(step.slip ? { isOwn: true } : {}) });
       if (movingPoly) {
         const hinge = hingeInfo ? hingeInfo.hingeFor(f) : computeFaceHinge(pos, neg, movingPoly, p1, planeNormal, axis);
-        moveFaces.push({ ...movingPoly, layer: f.layer, up: f.up, hingeOrigin: hinge.origin, hingeAxis: hinge.axis });
+        moveFaces.push({ ...movingPoly, layer: f.layer, up: f.up, hingeOrigin: hinge.origin, hingeAxis: hinge.axis, sheet: Math.min(...withMates(baseState.faces, [i])) });
       }
     }
 
@@ -5765,8 +5856,8 @@ function compilePlanarStepRaw(baseState, step) {
       const laid = move(1, { progress: 1, bend: false }).faces;
       const covers = moveFaces.map((_, m) => stayFaces.map((_, k) => k)
         .filter(k => sheetsOverlap(laid[k].pts, laid[stayFaces.length + m].pts)));
-      const accept = (rank) => moveFaces.every((_, m) => !covers[m].length
-        || covers[m].some(k => rank[k] > rank[stayFaces.length + m]));
+      const accept = (rank) => moveFaces.every(({ sheet }, m) => !covers[m].length
+        || moveFaces.some((f, i) => f.sheet === sheet && covers[i].some(k => rank[k] > rank[stayFaces.length + i])));
       const done = finishTechnique(baseState, move, addedCreases, {
         plans: [{ accept }], settle: angleDeg >= 179, reason: 'noPocket',
       });
@@ -6040,7 +6131,7 @@ function compilePlanarStepRaw(baseState, step) {
           moving: true,
         };
       });
-      return { faces: outFaces, creases: [...baseState.creases, ...addedCreases], guides };
+      return { faces: applyCutMasks(outFaces, baseState.cutMasks), creases: [...baseState.creases, ...addedCreases], guides };
     };
 
     const endEval = evaluate(1.0, { progress: 1, bend: false });
@@ -6116,15 +6207,18 @@ function compilePlanarStepRaw(baseState, step) {
       const addedCreases = [];
       const splitFaces = [];
 
-      for (const f of baseState.faces) {
-        const { pos, neg } = cutSheet(f, centerOrigin, centerN);
+      const sheetIds = []; // (which of the split faces are pieces of one sheet)
+      for (const [i, f] of baseState.faces.entries()) {
+        const { pos, neg } = cutSheet(f, centerOrigin, centerN), id = Math.min(...withMates(baseState.faces, [i]));
         const cSeg = extractCreaseSegmentUV(pos, neg, centerOrigin, centerN);
         if (cSeg) addedCreases.push({ ...cSeg, type: 'valley' });
         if (neg && polyArea3D(neg.pts) >= 1e-4) {
           splitFaces.push({ ...neg, layer: f.layer, up: upOf(f), sideX: 'L' });
+          sheetIds.push(`${id}L`);
         }
         if (pos && polyArea3D(pos.pts) >= 1e-4) {
           splitFaces.push({ ...pos, layer: f.layer, up: upOf(f), sideX: 'R' });
+          sheetIds.push(`${id}R`);
         }
       }
 
@@ -6144,6 +6238,7 @@ function compilePlanarStepRaw(baseState, step) {
         const a = find(i), b = find(j);
         if (a !== b) parent[a] = b;
       };
+      sheetIds.forEach((id, i) => unite(i, sheetIds.indexOf(id))); // (however near that edge two pieces of a sheet meet)
       for (let i = 0; i < segs.length; i++) {
         const s1 = segs[i];
         const dx = s1.b.u - s1.a.u, dy = s1.b.v - s1.a.v;
@@ -6172,7 +6267,8 @@ function compilePlanarStepRaw(baseState, step) {
       });
       const compAvg = new Map();
       let minCompAvg = Infinity, maxCompAvg = -Infinity;
-      for (const [r, arr] of comps) {
+      for (const [r, pieces] of comps) {
+        const arr = pieces.filter((idx, k) => pieces.findIndex(other => sheetIds[other] === sheetIds[idx]) === k);
         const avg = arr.reduce((sum, idx) => sum + splitFaces[idx].layer, 0) / arr.length;
         compAvg.set(r, avg);
         if (avg < minCompAvg) minCompAvg = avg;
@@ -6926,17 +7022,18 @@ function compileCutStep(baseState, step) {
   const evaluate = (t) => {
     const e = easeInOutCubic(t);
     if (e >= 0.999) return { faces: keepFaces, creases: baseState.creases, cuts, guides: [] };
-    // The snipped piece slides away from the cut and drops out of the scene
-    const slide = e * 0.9;
-    const drop = -e * e * 0.6;
+    // The snipped piece is lifted off, goes aside over the paper and fades (`scrap`: so much of it is still to be seen)
+    const slide = e * 1.1, lift = 0.3 * (1 - (1 - t) ** 3), scrap = 1 - easeInOutCubic(Math.max(0, t * 2 - 1));
     const moved = dropFaces.map(f => ({
       ...f,
-      pts: f.pts.map(p => ({ x: p.x + away.x * slide, y: p.y + away.y * slide, z: (p.z || 0) + drop })),
+      scrap,
+      pts: f.pts.map(p => ({ x: p.x + away.x * slide, y: p.y + away.y * slide, z: (p.z || 0) + lift })),
     }));
     return {
       faces: [...keepFaces, ...moved],
       creases: baseState.creases,
-      cuts: e > 0.02 ? cuts : (baseState.cuts || []),
+      cuts: t > 0 ? cuts : (baseState.cuts || []),
+      isInPieces: true,
       guides,
     };
   };
@@ -7086,6 +7183,7 @@ export function compilePlanarStep(baseState, step) {
   // What is blown up can only be turned to be looked at: flat again, it can be folded on
   if (step.type !== 'flip' && step.type !== 'rotate' && baseState.faces.some(f => f.ups)) return { ...standsStill(baseState), physicsNote: '', blocked: 'round' };
   const { cuts = [], cutMasks = [] } = baseState, isCut = step.type === 'cut';
+  if (cutMasks.length) noteSeams(baseState.faces, baseState.creases);
   const raw = isCut ? compileCutStep(baseState, step) : compilePlanarStepRaw(baseState, step), more = staysPacket(baseState, step, raw) ? { packet: true } : {};
   if (isCut) return { ...raw, endState: { ...raw.endState, ...more } };
   return {
@@ -8312,6 +8410,7 @@ export function compilePlanarTimeline(initialConfig, steps) {
     }
     compiledSteps.push({ step, ...compiled });
     cur = compiled.endState;
+    if (cur.cutMasks?.length) noteSeams(cur.faces, cur.creases);
   }
 
   // Which folds can be opened on their own only depends on the state reached: worked out once
@@ -8685,9 +8784,10 @@ export function computeSnapPoints(paperState, { dense = false, scaleMode = 'tent
     for (const f of sheets) {
       const area = polyArea3D(f.pts);
       if (area < 0.015) continue;
-      const fl = f.layer || 0;
-      addUnique(polyCentroid(f.pts), 'face', fl, 1);
-      if (f.pts.length === 3 && area >= 0.025) {
+      // (where something was cut out of its rim: the middle of the whole sheet)
+      const fl = f.layer || 0, isHollow = f.hollow?.some(Boolean), whole = isHollow ? convexOutline(f.pts, 1e-4) : f.pts;
+      addUnique(polyCentroid(whole.length > 2 ? whole : f.pts), 'face', fl, 1);
+      if (f.pts.length === 3 && area >= 0.025 && !isHollow) {
         const [A, B, C] = f.pts;
         const a = dist3(B, C), b = dist3(C, A), c = dist3(A, B);
         const perim = a + b + c;
@@ -8752,8 +8852,9 @@ export function computeAngleBisectorTargets(paperState, anchorPt) {
   if (!paperState || !paperState.faces || !anchorPt) return [];
   const targets = [];
   const dist3 = (a, b) => Math.hypot(a.x - b.x, a.y - b.y, (a.z || 0) - (b.z || 0));
+  const rims = paperState.cutMasks?.length ? outlinesOf(paperState.faces, paperState.creases) : null;
 
-  for (const f of paperState.faces) {
+  for (const f of rims || paperState.faces) {
     const pts = f.pts;
     const n = pts.length;
     if (n < 3) continue;
@@ -8778,16 +8879,17 @@ export function computeAngleBisectorTargets(paperState, anchorPt) {
     const bSum = add(u1, u2);
     const bLen = Math.hypot(bSum.x, bSum.y, bSum.z);
     if (bLen < 1e-5) continue;
-    const bDir = scale(bSum, 1 / bLen);
+    // (from the tip of a notch and from the corners of a hole the paper lies the other way)
+    const bDir = scale(bSum, (f.hollow?.[vIdx] ? -1 : 1) / bLen);
     const Nf = polyNormal(pts);
     const perpDir = norm(cross(Nf, bDir));
     if (Math.hypot(perpDir.x, perpDir.y, perpDir.z) < 0.5) continue;
 
     let bestT = Infinity;
     let bestHit = null;
-    for (let i = 0; i < n; i++) {
-      if (i === vIdx || (i + 1) % n === vIdx) continue;
-      const A = pts[i], B = pts[(i + 1) % n];
+    // (on cut paper the way may end at a hole, too)
+    const others = (rims || []).filter(g => g !== f && Math.abs((g.layer || 0) - (f.layer || 0)) < 0.05 && g.pts.every(p => Math.abs(dot(sub(p, V), Nf)) < 1e-3)).flatMap(g => g.pts.map((p, i) => [p, g.pts[(i + 1) % g.pts.length]]));
+    for (const [A, B] of [...pts.map((p, i) => [p, pts[(i + 1) % n]]).filter((_, i) => i !== vIdx && (i + 1) % n !== vIdx), ...others]) {
       const yA = dot(sub(A, V), perpDir);
       const yB = dot(sub(B, V), perpDir);
       if (!((yA <= 1e-5 && yB >= -1e-5) || (yA >= -1e-5 && yB <= 1e-5))) continue;

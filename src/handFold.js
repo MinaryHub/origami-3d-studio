@@ -11,6 +11,7 @@
 // ============================================================================
 
 import { v3, add, sub, scale, dot, cross, norm, turnFlat, worldToCamera, projectPoint, splitPolygonByPlane, polyArea3D, polyCentroid, polyNormal, convexOutline } from './math3d.js';
+import { isMereSeam, runOn } from './scissors.js';
 import { sheetsOverlap, findHeldFace, pleatsHangingOn } from './planarEngine.js';
 
 const HF_DEG = 180 / Math.PI;
@@ -881,7 +882,7 @@ export function collectFlatPaperLines(faces, { limit = 64, viewSign = 0 } = {}) 
       const a = f.pts[i], b = f.pts[(i + 1) % n];
       if (Math.abs(a.z || 0) > 0.02 || Math.abs(b.z || 0) > 0.02) continue;
       const L = Math.hypot(b.x - a.x, b.y - a.y);
-      if (L < 0.06) continue;
+      if (L < 0.06 || isMereSeam(f, i)) continue;
       if (isCovered && [0.12, 0.38, 0.62, 0.88].every((k) => {
         // Looked at a hair to either side, as sheets often end exactly on one another
         const x = a.x + (b.x - a.x) * k, y = a.y + (b.y - a.y) * k, ox = (-(b.y - a.y) / L) * 0.004, oy = ((b.x - a.x) / L) * 0.004;
@@ -1010,9 +1011,9 @@ export function cornerHalves(sheet, S, held) {
 /** The edges of a sheet that meet in its corner S; creases lying flat inside the sheet are none. */
 export function edgesMeetingAt(sheet, S) {
   const near = (p, q) => Math.hypot(p.x - q.x, p.y - q.y) < 0.01;
-  const all = (sheet || []).flatMap(f => f.pts.map((a, i) => ({ a, b: f.pts[(i + 1) % f.pts.length] })))
-    .filter(e => near(e.a, S) || near(e.b, S));
-  return all.filter(e => !all.some(o => o !== e && near(o.a, e.b) && near(o.b, e.a)));
+  const all = (sheet || []).flatMap(f => f.pts.map((a, i) => ({ a, b: f.pts[(i + 1) % f.pts.length], f, i })))
+    .filter(e => !isMereSeam(e.f, e.i) && (near(e.a, S) || near(e.b, S)));
+  return all.filter(e => !all.some(o => o !== e && near(o.a, e.b) && near(o.b, e.a))).map(({ f, i }) => runOn(sheet, f, i));
 }
 
 /**
@@ -1020,11 +1021,16 @@ export function edgesMeetingAt(sheet, S) {
  * through them is how the tip of a kite, a boat or a petal goes down.
  */
 export function marksAcross(sheet, S) {
-  const marks = [];
+  const marks = [], near = (p, q) => Math.hypot(p.x - q.x, p.y - q.y) < 0.01;
+  // (a mere seam of cut paper that ends at a rim makes no mark there: only where two lines to see meet at an angle there is one)
+  const isMark = (p) => {
+    const ways = sheet.flatMap(f => f.pts.flatMap((a, i) => { const b = f.pts[(i + 1) % f.pts.length]; return isMereSeam(f, i) || !(near(a, p) || near(b, p)) ? [] : [norm(sub(b, a))]; }));
+    return ways.some((u, i) => ways.slice(i + 1).some(w => Math.abs(u.x * w.y - u.y * w.x) > 0.05));
+  };
   for (const f of sheet || []) {
-    for (const p of f.pts) {
+    for (const [i, p] of f.pts.entries()) {
       const r = Math.hypot(p.x - S.x, p.y - S.y);
-      if (r > 0.08 && !marks.some(m => Math.hypot(m.p.x - p.x, m.p.y - p.y) < 0.01)) marks.push({ p, r });
+      if (r > 0.08 && !marks.some(m => near(m.p, p)) && (!(isMereSeam(f, i) || isMereSeam(f, (i + f.pts.length - 1) % f.pts.length)) || isMark(p))) marks.push({ p, r });
     }
   }
   return marks.flatMap((m, i) => marks.slice(i + 1).flatMap(o => (Math.abs(m.r - o.r) < 0.006
@@ -1325,6 +1331,18 @@ function paperAbout(sheet, S, u) {
     });
   }
   return { out, over, back, size };
+}
+
+/**
+ * A flap turns over like the page of a book, on a ridge that runs along `d`: the spot in the hand then lies `way` from where it was.
+ * How far is a hand beyond that place which has gone `out`? One that holds an edge (along `e`) is so on the other side of the edge as
+ * it lies then. Returns null for a hand that goes elsewhere: more than `room` beside the straight way there.
+ */
+export function beyondPage(out, way, { d, e = null, room }) {
+  const len = hfLen(way), on = dot(out, way) / len, there = e && sub(scale(d, 2 * dot(d, e)), e), n = there && v3(-there.y, there.x, 0), lean = there ? dot(way, n) / len : 0;
+  // (an edge square to the ridge comes down on its own line: then what counts is the spot in the hand, as with a corner)
+  if (Math.abs(lean) > 0.26) return on * 2 < len ? Math.min(on - len, 0) : dot(sub(out, way), n) * Math.sign(lean);
+  return Math.sqrt(Math.max(0, dot(out, out) - on * on)) > Math.max(on - len, room) ? null : on - len;
 }
 
 /**
