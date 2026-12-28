@@ -2,7 +2,7 @@ import fs from 'fs';
 import { ORIGAMI_CATALOG } from '../src/kinematicModels.js';
 import { compilePlanarTimeline, blowsUp, comesOutOver, sheetsGoneAlong, turnsPage, bodyBehind, sheetsEndingAt, tipOfGrip, compactLayers, computeSnapPoints, computeAngleBisectorTargets, getScaleTicks, analyzeLineFoldSides, compilePlanarStep, foldWithPile, seekPairVariants, createInitialPaper, estimateBendRadius, bendTipOffset, paperAreaBySide, suggestGrabLayer, analyzeGrabPoint, findUnfoldTargetForUV,
   findHeldFace, reachPinchedPaper, limitFoldReach, sheetsLiftedWith, twinGap, sheetsBoundTo, paperPassesThroughItself, coversStandingFlap, stackOrderBroken, listSheetsAt, sheetAndCovers, withoutStep, foldedLast, stepsWithout, stepsWith, sheetsOverlap, isFlatPaper,
-  bodiesAtTip, bodiesBeside, closeStackRules, foldVariants, ridgesOfSheet, wanderingCreases, tipAxis, otherPlies, endOfBox, repeatBehind, flapBehind, pleatOn, foldsInTurn } from '../src/planarEngine.js';
+  bodiesAtTip, bodiesBeside, closeStackRules, foldVariants, ridgesOfSheet, sheetsOverRidge, wanderingCreases, tipAxis, otherPlies, endOfBox, repeatBehind, flapBehind, pleatOn, foldsInTurn } from '../src/planarEngine.js';
 import { localizeModel } from '../src/i18n.js';
 import { GifEncoder, buildGifWorkerSource } from '../src/gifEncoder.js';
 import { analyzeCreasePatternKawasaki, checkFlatFoldable, buildFoldFileObject, parseFoldFileText, hitTestCrease2D } from '../src/origamiAnalysis.js';
@@ -26,7 +26,7 @@ import {
   materialPointAt, materialUVOnFace, mirroredSpot, shapeBetween, sampleMaterialPath, sampleHandFrames, trackSpotPath, pickCarryCorner,
   carriedFraction, projectHandPath, closestOnHandPath, trackHandSwing, handPathSag, findPaperEdgeGrab, restingEdgeGrab, collectFlatPaperLines,
   endsBehind, pleatEnds, isPleatedAlong, middleLineAlong, computeHandAlignTargets, snapStandingAngle, staysUp, resolveHingeRelease, createCreaseRub,
-  advanceCreaseRub, rubbedSpans, ridgeOnPaper, isRubMotion, HAND_HOME_PITCH, resolveTurnRelease, flickOver, deskVisibility,
+  advanceCreaseRub, rubbedSpans, ridgeOnPaper, isRubMotion, HAND_HOME_PITCH, resolveTurnRelease, flickOver, letGoOnTheWay, deskVisibility,
   swingRouteGap, trackFlapOpening, HAND_OPEN_REST_MS, trackCarry, carriesOver, shareOfSwing, liesAlike, readFlapPull, coverTest, edgesMeetingAt, marksAcross,
   pullsOffPaper, pullsTipAside, takesHingeAlong, isWithinPile, landingsAhead, snapDoubt, cleanPullTolerance, paperOutlineAngles, settleSpin,
   trackHandRest, thirdLineAlong, middlesAlong, cornerHalves, slantLandings, mirrorLines, halvingSpots, landingsOnMiddle, halfBeside, twinCreases, slideReach, swingUnderHand,
@@ -5603,13 +5603,24 @@ console.log('\nTest Group 65: The Front Flap Alone, Whichever Way the Hand Sets 
 console.log('\nTest Group 66: What the Hand Means, Read From Where and How It Pulls');
 {
   // A push to the side turns the sheet over, also when the hand comes to rest before it lets go
-  const push = (dx, ms, { dy = 0, rest = 0, back = 0 } = {}) => {
+  const push = (dx, ms, { dy = 0, rest = 0, back = 0, calm = 0 } = {}) => {
     const n = 14, trail = Array.from({ length: n + 1 }, (_, i) => { const t = i / n, e = t * t * (3 - 2 * t); return { x: 200 + dx * e, y: 300 + dy * e, t: 1000 + ms * t }; });
     if (back) trail.push({ x: trail.at(-1).x - back, y: 300 + dy, t: 1000 + ms + 16 });
-    return pushOver(trail, trail.at(-1).t + rest);
+    return pushOver(trail, trail.at(-1).t + rest, calm);
   };
   assert(push(100, 200) === 1 && push(-150, 250) === -1 && push(180, 220, { rest: 60 }) === 1, '66a: a short straight push turns the sheet over');
-  assert(!push(70, 150) && !push(260, 420) && !push(150, 250, { dy: 80 }) && !push(150, 250, { back: 12 }) && !push(150, 200, { rest: 150 }), '66a: not a small one, a slow one, one that goes down as well, that comes back or that waits');
+  assert(!push(70, 150) && !push(260, 420) && !push(150, 250, { dy: 120 }) && !push(150, 250, { back: 12 }) && !push(150, 200, { rest: 150 }), '66a: not a small one, a slow one, one that goes down as well, that comes back or that waits');
+  assert(push(150, 250, { dy: 80 }) === 1 && !push(200, 340, { dy: 110 }), '66a: the quicker it is, the less straight it has to be');
+  assert(push(140, 400, { calm: 700 }) === 1 && push(-110, 650, { calm: 700 }) === -1 && !push(140, 400), '66a: a calm sweep turns the sheet where the hand is after nothing else');
+  assert(!push(140, 760, { calm: 700 }) && !push(80, 400, { calm: 700 }) && !push(140, 400, { calm: 700, dy: 70 }) && !push(140, 400, { calm: 700, back: 12 }) && !push(140, 400, { calm: 700, rest: 150 }), '66a: but not a slow, a small, an askew one, or one that comes back or waits');
+
+  // Laid down, the hand has stopped; in a sweep it lets go while it is still on its way
+  const letGo = (ms, { ease = (t) => t, after = 8 } = {}) => {
+    const trail = Array.from({ length: 21 }, (_, i) => ({ x: 200 + 140 * ease(i / 20), y: 300, t: 1000 + (ms * i) / 20 }));
+    return letGoOnTheWay(trail, 1000 + ms + after);
+  };
+  assert(letGo(300) && letGo(450) && !letGo(400, { after: 120 }) && !letGo(450, { ease: (t) => t * t * (3 - 2 * t) }) && !letGo(900), '66a: a sweep goes on into the air, who lays paper down has stopped');
+  assert(!letGoOnTheWay([{ x: 5, y: 5, t: 0 }], 10), '66a: a hand that never moved was not on its way');
 
   // Did it take aim? The time it lay still before and after does not count
   const path = (ms, { before = 0, after = 0, dx = 150 } = {}) => {
@@ -5627,6 +5638,13 @@ console.log('\nTest Group 66: What the Hand Means, Read From Where and How It Pu
   assert(corner.length === 2 && paperAngleAt(corner, bend) > 125, `66b: more than a square corner beside a folded one (${paperAngleAt(corner, bend)})`);
   assert(!goesOnBehind(sheet, { x: 0.98, y: 0 }, -1, 0) && goesOnBehind(sheet, { x: 0.98, y: 0 }, 1, 0) && !goesOnBehind(sheet, { x: 0.97, y: 0.97 }, -1, -1), '66c: nothing lies behind the rim that is pulled inwards');
   assert(goesOnBehind(corner, { x: 0.02, y: 0.02 }, 1, 1) && goesOnBehind(sheet, { x: 0.98, y: 0 }, 0, 1), '66c: behind the tip of a flap that lies on the sheet, and along its edge, the paper goes on');
+
+  // A flap that is taken by its ridge brings the paper behind that ridge with it: the four-cornered cushion can be folded in half by its rim
+  const cushion = compilePlanarTimeline(square, [[1, 1], [1, -1], [-1, -1], [-1, 1]].map(([x, y]) => fold([x * 1.5, -y * 0.5], [-x * 0.5, y * 1.5], { side: -x * y }))).finalState.faces;
+  const rim = { x: -0.5, y: -0.5, z: 0 }, inHand = sheetsOverRidge(cushion, [0.03, 0.03], rim), acrossIt = { u: { x: -1, y: 0, z: 0 }, foot: { x: 0, y: 0, z: 0 } };
+  assert(cushion.length === 5 && inHand.length === 2 && inHand[0].length === 1 && polyArea3D(inHand[1][0].pts) > 1.9, `66c: at the rim of the cushion the hand has the ear and the sheet it hangs on (${inHand.length})`);
+  assert(sheetsOverRidge(cushion, [0.03, 0.03], { x: -0.5, y: 0, z: 0 }).length === 1 && sheetsOverRidge(sheet, [0.5, 0.5], { x: 1, y: 0, z: 0 }).length === 1, '66c: at its free edge only the ear, and a plain sheet hangs on nothing');
+  assert(pullsOffPaper(inHand[0], rim, acrossIt) && !pullsOffPaper(inHand[1], rim, acrossIt), '66c: pulled to the rim on the other side all of the ear comes along, but the sheet behind it is folded in half');
 
   // Both halves at once, another way than over: the very same way on both sides
   const half = compilePlanarTimeline(square, [fold([-1.4, 0], [1.4, 0])]).finalState;

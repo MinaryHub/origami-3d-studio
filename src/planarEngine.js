@@ -537,6 +537,24 @@ export function ridgesOfSheet(faces, heldUV) {
   return lines;
 }
 
+/**
+ * The sheets in the fingers that take the one held at `heldUV` by its rim at `pt`: where that rim is a ridge, the paper
+ * on the other side of it is in the hand as well. A list of faces for each, the held one first.
+ */
+export function sheetsOverRidge(faces, heldUV, pt) {
+  const held = findHeldFace(faces, heldUV);
+  if (held < 0) return [];
+  const sheets = flatSheets(faces), joints = jointsOf(faces), ids = [sheets[held]];
+  const isAt = ({ a, b, len }) => dist(pt, lerp3(a, b, Math.max(0, Math.min(1, dot(sub(pt, a), sub(b, a)) / (len * len || 1))))) < 0.02;
+  for (const id of ids) {
+    faces.forEach((_, i) => {
+      if (sheets[i] !== id) return;
+      for (const [j, list] of joints[i]) if (!ids.includes(sheets[j]) && list.some(isAt)) ids.push(sheets[j]);
+    });
+  }
+  return ids.map(id => faces.filter((_, i) => sheets[i] === id));
+}
+
 /** The sheets a step was pinched by: the held one, and those that were lifted along with it; or the whole pile there. */
 function pinchOf(step) {
   return step.heldUV ? { uv: step.heldUV, also: step.heldWith || [], isPile: takesAllThere(step), of: null, sheets: [], kin: [] } : null;

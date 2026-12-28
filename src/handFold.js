@@ -1576,16 +1576,24 @@ export function tookAim(trail) {
 
 /**
  * A flick that came to a stop before the hand let go, as most do with a mouse: one short push, far and
- * straight to the side. Somebody may also fold in such a hurry: only ask when the paper found no place to go.
- * Returns 1 if it went to the right, -1 to the left, or 0.
+ * to the side, the straighter the longer it took. Somebody may also fold in such a hurry: only ask when the
+ * paper found no place to go. `calm`: or a sweep that takes its time, up to so many ms; it does not turn
+ * round in between, nor halt at the end. Returns 1 if it went to the right, -1 to the left, or 0.
  */
-export function pushOver(trail, now) {
+export function pushOver(trail, now, calm = 0) {
   const from = trail[0], to = trail[trail.length - 1];
-  if (!from || now - from.t > 380 || now - to.t > 120) return 0;
-  const dx = to.x - from.x, way = Math.sign(dx);
-  if (Math.abs(dx) < 80 || Math.abs(to.y - from.y) > Math.abs(dx) * 0.36) return 0;
-  const { start, end } = underWay(trail);
-  return Math.abs(dx) / Math.max(16, end - start) > 0.42 && trail.every((q, i) => !i || (q.x - trail[i - 1].x) * way > -3) ? way : 0;
+  if (!from || now - from.t > (calm || 380) || now - to.t > 120) return 0;
+  const dx = to.x - from.x, way = Math.sign(dx), { start, end } = underWay(trail);
+  if (Math.abs(dx) < (calm ? 90 : 80) || Math.abs(to.y - from.y) > Math.abs(dx) * (end - start > HAND_AIM_MS ? 0.36 : 0.7)) return 0;
+  return (calm || Math.abs(dx) / Math.max(16, end - start) > 0.42) && trail.every((q, i) => !i || (q.x - trail[i - 1].x) * way > -3) ? way : 0;
+}
+
+/** Did the hand let go while it was still on its way? Who lays paper down has come to rest before; a sweep goes on into the air. */
+export function letGoOnTheWay(trail, now, least = 0.25) {
+  const to = trail[trail.length - 1];
+  let i = trail.length - 1;
+  while (i > 0 && to.t - trail[i].t < 40) i--;
+  return !!to && Math.hypot(to.x - trail[i].x, to.y - trail[i].y) / Math.max(16, now - trail[i].t) > least;
 }
 
 /**
