@@ -3548,7 +3548,7 @@ export function initOrigamiStudio() {
   }
 
   /**
-   * Beside the tip of a springy flap a sliver of the sheet below shows. A finger that comes down
+   * Beside the tip of a springy flap a sliver of the sheet below shows. A hand that takes hold
    * there means the flap: the front one of `tips` that covers the spot when it lies flat.
    */
   function springyCoverOf(under, tips, faces, sx, sy, w, h, viewSign) {
@@ -3559,7 +3559,7 @@ export function initOrigamiStudio() {
     const covers = ({ pts }) => pointInPoly2D(at.x, at.y, pts)
       || pts.some((a, i) => { const b = pts[(i + 1) % pts.length]; return distToSegmentSq2D(at.x, at.y, a.x, a.y, b.x, b.y) < slack * slack; });
     const over = tips.filter(f => isInFront(f, under) && covers(f)).reduce((a, f) => (a && !isInFront(f, a) ? a : f), null);
-    return over && offSeenSheet(over, faces, sx, sy) < (withFinger() ? 16 : 5) ? over : null;
+    return over && offSeenSheet(over, faces, sx, sy) < 16 ? over : null;
   }
 
   /** Does this sheet show at its corner `at`? One that lies all under other paper and only just reaches its edge does not. */
