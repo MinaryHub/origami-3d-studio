@@ -10398,7 +10398,7 @@ export function initOrigamiStudio() {
     waysKnown.set(last, { base, list: null });
     const found = [], pulled = [];
     let bare = null, seeking = null, spent = 0;
-    // One attempt at a time, for in a thick stack each takes a while: the hand always goes first
+    // A few attempts at a time, for in a thick stack each takes a while: the hand always goes first
     const seekOn = () => {
       if (state.freeSteps[index] !== last || state.compiledPlanar !== cp) { waysKnown.delete(last); return; }
       if (waysKnown.get(last)?.list) return;
@@ -10418,10 +10418,14 @@ export function initOrigamiStudio() {
         if (step.pull && compilePlanarStep(base, bare).blocked) return;
         seeking = (bare.folds ? seekPairVariants : seekFoldVariants)(base, bare);
       }
-      const { value: way, done } = seeking.next();
-      if (way && way.way !== pulled[0]?.way) found.push({ way: way.way, step: namedWay(way) });
+      let isDone = false;
+      while (!isDone && performance.now() - since < 8) {
+        const { value: way, done } = seeking.next();
+        if (way && way.way !== pulled[0]?.way) found.push({ way: way.way, step: namedWay(way) });
+        isDone = !!done;
+      }
       spent += performance.now() - since;
-      if (!done && spent < WAYS_MOST_MS) { setTimeout(seekOn, 0); return; }
+      if (!isDone && spent < WAYS_MOST_MS) { setTimeout(seekOn, 0); return; }
       if (!pulled.length && !found.length) return;
       waysKnown.set(last, { base, list: [{ way: '', step: bare }, ...pulled, ...found] });
       updateFreeContextBar();
