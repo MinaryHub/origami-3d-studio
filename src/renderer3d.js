@@ -545,12 +545,13 @@ function faceTextureMatrix(face, scrPts) {
 }
 
 /**
- * What is held up to the eye is lit from beside it, wherever the eye goes. A desk has its lamp above, on the side of
+ * What is held up to the eye is lit from beside it, wherever the eye goes, and a light room lifts its shade halfway
+ * (`ROOM_GLOW`): white paper is white, not grey, when it is turned aside. A desk has its lamp above, on the side of
  * the chair: paper that lies flat is as bright from every side as it is from there (`LAMP_LEAN` off the upright),
  * and only what stands up gets its shade, which is a light one: a wall of paper has the desk before it shining on it
  * (`DESK_GLOW`). `overDesk`: 0..1, how much of a desk it is.
  */
-const LAMP_LEAN = 0.4, DESK_GLOW = 0.3;
+const LAMP_LEAN = 0.4, DESK_GLOW = 0.3, ROOM_GLOW = 0.5;
 function buildStudioLights(cam, overDesk = 0) {
   const seenBy = (right, up, toward) => (rx, uy, cz) => norm(add(add(scale(right, rx), scale(up, uy)), scale(toward, cz)));
   const beside = seenBy(cam.right, cam.up, scale(cam.forward, -1));
@@ -564,6 +565,7 @@ function buildStudioLights(cam, overDesk = 0) {
     rimLight: from(0.15, 0.35, -0.92),
     sky: turnFlat(v3(0, 1, 0), -(cam.spin || 0)),
     glow: DESK_GLOW * overDesk,
+    room: ROOM_GLOW * (1 - overDesk),
   };
 }
 
@@ -588,8 +590,8 @@ function shadePaperColor(baseRgb, normal, viewDir, layer, isBack, isDark, lights
 
   // Hemisphere ambient + directional diffuse
   const hemi = 0.5 + 0.5 * (lights?.sky ? n.x * lights.sky.x + n.y * lights.sky.y : n.y);
-  const ambient = (isDark ? 0.35 : 0.41) + hemi * 0.12;
-  const diffuse = nDotKey * 0.52 + nDotFill * 0.22 + nDotRim * 0.10;
+  const diffuse = nDotKey * 0.52 + nDotFill * 0.22 + nDotRim * 0.10, sky = (isDark ? 0.35 : 0.41) + hemi * 0.12;
+  const ambient = sky + Math.max(0, 1 - sky - diffuse) * (lights?.room || 0);
   // Whisper-subtle layer cue (real depth comes from inter-flap contact shadows, not grey tinting)
   const layerCue = Math.max(-0.012, Math.min(0.014, layer * 0.0022));
   // (what the desk throws back shows in the shade; where the lamp shines it makes no difference)
