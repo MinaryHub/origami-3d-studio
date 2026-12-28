@@ -398,7 +398,7 @@ function projectCreaseUVTo3DSegments(crease, faces, layerThick = 0.0014) {
       if (!pm) continue;
       const p0 = uvPointTo3DOnFace(f, u1 + du * t0, v1 + dv * t0, layerThick);
       const p1 = uvPointTo3DOnFace(f, u1 + du * t1, v1 + dv * t1, layerThick);
-      if (p0 && p1) segs.push({ p1: p0, p2: p1, layer: f.layer || 0, face: f });
+      if (p0 && p1) segs.push({ p1: p0, p2: p1, from: t0, to: t1, layer: f.layer || 0, face: f });
     }
   }
   return segs;
@@ -723,14 +723,51 @@ function shareOnPaper(g, cp1, cp2, all, piece, faces) {
   return hits / count;
 }
 
-/** Does a sheet painted after the one at place `own` lie over this spot, and not just touch it with its edge? */
-function isPaintedOver(px, py, paperItems, own = -1) {
+/**
+ * Which stretches [from, to] (0..1) of the line from a to b on the screen can be seen: no sheet painted after the one at place `own` lies
+ * over them, and not just touches them with its edge.
+ */
+function stretchesInSight(a, b, paperItems, own = -1) {
+  const covered = [];
   for (let i = paperItems.length - 1; i > own; i--) {
-    const { minX, maxX, minY, maxY, scrPts } = paperItems[i];
-    if (px <= minX + 1 || px >= maxX - 1 || py <= minY + 1 || py >= maxY - 1 || !pointInScrPoly(px, py, scrPts)) continue;
-    if (scrPts.every((a, k) => { const b = scrPts[(k + 1) % scrPts.length]; return distToSegmentSq2D(px, py, a.x, a.y, b.x, b.y) > 1; })) return true;
+    const { minX, maxX, minY, maxY, scrPts } = paperItems[i], n = scrPts.length;
+    if (Math.max(a.x, b.x) <= minX + 1 || Math.min(a.x, b.x) >= maxX - 1 || Math.max(a.y, b.y) <= minY + 1 || Math.min(a.y, b.y) >= maxY - 1) continue;
+    let around = 0;
+    for (let k = 0; k < n; k++) { const p = scrPts[k], q = scrPts[(k + 1) % n]; around += p.x * q.y - q.x * p.y; }
+    // (how far it runs inside of the outline, or of one that is so many pixels narrower)
+    const inside = (rim) => {
+      let from = 0, to = 1;
+      for (let k = 0; k < n && from < to; k++) {
+        const p = scrPts[k], q = scrPts[(k + 1) % n], ex = q.x - p.x, ey = q.y - p.y, len = Math.hypot(ex, ey) * (Math.sign(around) || 1);
+        if (Math.abs(len) < 1e-3) continue;
+        const da = (ex * (a.y - p.y) - ey * (a.x - p.x)) / len - rim, db = (ex * (b.y - p.y) - ey * (b.x - p.x)) / len - rim;
+        if (da <= 0 && db <= 0) to = 0;
+        else if (da < 0) from = Math.max(from, da / (da - db));
+        else if (db < 0) to = Math.min(to, da / (da - db));
+      }
+      return from < to ? [from, to] : null;
+    };
+    if (inside(1)) covered.push(inside(0));
   }
-  return false;
+  return leftOf([[0, 1]], covered);
+}
+
+/** The stretches of a crease on the pieces that a cut sheet comes in, those of one sheet joined: it runs along between two of them, and over many. */
+function joinStretches(segs, paintedAt) {
+  const out = [], way = ({ p1, p2 }) => norm(sub(p2, p1));
+  for (const seg of segs.slice().sort((a, b) => a.layer - b.layer || a.from - b.from)) {
+    const last = out[out.length - 1];
+    if (last && last.layer === seg.layer && seg.from < last.to + 1e-3 && dot(way(last), way(seg)) > 0.9999) {
+      if (seg.to > last.to) Object.assign(last, { to: seg.to, p2: seg.p2 });
+      if (paintedAt.get(seg.face) > paintedAt.get(last.face)) last.face = seg.face;
+    } else out.push({ ...seg });
+  }
+  return out;
+}
+
+/** What is left of the stretches [from, to] of a line without the `taken` ones. */
+function leftOf(stretches, taken) {
+  return taken.reduce((left, [s, t]) => left.flatMap(([from, to]) => (s >= to || t <= from ? [[from, to]] : [[from, s], [t, to]].filter(([p, q]) => q > p))), stretches);
 }
 
 export function isBoundaryUVEdge(u1, u2) {
@@ -739,6 +776,39 @@ export function isBoundaryUVEdge(u1, u2) {
          (u1.u >= 1 - eps && u2.u >= 1 - eps) ||
          (u1.v <= eps && u2.v <= eps) ||
          (u1.v >= 1 - eps && u2.v >= 1 - eps);
+}
+
+/** The light falls on a flat sheet as a whole, not on each of the pieces that it comes in once it is cut (`pairs` of them side by side). */
+function lightAsOneSheet(pairs) {
+  const lead = new Map(), leadOf = (it) => { while (lead.has(it)) it = lead.get(it); return it; }, sheets = new Map();
+  for (const [a, b] of pairs) if (leadOf(a) !== leadOf(b)) lead.set(leadOf(a), leadOf(b));
+  for (const it of new Set(pairs.flat())) {
+    if (!sheets.has(leadOf(it))) sheets.set(leadOf(it), []);
+    sheets.get(leadOf(it)).push(it);
+  }
+  for (const its of sheets.values()) {
+    const sheetBox = { minX: Math.min(...its.map(q => q.minX)), minY: Math.min(...its.map(q => q.minY)), maxX: Math.max(...its.map(q => q.maxX)), maxY: Math.max(...its.map(q => q.maxY)) };
+    const size = (q) => (q.maxX - q.minX) * (q.maxY - q.minY), { shaded } = its.reduce((a, b) => (size(b) > size(a) ? b : a));
+    for (const it of its) Object.assign(it, { sheetBox, shaded });
+  }
+}
+
+/** The outermost corners of the pieces of a sheet, on the paper and on the screen: they tell how its pattern lies there. */
+function cornersOfPieces(its) {
+  const spots = its.flatMap(q => q.origFace.uvs.map((uv, k) => ({ uv, p: q.scrPts[k] })));
+  const out = [[1, 0], [1, 1], [0, 1], [-1, 1], [-1, 0], [-1, -1], [0, -1], [1, -1]].map(([x, y]) => spots.reduce((a, b) => (b.uv.u * x + b.uv.v * y > a.uv.u * x + a.uv.v * y ? b : a)));
+  return { face: { uvs: out.map(q => q.uv) }, at: out.map(q => q.p) };
+}
+
+/** The way of the scissors, as spots on the screen. */
+function traceCut(ctx, way, isDark) {
+  ctx.beginPath();
+  ctx.setLineDash([9, 4]);
+  ctx.lineJoin = 'round';
+  ctx.strokeStyle = isDark ? 'rgba(245,242,235,0.85)' : 'rgba(41,37,36,0.8)';
+  ctx.lineWidth = 2;
+  way.forEach(({ x, y }, i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+  ctx.stroke();
 }
 
 /** Does a UV edge lie on one of the scissor-cut segments (so it is a raw paper edge)? */
@@ -2234,6 +2304,7 @@ function drawPaper(ctx, width, height, cam, frameData, options) {
 
     const spineItems = [];
     const seenPairs = new Set();
+    const seamPairs = [], showsScars = paperTexture && !showWireframe && !showXRay && renderItems.length <= 240 && frameData?.creases?.length <= 64 && !faces.some(f => f.ups);
 
     const pushSpineQuad = (
       qWorld, qNorm, avgLayerKey, spineMinLayerKey, spineMaxLayerKey,
@@ -2316,8 +2387,15 @@ function drawPaper(ctx, width, height, cam, frameData, options) {
       const rolls = itemA.origFace.bent || itemB.origFace.bent;
       const isFlat = !rolls && normDot > 0.985 && itemA.frontFacing === itemB.frontFacing;
       if (isFlat && layerDiff < 0.05) {
-        if (fullA) itemA.edgeKinds[eiA] = 'crease';
-        if (fullB) itemB.edgeKinds[eiB] = 'crease';
+        // (cut paper comes in pieces: where none of its creases runs, there is nothing to see between two of them)
+        // (and its creases are drawn as lines of their own, no matter how the pieces lie: `showsScars`)
+        const { uvs } = itemA.origFace, isSeam = frameCuts.length > 0 && (showsScars || !isOnCutUV(uvs[eiA], uvs[(eiA + 1) % uvs.length], frameData.creases));
+        for (const [item, e, isFull] of [[itemA, eiA, fullA], [itemB, eiB, fullB]]) {
+          if (!isFull) continue;
+          item.edgeKinds[e] = 'crease';
+          if (isSeam) (item.seamEdges ||= [])[e] = true;
+        }
+        if (isSeam) seamPairs.push([itemA, itemB]);
         return;
       }
 
@@ -2524,6 +2602,8 @@ function drawPaper(ctx, width, height, cam, frameData, options) {
         }
       }
     }
+
+    if (seamPairs.length) lightAsOneSheet(seamPairs);
 
     // Pass 3: Flush inward 3D paper-core edge slabs on visible outer/cut borders
     if (emitSlabs) {
@@ -2849,6 +2929,7 @@ function drawPaper(ctx, width, height, cam, frameData, options) {
       const kinds = it.edgeKinds || [];
       for (let e = 0; e < pts.length; e++) {
         const k = kinds[e];
+        if (it.seamEdges?.[e]) continue;
         const a = pts[e], b = pts[(e + 1) % pts.length];
         ctx.beginPath();
         ctx.moveTo(a.x, a.y);
@@ -2999,15 +3080,22 @@ function drawPaper(ctx, width, height, cam, frameData, options) {
         }
 
         // Pass 4b: Subtle satin key-light paper fill + decorative motif + washi fibre texture + seam seal
+        const sheetsDone = new Set();
         for (let r = idx; r < end; r++) {
           const it = drawSeq[r];
           // (a hidden strip of a bend would only tinge the seams of those in front of it)
           if (it.isHidden && it.isBendStrip) continue;
+          // The pieces that a cut sheet comes in are filled as one: no light line shows where they meet
+          const isInPieces = !!it.sheetBox && !it.isHidden;
+          if (isInPieces && sheetsDone.has(it.shaded)) continue;
+          if (isInPieces) sheetsDone.add(it.shaded);
+          const whole = isInPieces ? drawSeq.slice(r, end).filter(q => q.shaded === it.shaded && !q.isHidden) : [it];
+          const { face: sheetFace, at: sheetPts } = whole.length > 1 ? cornersOfPieces(whole) : { face: it.origFace, at: it.scrPts };
           ctx.beginPath();
-          tracePoly(it.scrPts);
-          const spanW = it.maxX - it.minX;
-          const spanH = it.maxY - it.minY;
-          const { across } = it.shaded;
+          for (const q of whole) tracePoly(q.scrPts);
+          const { across } = it.shaded, { minX, minY, maxX, maxY } = isInPieces ? it.sheetBox : it;
+          const spanW = maxX - minX;
+          const spanH = maxY - minY;
           if (across?.all && !it.isHidden) {
             ctx.fillStyle = across.all;
           } else if (across && !it.isHidden) {
@@ -3016,7 +3104,7 @@ function drawPaper(ctx, width, height, cam, frameData, options) {
             grad.addColorStop(1, across.bright);
             ctx.fillStyle = grad;
           } else if (!it.origFace.ups && !it.isBendStrip && !it.isHidden && (spanW > 10 || spanH > 10)) {
-            const grad = ctx.createLinearGradient(it.minX, it.minY, it.maxX, it.maxY);
+            const grad = ctx.createLinearGradient(minX, minY, maxX, maxY);
             grad.addColorStop(0, it.shaded.fillLight);
             grad.addColorStop(0.52, it.shaded.fill);
             grad.addColorStop(1, it.shaded.fillDark);
@@ -3026,7 +3114,7 @@ function drawPaper(ctx, width, height, cam, frameData, options) {
           }
           ctx.fill();
           // Micro same-color seal eliminates Canvas 2D anti-aliasing seams between coplanar triangles
-          ctx.strokeStyle = across && !it.isHidden ? ctx.fillStyle : it.shaded.fill;
+          ctx.strokeStyle = (across && !it.isHidden) || isInPieces ? ctx.fillStyle : it.shaded.fill;
           ctx.lineWidth = it.isBendStrip ? 0.9 : 0.55;
           ctx.stroke();
           if (it.isHidden) continue;
@@ -3037,7 +3125,7 @@ function drawPaper(ctx, width, height, cam, frameData, options) {
           if (activeCustomPat && activeCustomTex && MatrixCtor && (spanW > 3 || spanH > 3)) {
             const cw = activeCustomTex.width || activeCustomTex.naturalWidth || 512;
             const ch = activeCustomTex.height || activeCustomTex.naturalHeight || 512;
-            const im = faceImageMatrix(it.origFace, it.scrPts, cw, ch, !it.frontFacing);
+            const im = faceImageMatrix(sheetFace, sheetPts, cw, ch, !it.frontFacing);
             if (im) {
               try {
                 activeCustomPat.setTransform(new MatrixCtor([im.a, im.b, im.c, im.d, im.e, im.f]));
@@ -3060,7 +3148,7 @@ function drawPaper(ctx, width, height, cam, frameData, options) {
             }
           } else if (motifPattern && it.frontFacing && MatrixCtor && (spanW > 3 || spanH > 3)) {
             // Decorative craft paper motif (applied to front colored side so back white side stays clean!)
-            const mm = faceTextureMatrixWithScale(it.origFace, it.scrPts, motifScale);
+            const mm = faceTextureMatrixWithScale(sheetFace, sheetPts, motifScale);
             if (mm) {
               try {
                 motifPattern.setTransform(new MatrixCtor([mm.a, mm.b, mm.c, mm.d, mm.e, mm.f]));
@@ -3074,7 +3162,7 @@ function drawPaper(ctx, width, height, cam, frameData, options) {
           }
 
           if (paperPattern && MatrixCtor && !heavyModel && (spanW > 3 || spanH > 3)) {
-            const m = faceTextureMatrix(it.origFace, it.scrPts);
+            const m = faceTextureMatrix(sheetFace, sheetPts);
             if (m) {
               try {
                 paperPattern.setTransform(new MatrixCtor([m.a, m.b, m.c, m.d, m.e, m.f]));
@@ -3108,6 +3196,7 @@ function drawPaper(ctx, width, height, cam, frameData, options) {
           const kinds = it.edgeKinds;
           for (let e = 0; e < pts.length; e++) {
             const k = kinds[e];
+            if (it.seamEdges?.[e]) continue;
             if (k === 'crease') {
               hasCrease = true;
               const a = pts[e], b = pts[(e + 1) % pts.length];
@@ -3359,21 +3448,19 @@ function drawPaper(ctx, width, height, cam, frameData, options) {
       ctx.lineCap = 'round';
       for (const cr of frameData.creases) {
         if (!cr || cr.imported) continue;
-        const segs = projectCreaseUVTo3DSegments(cr, faces, layerThick);
-        for (const seg of segs) {
+        const laid = projectCreaseUVTo3DSegments(cr, faces, layerThick), segs = (frameCuts.length ? joinStretches(laid, paintedAt) : laid).flatMap(seg => {
+          const c1 = worldToCamera(seg.p1, cam), c2 = worldToCamera(seg.p2, cam);
+          if (c1.z <= 0.1 || c2.z <= 0.1) return [];
+          const a = projectPoint(c1, width, height), b = projectPoint(c2, width, height), at = (t) => ({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t });
+          return stretchesInSight(a, b, paperItems, paintedAt.get(seg.face)).map(([from, to]) => ({ s1: at(from), s2: at(to), face: seg.face }));
+        });
+        for (const { s1, s2, face } of segs) {
           // (a groove on the front of a sheet is a ridge on its back)
-          const item = paperItems[paintedAt.get(seg.face)];
+          const item = paperItems[paintedAt.get(face)];
           const effMtn = cr.front && item ? (cr.front === 'mountain') === item.frontFacing : (cr.type === 'mountain') === (viewSideZ >= 0);
-          const c1 = worldToCamera(seg.p1, cam);
-          const c2 = worldToCamera(seg.p2, cam);
-          if (c1.z <= 0.1 || c2.z <= 0.1) continue;
-          const s1 = projectPoint(c1, width, height);
-          const s2 = projectPoint(c2, width, height);
           const dx = s2.x - s1.x, dy = s2.y - s1.y;
           const sLen = Math.hypot(dx, dy);
           if (sLen < 8) continue;
-          const mx = (s1.x + s2.x) * 0.5, my = (s1.y + s2.y) * 0.5;
-          if (isPaintedOver(mx, my, paperItems, paintedAt.get(seg.face))) continue;
 
           let onStruct = false;
           for (let k = 0; k < activeStructSegs.length; k++) {
@@ -3533,6 +3620,10 @@ export function renderOrigami3D(ctx, width, height, frameData, options = {}) {
   if (showGuides && frameData?.guides && frameData.guides.length > 0) {
     ctx.save();
     for (const g of frameData.guides) {
+      if (g.path) {
+        traceCut(ctx, g.path.map(p => projectPoint(worldToCamera(p, cam), width, height)), isDark);
+        continue;
+      }
       const cp1 = worldToCamera(g.p1, cam);
       const cp2 = worldToCamera(g.p2, cam);
       if (cp1.z <= 0.1 || cp2.z <= 0.1) continue;
@@ -3542,13 +3633,7 @@ export function renderOrigami3D(ctx, width, height, frameData, options = {}) {
       ctx.globalAlpha = g.type === 'cut' ? 1 : Math.max(0, Math.min(1, (shareOnPaper(g, cp1, cp2, ends, [s1, s2], faces) - 0.3) / 0.4));
       if (ctx.globalAlpha === 0) continue;
       if (g.type === 'cut') {
-        ctx.beginPath();
-        ctx.setLineDash([9, 4]);
-        ctx.strokeStyle = isDark ? 'rgba(245,242,235,0.85)' : 'rgba(41,37,36,0.8)';
-        ctx.lineWidth = 2;
-        ctx.moveTo(s1.x, s1.y);
-        ctx.lineTo(s2.x, s2.y);
-        ctx.stroke();
+        traceCut(ctx, [s1, s2], isDark);
         continue;
       }
       drawGuideLine(ctx, s1, s2, viewSideZ >= 0 ? g.type === 'mountain' : g.type !== 'mountain', isDark);
@@ -4061,7 +4146,7 @@ function drawFreeStudioOverlay(ctx, width, height, cam, overlay, isDark, layerTh
     mirrorAxisX = null, dragIsUnfold = false, unfoldGhost = null, unfoldGhostLabel = 'Unfold',
     dragCancelZone = false, dragCancelLabel = 'Release to cancel', dragOpened = false, dragBlocked = false,
     dragPointer = null, dragTouch = false, dragSnapped = false, dragAngleSnap = 0,
-    cutStart = null, cutCurrent = null, cutPreviewFaces = null, cutPointer = null, cutLabel = '', cutReach = 1.5,
+    cut = null, cutLabel = '',
     lineBadge = '', lineReach = null, activeLineEdge = null, lineSideHints = null,
     activeBisector = null, pleatLine1 = null, angleScrub = null, unfoldHold = null,
     cmPerUnit = 7.5, hoverCorner = null, ghostFoldFaces = null,
@@ -4217,23 +4302,23 @@ function drawFreeStudioOverlay(ctx, width, height, cam, overlay, isDark, layerTh
 
   // ---- Mode C: Scissors ----
   if (interactMode === 'cut') {
-    // Snap targets (corners, midpoints, intersections) so cuts can start/end precisely
+    const on = ([x, y]) => projectPoint(worldToCamera(v3(x, y, 0), cam), width, height), { line = [], lines = [], gone = null, pointer = null, isStraight = true } = cut || {};
+    // Corners, middles and crossings, to cut from one to the other (a shape is drawn freely)
     if (snapPoints) {
       for (const sp of snapPoints) {
-        if (!cutStart && sp.kind !== 'vertex' && sp.kind !== 'midpoint' && sp.kind !== 'center') continue;
+        if (!(cut && isStraight) && sp.kind !== 'vertex' && sp.kind !== 'midpoint' && sp.kind !== 'center') continue;
         const pr = projectPoint(worldToCamera(snapWorldPos(sp, layerThick, viewSideZ), cam), width, height);
-        const isHov = (hoveredSnap && hoveredSnap === sp)
-          || (cutCurrent && Math.hypot(sp.x - cutCurrent.x, sp.y - cutCurrent.y) < 1e-3)
-          || (cutStart && Math.hypot(sp.x - cutStart.x, sp.y - cutStart.y) < 1e-3);
-        drawSnapDot(pr, sp, isHov, !!cutStart);
+        const isHov = (hoveredSnap && hoveredSnap === sp) || line.some(([x, y]) => Math.hypot(sp.x - x, sp.y - y) < 1e-3);
+        if (pointer && !isHov && Math.hypot(pr.x - pointer.x, pr.y - pointer.y) > 90) continue; // (those near the hand are enough)
+        drawSnapDot(pr, sp, isHov, !!cut && isStraight);
       }
     }
-    if (cutStart && cutCurrent) {
-      // Scrap preview: the piece that will fall away
-      if (cutPreviewFaces && cutPreviewFaces.length) {
+    if (pointer) {
+      // What will fall away
+      if (gone?.length) {
         ctx.save();
         ctx.beginPath();
-        for (const f of cutPreviewFaces) {
+        for (const f of gone) {
           const scr = f.pts.map(p => projectPoint(worldToCamera(p, cam), width, height));
           // Folded layers are mirrored: normalise winding so stacked layers union instead of cancelling
           let area2 = 0;
@@ -4250,63 +4335,39 @@ function drawFreeStudioOverlay(ctx, width, height, cam, overlay, isDark, layerTh
         ctx.fill('nonzero');
         ctx.restore();
       }
-      // The cut line runs right across the paper (scissors go through everything)
-      const dx = cutCurrent.x - cutStart.x, dy = cutCurrent.y - cutStart.y;
-      const L = Math.hypot(dx, dy);
-      if (L > 1e-4) {
-        const ux = dx / L, uy = dy / L;
-        const midX = (cutStart.x + cutCurrent.x) * 0.5, midY = (cutStart.y + cutCurrent.y) * 0.5;
-        const reach = Math.max(L * 0.5 + 0.05, cutReach * 2);
-        const e1 = projectPoint(worldToCamera(v3(midX - ux * reach, midY - uy * reach, 0), cam), width, height);
-        const e2 = projectPoint(worldToCamera(v3(midX + ux * reach, midY + uy * reach, 0), cam), width, height);
-        const a = projectPoint(worldToCamera(cutStart, cam), width, height);
-        const b = projectPoint(worldToCamera(cutCurrent, cam), width, height);
-        ctx.save();
-        ctx.lineCap = 'round';
-        // faint full-length guide
+      // The whole way of the scissors, and what of it the hand has drawn itself
+      const trace = (way, wide, ink, dash = []) => {
         ctx.beginPath();
-        ctx.setLineDash([2, 5]);
-        ctx.strokeStyle = isDark ? 'rgba(255,255,255,0.45)' : 'rgba(40,30,20,0.40)';
-        ctx.lineWidth = 1.2;
-        ctx.moveTo(e1.x, e1.y);
-        ctx.lineTo(e2.x, e2.y);
+        ctx.setLineDash(dash);
+        ctx.strokeStyle = ink;
+        ctx.lineWidth = wide;
+        way.forEach(({ x, y }, k) => (k ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
         ctx.stroke();
-        // the drawn snip
-        ctx.setLineDash([]);
-        ctx.beginPath();
-        ctx.strokeStyle = 'rgba(255,255,255,0.85)';
-        ctx.lineWidth = 4.2;
-        ctx.moveTo(a.x, a.y);
-        ctx.lineTo(b.x, b.y);
-        ctx.stroke();
-        ctx.beginPath();
-        ctx.setLineDash([9, 4]);
-        ctx.strokeStyle = isDark ? '#f5f2eb' : '#292524';
-        ctx.lineWidth = 2;
-        ctx.moveTo(a.x, a.y);
-        ctx.lineTo(b.x, b.y);
-        ctx.stroke();
-        ctx.setLineDash([]);
-        ctx.restore();
-      }
-      // Scissors glyph riding the fingertip, rotated along the cut
-      const tip = cutPointer || projectPoint(worldToCamera(cutCurrent, cam), width, height);
-      const a0 = projectPoint(worldToCamera(cutStart, cam), width, height);
-      const ang = Math.atan2(tip.y - a0.y, tip.x - a0.x);
+      };
       ctx.save();
-      ctx.translate(tip.x, tip.y);
-      ctx.rotate(ang + Math.PI);
+      ctx.lineCap = ctx.lineJoin = 'round';
+      for (const way of lines) trace(way.map(on), 1.2, isDark ? 'rgba(255,255,255,0.45)' : 'rgba(40,30,20,0.40)', [2, 5]);
+      if (line.length > 1) {
+        trace(line.map(on), 4.2, 'rgba(255,255,255,0.85)');
+        trace(line.map(on), 2, isDark ? '#f5f2eb' : '#292524', [9, 4]);
+      }
+      ctx.restore();
+      // Scissors riding the fingertip, turned the way they go
+      const tail = cut.trail.slice(-12).map(({ x, y }) => on([x, y])), from = tail.find(p => Math.hypot(p.x - pointer.x, p.y - pointer.y) < 24) || tail[0];
+      ctx.save();
+      ctx.translate(pointer.x, pointer.y);
+      ctx.rotate(Math.atan2(pointer.y - from.y, pointer.x - from.x) + Math.PI);
       ctx.font = '22px "Apple Color Emoji","Segoe UI Emoji","Noto Color Emoji",sans-serif';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillText('✂', 0, 0);
       ctx.restore();
-      if (cutLabel && cutPreviewFaces && cutPreviewFaces.length) {
+      if (cutLabel && gone?.length) {
         ctx.save();
         ctx.font = '600 11.5px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
         const tw = ctx.measureText(cutLabel).width;
-        const bx = Math.min(width - tw - 22, Math.max(10, tip.x - tw * 0.5 - 8));
-        const by = Math.max(12, tip.y - 46);
+        const bx = Math.min(width - tw - 22, Math.max(10, pointer.x - tw * 0.5 - 8));
+        const by = Math.max(12, pointer.y - 46);
         ctx.fillStyle = 'rgba(185, 28, 28, 0.94)';
         roundRect(ctx, bx, by, tw + 16, 22, 11);
         ctx.fill();

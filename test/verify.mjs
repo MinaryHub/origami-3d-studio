@@ -6764,6 +6764,11 @@ console.log('\n=== 84. A step in words, as the printed instructions say it ===')
   // Seen from behind left is right, and up is still up
   assert(says(carry(faces, corner, v3(-1, 1, 0), null, -0.3), 'fold', -1) === '왼쪽 아래 모서리를 오른쪽 위로 넘겨 접어요.', '84b: from behind');
   assert(says(carry(faces, corner, v3(1, 1, 0), null, -0.3), 'fold') === '오른쪽 아래 모서리를 뒤에서 위로 넘겨 접어요.', '84b: folded away from the eye');
+  // A sheet that was turned on the desk lies like that in the picture, too
+  const turned = (spin, side) => ko.handWords({ ...carryInWords(faces, carry(faces, corner, v3(-1, 1, 0)), side, spin), kind: 'fold' });
+  assert(turned(-Math.PI / 2, 1) === '왼쪽 아래 모서리를 오른쪽 위로 넘겨 접어요.' && turned(Math.PI, 1) === '왼쪽 위 모서리를 오른쪽 아래로 넘겨 접어요.', `84b: turned on the desk (${turned(-Math.PI / 2, 1)})`);
+  assert(turned(-Math.PI / 2, -1).startsWith('오른쪽 아래'), '84b: turned and seen from behind');
+  assert(ko.handOthersToo(false) === '나머지 모서리도 똑같이 접어요.' && en.handOthersToo(true) === 'The other edges do the same.', '84b: more than one other corner');
   assert(isCreasedOnly({ type: 'precrease' }) && isCreasedOnly({ type: 'valley', isPrecrease: true }) && !isCreasedOnly({ type: 'valley' }) && !isCreasedOnly(undefined), '84c: what is opened again');
   assert(sheetMoment({ type: 'precrease' }) < sheetMoment({ type: 'valley' }) && sheetMoment({ type: 'inTurn', folds: [{}, {}] }) < sheetMoment({ type: 'valley' }), '84c: its picture shows the first fold half over');
   // Creased and opened again the paper goes right over like any other fold: there it lies on top
@@ -6784,7 +6789,8 @@ console.log('\n=== 85. The box of works ===');
   assert(nameInGallery('배') === '배 2' && nameInGallery('배', boat.id) === '배' && nameInGallery('학') === '학', '85a: another one of that name gets a number');
   saveWorkToGallery(work('배 2', 0.2));
   assert(nameInGallery('배') === '배 3' && nameInGallery('배 2') === '배 3', '85a: … the next free one');
-  assert(isInGallery({ ...work('?', 0.1), id: boat.id }) && !isInGallery({ ...work('?', 0.1, 0.3), id: boat.id }) && !isInGallery(work('?', 0.1)), '85b: are these very folds saved?');
+  assert(isInGallery({ ...work('?', 0.1), id: boat.id }) && !isInGallery({ ...work('?', 0.1, 0.3), id: boat.id }) && isInGallery(work('?', 0.1)) && !isInGallery(work('?', 0.3)), '85b: are these very folds saved, be it as another work?');
+  assert(foldsAreSame(work('x', 0.1), { ...work('x', 0.1), steps: [{ ...fold(0.1), asThen: true, was: fold(0.2) }] }), '85b: how a step is to be read, and where it lay before, makes no other work of it');
   assert(foldsAreSame(work('x', 0.1), work('y', 0.1)) && !foldsAreSame(work('x', 0.1), { ...work('x', 0.1), paper: { ...paper, width: 2 } }), '85b: the same folds under another name, but not on other paper');
   assert(renameInGallery(boat.id, '돛단배').title === '돛단배' && loadGalleryWorks().find(w => w.id === boat.id).title === '돛단배' && renameInGallery('none', 'x') === null, '85b: renamed');
   // What something else took the place of is kept without being asked, the last three; what was saved stays as it was saved
@@ -6799,6 +6805,31 @@ console.log('\n=== 85. The box of works ===');
   assert(saveWorkToGallery(work('zu viel', 0.77)) === null && saveWorkToGallery({ ...work('배', 0.78), id: boat.id })?.steps[0].p1[0] === 0.78, '85d: a full box takes no more, but what is in it can be saved again');
   assert(!!saveWorkToGallery(work('접던 종이', 0.79), { aside: true }) && loadGalleryWorks().filter(w => !w.aside).length === 60, '85d: nor does it lose any for a sheet put aside');
   assert(deleteWorkFromGallery(boat.id).every(w => w.id !== boat.id) && loadGalleryWorks().filter(w => !w.aside).length === 59, '85d: thrown away');
+  // Where the box is nearly full, what was put aside makes room, never the photo on the paper of a work that was saved
+  const limit = (most) => {
+    globalThis.window.localStorage.setItem = (k, v) => {
+      if ([...kept].reduce((sum, [key, old]) => sum + (key === k ? 0 : key.length + old.length), k.length + String(v).length) > most) throw new Error('QuotaExceededError');
+      kept.set(k, String(v));
+    };
+  };
+  const photo = (n) => `data:image/png;base64,${'A'.repeat(n)}`, inBox = () => loadGalleryWorks().map(w => `${w.aside ? '-' : ''}${w.title}${w.customFrontTexUrl ? '*' : ''}`).join(' ');
+  kept.clear();
+  limit(12000);
+  saveWorkToGallery({ ...work('A', 0.1), customFrontTexUrl: photo(3000) });
+  saveWorkToGallery({ ...work('b', 0.2), customFrontTexUrl: photo(2500) }, { aside: true });
+  saveWorkToGallery({ ...work('C', 0.3), customFrontTexUrl: photo(3000) });
+  assert(inBox() === 'C* -b* A*', `85f: all of it has room (${inBox()})`);
+  saveWorkToGallery({ ...work('d', 0.4), customFrontTexUrl: photo(3500) }, { aside: true });
+  assert(inBox() === '-d C* -b* A*', `85f: the photo of a sheet that is only put aside is left out (${inBox()})`);
+  assert(saveWorkToGallery({ ...work('E', 0.5), customFrontTexUrl: photo(3500) }).customFrontTexUrl && inBox() === 'E* -d C* -b A*', `85f: a work that is saved takes the room of such a photo (${inBox()})`);
+  assert(!saveWorkToGallery({ ...work('F', 0.6), customFrontTexUrl: photo(3500) }).customFrontTexUrl && inBox() === 'F E* C* A*', `85f: and with no more room for its own it is saved without (${inBox()})`);
+  limit(100);
+  assert(saveWorkToGallery(work('g', 0.7), { aside: true }) === null && saveWorkToGallery(work('H', 0.8)) === null && inBox() === 'F E* C* A*', '85f: where there is no room at all, everything stays as it is');
+  // Scissors go along what somebody else may have written down
+  kept.clear();
+  limit(1e9);
+  const cutAlong = (lines) => saveWorkToGallery({ ...work('K', 0.1), steps: [fold(0.1), { type: 'cut', lines }] }).steps.length;
+  assert(cutAlong([[[0, 0], [1, 0.5]]]) === 2 && [5, [], [[[0, 0]]], [[[0, 0], [1, null]]], [[[0, 0], 'x']], [[[0, 0], [NaN, 1]]]].every(q => cutAlong(q) === 1), '85g: a cut along no way at all is left out');
   // The paper on the desk is there again the next day, and so is the kind of sheet that was taken last
   saveDraftToStorage(work('초안', 0.2));
   assert(loadDraftFromStorage().paperMaterial === 'foil' && loadDraftFromStorage().steps.length === 1, '85e: the draft knows what paper it is made of');

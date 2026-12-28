@@ -28,10 +28,16 @@ export function undoDepth(steps) {
   return times;
 }
 
+/** Are these ways that scissors can go: some points each, all of them numbers? */
+function areCutLines(lines) {
+  const isWay = (line) => Array.isArray(line) && line.length > 1 && line.length <= 600 && line.every(p => Array.isArray(p) && Number.isFinite(p[0]) && Number.isFinite(p[1]));
+  return Array.isArray(lines) && lines.length > 0 && lines.length <= 24 && lines.every(isWay);
+}
+
 function sanitizeSteps(steps) {
   if (!Array.isArray(steps)) return [];
   return steps
-    .filter(s => s && typeof s === 'object' && typeof s.type === 'string')
+    .filter(s => s && typeof s === 'object' && typeof s.type === 'string' && (s.type !== 'cut' || !s.lines || areCutLines(s.lines)))
     .map(({ was, ...s }) => { // (`was`: where the fold lay before it was shifted, only good for Undo)
       if (typeof s.note === 'string') {
         const cleanNote = s.note.trim().slice(0, 240);
@@ -139,42 +145,34 @@ export function loadGalleryWorks() {
   }
 }
 
-/** Folds that something else took the place of, unsaved, make room for later ones; what was saved stays. */
-function persistGalleryWorks(list) {
-  let asides = 0;
-  const capped = list.filter(w => !w.aside || ++asides <= MAX_ASIDE_ITEMS);
-  try {
-    window.localStorage.setItem(GALLERY_KEY, JSON.stringify(capped));
-    return true;
-  } catch {
-    // 1st fallback: strip heavy custom textures before dropping thumbnails
+/**
+ * Writes the box, the latest work first, and gives back what is in it then; null if there was no room.
+ * Folds that something else took the place of, unsaved, make room for later ones: their photos go first, then they themselves,
+ * the oldest before the others. After them the photo of the `newest` work has to go, and the little pictures of old ones.
+ * The photo on the paper of a work that was saved is never touched.
+ */
+function persistGalleryWorks(list, newest = null) {
+  let asides = 0, kept = list.filter(w => !w.aside || ++asides <= MAX_ASIDE_ITEMS);
+  const isWritten = () => {
     try {
-      const noTex = capped.map((item) => {
-        if (!item.customFrontTexUrl && !item.customBackTexUrl) return item;
-        const c = { ...item };
-        delete c.customFrontTexUrl;
-        delete c.customBackTexUrl;
-        return c;
-      });
-      window.localStorage.setItem(GALLERY_KEY, JSON.stringify(noTex));
+      window.localStorage.setItem(GALLERY_KEY, JSON.stringify(kept));
       return true;
     } catch {
-      // 2nd fallback: also strip oldest thumbnails
-      try {
-        const trimmed = capped.map((item, i) => {
-          const c = { ...item };
-          delete c.customFrontTexUrl;
-          delete c.customBackTexUrl;
-          if (i > 4) c.thumb = '';
-          return c;
-        });
-        window.localStorage.setItem(GALLERY_KEY, JSON.stringify(trimmed));
-        return true;
-      } catch {
-        return false;
-      }
+      return false;
     }
+  };
+  const lighten = (isMeant, change) => {
+    kept = kept.map((w, i) => (isMeant(w, i) ? change(w) : w));
+    return isWritten();
+  };
+  const isNew = (w) => !!newest && w.id === newest.id, withoutPhotos = ({ customFrontTexUrl, customBackTexUrl, ...work }) => work, withoutThumb = (w) => ({ ...w, thumb: '' });
+  if (isWritten() || lighten(w => w.aside && isNew(w), withoutPhotos) || lighten(w => w.aside, withoutPhotos)) return kept;
+  for (let old; (old = kept.map(w => !!w.aside && !isNew(w)).lastIndexOf(true)) >= 0;) {
+    kept = kept.filter((w, i) => i !== old);
+    if (isWritten()) return kept;
   }
+  if (lighten(isNew, newest?.aside ? withoutThumb : withoutPhotos)) return kept;
+  return !newest?.aside && lighten((w, i) => i > 4, withoutThumb) ? kept : null;
 }
 
 const VALID_PATTERNS = new Set(['washi', 'asanoha', 'dots', 'stripes', 'grid', 'gradient']);
@@ -196,24 +194,24 @@ export function nameInGallery(title, id = null) {
   return name;
 }
 
-const foldsOf = ({ steps, paper }) => JSON.stringify([sanitizeSteps(steps), paper.width, paper.height, paper.rotationDeg || 0]);
+// (`asThen`: only how an old step is to be read, see asSavedThen())
+const foldsOf = ({ steps, paper }) => JSON.stringify([sanitizeSteps(steps).map(({ asThen, ...s }) => s), paper?.width, paper?.height, paper?.rotationDeg || 0]);
 
 export function foldsAreSame(a, b) {
   return foldsOf(a) === foldsOf(b);
 }
 
-/** Are these very folds in the box? */
+/** Are these very folds in the box, as this work or saved as another one? */
 export function isInGallery(work) {
-  const kept = work.id && loadGalleryWorks().find(w => w.id === work.id);
-  return !!kept && foldsAreSame(kept, work);
+  return loadGalleryWorks().some(w => (w.id === work.id || !w.aside) && foldsAreSame(w, work));
 }
 
 /** What lies on the desk goes into the box; `aside`: only because something else takes its place. null: there is no room for it. */
 export function saveWorkToGallery(work, { aside = false } = {}) {
   const all = loadGalleryWorks(), own = all.find(w => w.id === work.id);
   if (!aside && !(own && !own.aside) && all.filter(w => !w.aside).length >= MAX_GALLERY_ITEMS) return null;
-  // (what was saved keeps the state it was saved in, and the same folds are put aside only once)
-  const list = aside ? all.filter(w => !w.aside || (w.id !== work.id && !foldsAreSame(w, work))) : all;
+  // (what was saved keeps the state it was saved in, and the same folds are put aside only once, not at all beside a saved work)
+  const list = all.filter(w => !w.aside || (w.id !== work.id && !foldsAreSame(w, work)));
   const id = (!aside || own?.aside) && work.id ? work.id : `w_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
   const entry = {
     id,
@@ -240,7 +238,7 @@ export function saveWorkToGallery(work, { aside = false } = {}) {
     list.splice(existingIdx, 1);
   }
   list.unshift(entry);
-  return persistGalleryWorks(list) ? entry : null;
+  return persistGalleryWorks(list, entry)?.find(w => w.id === id) || null;
 }
 
 /** null if it could not be kept. */

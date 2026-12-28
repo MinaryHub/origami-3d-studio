@@ -18,6 +18,7 @@ const moduleOrder = [
   'src/pockets.js',
   'src/creasePattern.js',
   'src/pleats.js',
+  'src/scissors.js',
   'src/gifEncoder.js',
   'src/planarEngine.js',
   'src/foldPictures.js',

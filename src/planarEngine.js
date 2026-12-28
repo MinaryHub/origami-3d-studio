@@ -14,6 +14,7 @@ import { blowUp, blowUpInPieces } from './bag.js';
 import { fourPockets, pocketsAtRest, mouthBetween } from './pockets.js';
 import { creasesAsBent } from './creasePattern.js';
 import { pleatsOf, pleatsToCome, stripsHanging } from './pleats.js';
+import { applyCutMasks, makeCutMask, outlinesOf, snipAlong, splitFaceByUVLine, uvBounds } from './scissors.js';
 
 // Each face may carry `up`: the unit direction in which higher layer indices stack for
 // that face. It is +z for paper lying in the table plane and is rotated together with
@@ -6870,121 +6871,37 @@ function spanOnCrease(moving, origin, axis, normal) {
 // fold, snip, unfold reveals the cut pattern (kirigami / paper snowflakes).
 // ---------------------------------------------------------------------------
 
-/** Split a face by a line in UV space, interpolating 3D points. left = cross > 0. */
-function splitFaceByUVLine(face, ax, ay, bx, by) {
-  const n = face.uvs.length;
-  const ex = bx - ax, ey = by - ay;
-  const d = face.uvs.map(uv => {
-    const v = ex * (uv.v - ay) - ey * (uv.u - ax);
-    return Math.abs(v) < 1e-9 ? 0 : v;
-  });
-  let hasL = false, hasR = false;
-  for (const v of d) { if (v > 0) hasL = true; if (v < 0) hasR = true; }
-  if (!hasR) return { left: face, right: null };
-  if (!hasL) return { left: null, right: face };
-  const L = { pts: [], uvs: [] }, R = { pts: [], uvs: [] };
-  for (let i = 0; i < n; i++) {
-    const j = (i + 1) % n;
-    const pi = face.pts[i], ui = face.uvs[i];
-    if (d[i] >= 0) { L.pts.push({ ...pi }); L.uvs.push({ ...ui }); }
-    if (d[i] <= 0) { R.pts.push({ ...pi }); R.uvs.push({ ...ui }); }
-    if ((d[i] > 0 && d[j] < 0) || (d[i] < 0 && d[j] > 0)) {
-      const t = d[i] / (d[i] - d[j]);
-      const ip = { x: pi.x + (face.pts[j].x - pi.x) * t, y: pi.y + (face.pts[j].y - pi.y) * t, z: (pi.z || 0) + ((face.pts[j].z || 0) - (pi.z || 0)) * t };
-      const iu = { u: ui.u + (face.uvs[j].u - ui.u) * t, v: ui.v + (face.uvs[j].v - ui.v) * t };
-      L.pts.push(ip); L.uvs.push(iu);
-      R.pts.push({ ...ip }); R.uvs.push({ ...iu });
-    }
-  }
-  const ok = (P) => {
-    if (P.uvs.length < 3) return false;
-    let a = 0;
-    for (let i = 0; i < P.uvs.length; i++) {
-      const p = P.uvs[i], q = P.uvs[(i + 1) % P.uvs.length];
-      a += p.u * q.v - q.u * p.v;
-    }
-    return Math.abs(a) > 2e-8;
-  };
-  return {
-    left: ok(L) ? { ...face, pts: L.pts, uvs: L.uvs } : null,
-    right: ok(R) ? { ...face, pts: R.pts, uvs: R.uvs } : null,
-  };
-}
-
-function uvBounds(uvs) {
-  let a = Infinity, b = -Infinity, c = Infinity, d = -Infinity;
-  for (const p of uvs) { if (p.u < a) a = p.u; if (p.u > b) b = p.u; if (p.v < c) c = p.v; if (p.v > d) d = p.v; }
-  return { minU: a, maxU: b, minV: c, maxV: d };
-}
-
-/** Remove every cut-mask region (convex UV polygons) from a list of faces. */
-function applyCutMasks(faces, masks) {
-  if (!masks || masks.length === 0) return faces;
-  let cur = faces;
-  for (const mask of masks) {
-    const mb = mask.bounds;
-    const next = [];
-    for (const f of cur) {
-      const fb = uvBounds(f.uvs);
-      if (fb.maxU <= mb.minU + 1e-6 || fb.minU >= mb.maxU - 1e-6 || fb.maxV <= mb.minV + 1e-6 || fb.minV >= mb.maxV - 1e-6) {
-        next.push(f);
-        continue;
-      }
-      // Convex difference: peel off the part outside each mask edge, keep shrinking the rest
-      let remaining = f;
-      const m = mask.poly;
-      for (let k = 0; k < m.length && remaining; k++) {
-        const a = m[k], b = m[(k + 1) % m.length];
-        const { left, right } = splitFaceByUVLine(remaining, a.u, a.v, b.u, b.v);
-        if (right) next.push(right); // outside (mask is CCW, interior on the left)
-        remaining = left;
-      }
-      // whatever remains lies inside the mask: cut away
-    }
-    cur = next;
-  }
-  return cur;
-}
-
-function makeCutMask(uvs) {
-  let area = 0;
-  for (let i = 0; i < uvs.length; i++) {
-    const p = uvs[i], q = uvs[(i + 1) % uvs.length];
-    area += p.u * q.v - q.u * p.v;
-  }
-  const poly = (area < 0 ? uvs.slice().reverse() : uvs.slice()).map(p => ({ u: p.u, v: p.v }));
-  return { poly, bounds: uvBounds(poly) };
-}
-
 function withCutState(frame, state) {
   return { ...frame, cuts: state.cuts || [] };
 }
 
-function compileCutStep(baseState, step) {
-  const p1 = v3(step.p1[0], step.p1[1], 0);
-  const p2 = v3(step.p2[0], step.p2[1], 0);
-  const axis = norm(sub(p2, p1));
-  const planeNormal = norm(cross(v3(0, 0, 1), axis));
-  const discard = step.side >= 0 ? 1 : -1;
-  const keepFaces = [];
-  const dropFaces = [];
-  const newCuts = [];
-  const newMasks = [];
-  for (const f of baseState.faces) {
-    const { pos, neg } = cutSheet(f, p1, planeNormal, discard);
-    const seg = extractCreaseSegmentUV(pos, neg, p1, planeNormal);
-    if (seg) newCuts.push(seg);
-    const drop = discard > 0 ? pos : neg;
-    const keep = discard > 0 ? neg : pos;
-    if (keep) keepFaces.push({ pts: keep.pts, uvs: keep.uvs, layer: f.layer, up: f.up });
-    if (drop) {
-      dropFaces.push({ pts: drop.pts, uvs: drop.uvs, layer: f.layer, up: f.up });
-      newMasks.push(makeCutMask(drop.uvs));
-    }
+/** What a straight cut right across everything leaves and takes away: { kept, gone, cuts }. */
+function cutAcross({ faces }, { p1: [x1, y1], p2: [x2, y2], side }) {
+  const origin = v3(x1, y1, 0), planeNormal = norm(cross(v3(0, 0, 1), norm(sub(v3(x2, y2, 0), origin)))), discard = side >= 0 ? 1 : -1;
+  const kept = [], gone = [], cuts = [];
+  for (const f of faces) {
+    const { pos, neg } = cutSheet(f, origin, planeNormal, discard);
+    const seg = extractCreaseSegmentUV(pos, neg, origin, planeNormal);
+    if (seg) cuts.push(seg);
+    const drop = discard > 0 ? pos : neg, keep = discard > 0 ? neg : pos;
+    if (keep) kept.push({ pts: keep.pts, uvs: keep.uvs, layer: f.layer, up: f.up });
+    if (drop) gone.push({ pts: drop.pts, uvs: drop.uvs, layer: f.layer, up: f.up });
   }
+  return { kept, gone, cuts };
+}
+
+/**
+ * Scissors: straight across everything (`p1`, `p2`, the scrap on that `side`), or along drawn `lines`, each a row of [x, y], where what is
+ * no longer joined to most of the paper comes off (`isOther`: where that is what is kept).
+ */
+function compileCutStep(baseState, step) {
+  const lines = step.lines || null;
+  const { kept: keepFaces, gone: dropFaces, cuts: newCuts } = (lines ? snipAlong(baseState.faces, lines, !!step.isOther) : cutAcross(baseState, step)) || { kept: baseState.faces, gone: [], cuts: [] };
   const cuts = [...(baseState.cuts || []), ...newCuts];
-  const cutMasks = [...(baseState.cutMasks || []), ...newMasks];
-  const away = scale(planeNormal, discard);
+  const cutMasks = [...(baseState.cutMasks || []), ...dropFaces.map(f => makeCutMask(f.uvs))];
+  const [first, last] = lines ? [lines[0][0], lines[0][lines[0].length - 1]] : [step.p1, step.p2], p1 = v3(first[0], first[1], 0), p2 = v3(last[0], last[1], 0);
+  const away = lines ? scrapGoes(keepFaces, dropFaces) : scale(norm(cross(v3(0, 0, 1), norm(sub(p2, p1)))), step.side >= 0 ? 1 : -1);
+  const guides = lines ? lines.map(line => ({ p1, p2, type: 'cut', path: line.map(([x, y]) => v3(x, y, 0)) })) : [{ p1, p2, type: 'cut' }];
   const evaluate = (t) => {
     const e = easeInOutCubic(t);
     if (e >= 0.999) return { faces: keepFaces, creases: baseState.creases, cuts, guides: [] };
@@ -6999,7 +6916,7 @@ function compileCutStep(baseState, step) {
       faces: [...keepFaces, ...moved],
       creases: baseState.creases,
       cuts: e > 0.02 ? cuts : (baseState.cuts || []),
-      guides: [{ p1, p2, type: 'cut' }],
+      guides,
     };
   };
   const endState = {
@@ -7018,6 +6935,13 @@ function compileCutStep(baseState, step) {
     physicsNote: '',
     cutInfo: { removedFaces: dropFaces.length, keptFaces: keepFaces.length },
   };
+}
+
+/** Which way a scrap leaves: away from the middle of what is kept, towards the hands if it lies there itself. */
+function scrapGoes(kept, gone) {
+  const middle = (faces) => scale(faces.reduce((s, f) => add(s, scale(polyCentroid(f.pts), polyArea3D(f.pts))), v3(0, 0, 0)), 1 / Math.max(1e-9, faces.reduce((s, f) => s + polyArea3D(f.pts), 0)));
+  const way = sub(middle(gone), middle(kept)), len = Math.hypot(way.x, way.y);
+  return len > 0.12 ? v3(way.x / len, way.y / len, 0) : v3(0, -1, 0);
 }
 
 /** Total paper area (UV units, all layers) on each side of a world-space line — for picking the scrap. */
@@ -8664,8 +8588,8 @@ export function computeSnapPoints(paperState, { dense = false, scaleMode = 'tent
   };
 
   let gMinLayer = Infinity, gMaxLayer = -Infinity;
-  const midLabel = scaleMode === 'tenth' ? '50%' : '1/2';
-  for (const f of paperState.faces) {
+  const midLabel = scaleMode === 'tenth' ? '50%' : '1/2', sheets = paperState.cutMasks?.length ? outlinesOf(paperState.faces, paperState.creases) : paperState.faces;
+  for (const f of sheets) {
     const fl = f.layer || 0;
     if (fl < gMinLayer) gMinLayer = fl;
     if (fl > gMaxLayer) gMaxLayer = fl;
@@ -8674,7 +8598,8 @@ export function computeSnapPoints(paperState, { dense = false, scaleMode = 'tent
       const a = f.pts[i];
       const b = f.pts[(i + 1) % n];
       const eLen = dist3(a, b);
-      addUnique(a, 'vertex', fl, eLen);
+      if (!f.bows?.[i]) addUnique(a, 'vertex', fl, eLen);
+      if (f.bows?.[i] || f.bows?.[(i + 1) % n]) continue; // (a stretch of a bow has no middle)
       const e = addEdge(a, b, fl);
       addUnique(
         { x: (a.x + b.x) * 0.5, y: (a.y + b.y) * 0.5, z: ((a.z || 0) + (b.z || 0)) * 0.5 },
@@ -8723,7 +8648,7 @@ export function computeSnapPoints(paperState, { dense = false, scaleMode = 'tent
 
   // Face centres (including tilted / 90° standing 3D faces!) + Triangle Incenters + Scale Ticks
   if (dense) {
-    for (const f of paperState.faces) {
+    for (const f of sheets) {
       const area = polyArea3D(f.pts);
       if (area < 0.015) continue;
       const fl = f.layer || 0;

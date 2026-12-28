@@ -266,10 +266,12 @@ export function pickCarryCorner(frames, suggested, pathOf) {
 
 /**
  * What a hand does in such a step, to be put into words: the place on the paper of the corner or edge it takes
- * ({ x, y }: -1 left or below, 1 right or above, 0 in between), and which way that goes. `side` -1: seen from behind.
+ * ({ x, y }: -1 left or below, 1 right or above, 0 in between), and which way that goes, as the sheet lies in the picture:
+ * turned by `spin`. `side` -1: seen from behind.
  */
-export function carryInWords(faces, { p, path: { samples }, edge }, side = 1) {
-  const all = faces.flatMap(f => f.pts), end = samples[samples.length - 1].p, mid = samples[samples.length >> 1].p, way = sub(end, p), L = Math.hypot(way.x, way.y) || 1;
+export function carryInWords(faces, carry, side = 1, spin = 0) {
+  const lies = (q) => turnFlat(q, spin), all = faces.flatMap(f => f.pts.map(lies)), { samples } = carry.path, p = lies(carry.p), edge = carry.edge && lies(carry.edge);
+  const end = lies(samples[samples.length - 1].p), mid = lies(samples[samples.length >> 1].p), way = sub(end, p), L = Math.hypot(way.x, way.y) || 1;
   const on = (q, c) => { const lo = Math.min(...all.map(a => a[c])), hi = Math.max(...all.map(a => a[c])); return ((q[c] - lo) / (hi - lo || 1)) * 2 - 1; };
   const sign = (v, least) => (Math.abs(v) > least ? Math.sign(v) : 0), at = edge || p;
   return {
