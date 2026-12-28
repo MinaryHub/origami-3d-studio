@@ -16,7 +16,7 @@ import { GifEncoder, createGifWorker } from './gifEncoder.js';
 import { checkFlatFoldable, hitTestCrease2D, parseFoldFileText } from './origamiAnalysis.js';
 import { creasePatternOf, countCreases } from './creasePattern.js';
 import { PLEAT_WAYS } from './pleats.js';
-import { isMereSeam, ledOut, runOn, snipAlong, strokeMeant } from './scissors.js';
+import { isMereSeam, ledOut, runOn, scrapsInSight, snipAlong, strokeMeant } from './scissors.js';
 import { UI_STRINGS, getInitialLang, saveLang, localizeModel } from './i18n.js';
 import { createPaperAudio } from './paperAudio.js';
 import { getPaperMaterial, createSpringState, stepDampedSpring, hasLanded, computeSpringbackDeg } from './paperPhysics.js';
@@ -7675,7 +7675,7 @@ export function initOrigamiStudio() {
       if (axisX !== null) whole.push(led.map(([x, y]) => [2 * axisX - x, y]));
     }
     const lines = whole.map(list => list.map(q => q.map(v => Math.round(v * 1e6) / 1e6)));
-    const gone = lines.length ? snipAlong(faces, lines, cut.isOther)?.gone || null : null;
+    const parted = lines.length ? snipAlong(faces, lines, cut.isOther) : null, gone = parted && scrapsInSight(parted, isViewingBackSide() ? -1 : 1);
     Object.assign(cut, { line, isStraight, isRing, lines, gone, isStale: false, readAt: performance.now(), cost: performance.now() - began });
     updateFreeBanner();
   }

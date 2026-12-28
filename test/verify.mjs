@@ -15,7 +15,7 @@ import {
 import { squeezeJs, squeezeCss } from '../tools/squeeze.js';
 import { createPaperAudio } from '../src/paperAudio.js';
 import { squeezeText, unsqueezeText } from '../src/shortLink.js';
-import { ledOut, outlinesOf, runOn, seamsOf, snipAlong, strokeMeant } from '../src/scissors.js';
+import { ledOut, outlinesOf, runOn, scrapsInSight, seamsOf, snipAlong, strokeMeant } from '../src/scissors.js';
 import { buildCreasePatternSvg, renderInstructionSheetCanvas, isCreasedOnly, sheetMoment, pagesOfSheet, closeUp, sizeInWords } from '../src/studioExporters.js';
 import { evenness } from '../src/bag.js';
 import { outcomeOf, picturesOfWays } from '../src/foldPictures.js';
@@ -7417,6 +7417,102 @@ console.log('--- Testing 90: Paper in half, and in half again ---');
   assert(!endAt(doors, -0.25, 1, 0.7, -0.7) && !endAt(doors, 0.25, -1, -0.7, 0.7) && endAt(doors, 0.25, 1, 0.7, -0.7, -1), '101d: … a door ends on its own, and from behind the sheet that carries both ends with them');
   assert(!endAt(strip, -0.5, 1, 0.7, 0.7) && !isWholeEnd(strip, strip, { x: -0.5, y: 0 }, { a: { x: -1, y: 0 }, b: { x: 0, y: 0 } }, { x: 0, y: -1 }), '101d: … and where paper goes on behind there is no end');
   console.log('  [OK] Scribbles with the scissors, damaged links, works in other paper, ends of strips');
+}
+
+{
+  console.log('\n--- 102. The scissors take off what they cut off, no more and no less ---');
+  const crease = (x1, y1, x2, y2, more = {}) => ({ type: 'valley', p1: [x1, y1], p2: [x2, y2], side: 1, angleDeg: 180, layerScope: 'all', ...more }), open = { type: 'unfoldAll' };
+  const lies = (...steps) => compilePlanarTimeline(createInitialPaper(2, 2), steps).finalState, share = (faces) => faces.reduce((sum, { uvs }) => sum + Math.abs(uvs.reduce((a, p, i) => { const q = uvs[(i + 1) % uvs.length]; return a + p.u * q.v - q.u * p.v; }, 0)) / 2, 0);
+  const is = (a, b) => Math.abs(a - b) < 1e-3, turned = (line) => [...line].reverse(), told = (...sums) => sums.map(s => s.toFixed(4)).join(' ');
+  /** What stays and what goes of folded paper, as shares of the sheet: whichever way round the lines were drawn, and when it is the other part that is kept. */
+  const cutsTo = (faces, lines, stays, what) => {
+    for (const way of [lines, lines.map(turned)]) {
+      const cut = snipAlong(faces, way), other = snipAlong(faces, way, true), all = share(faces);
+      assert(cut && other && is(share(cut.kept), stays) && is(share(cut.gone), all - stays) && is(share(other.kept), all - stays), `${what}: ${cut ? told(share(cut.kept), share(cut.gone), other ? share(other.kept) : 0) : 'nothing cut'}`);
+    }
+  };
+
+  // 102a. Along a crease and off it: the paper beyond the crease stays where the scissors did not go
+  const halved = lies(crease(0, 3, 0, -3), open).faces, third = 1 / 3, net = lies(...[[third, 3, third, -3], [-third, 3, -third, -3], [-3, third, 3, third], [-3, -third, 3, -third]].map(at => crease(...at, { type: 'precrease' }))).faces;
+  cutsTo(halved, [[[0, 1.1], [0, 0], [1.1, 0]]], 3 / 4, '102a: a quarter of a sheet that was folded in half');
+  cutsTo(net, [[[third, 1.1], [third, third], [1.1, third]]], 8 / 9, '102a: one field of nine');
+  cutsTo(net, [[[-third, 1.1], [-third, third], [third, third], [third, 1.1]]], 8 / 9, '102a: … in the middle of a side');
+  cutsTo(net, [[[-third, third], [third, third], [third, -third], [-third, -third], [-third, third]]], 8 / 9, '102a: … and in the middle of the sheet');
+  assert(!snipAlong(halved, [[[0, 1.1], [0, 0.2]]]), '102a: half way down a crease nothing comes off');
+  const rim = snipAlong(halved, [[[0, 1.1], [0, 0], [1.1, 0]]]).cuts;
+  assert(is(rim.reduce((sum, c) => sum + Math.hypot(c.u2 - c.u1, c.v2 - c.v1), 0), 1), `102a: the crease that was cut along is a rim now (${JSON.stringify(rim)})`);
+
+  // 102b. A stroke right across always cuts, however it was rounded
+  const blank = lies().faces, short = (line) => line.map(at => at.map(c => Math.round(c * 1e6) / 1e6));
+  let seed = 11, none = 0, odd = 0;
+  const roll = (a, b) => { seed = (seed * 16807) % 2147483647; return a + ((b - a) * seed) / 2147483647; };
+  for (let k = 0; k < 400; k++) {
+    const x = roll(-0.8, 0.8), y = roll(-0.9, 0.2), tip = [x + roll(-0.02, 0.02), y + roll(0.05, 0.6)], cut = snipAlong(blank, [short(ledOut(blank, [[x + roll(-0.2, 0.2), roll(-1.1, -0.98)], tip, [roll(-0.8, 0.8), roll(0.95, 1.12)]], 0.1))]);
+    if (!cut) none++;
+    else if (!is(share(cut.kept) + share(cut.gone), 1) || share(cut.gone) < 0.02) odd++;
+  }
+  assert(none === 0 && odd === 0, `102b: right across the sheet: ${none} of 400 cut nothing, ${odd} are odd`);
+  cutsTo(blank, [[[-0.36635, -1.029752], [-0.378375, -0.936783], [-0.644401, 1.12]]], share(snipAlong(blank, [[[-0.36635, -1.029752], [-0.378375, -0.936783], [-0.644401, 1.12]]])?.kept || []) || 1, '102b: with a corner of a hair');
+
+  // 102c. A flap that stands upright comes off along its foot
+  for (const [[a, b], [c, d], flap] of [[[0.2, 1], [1, 0.2], 0.08], [[0.5, 1], [0.5, -1], 0.25], [[-1, 0.4], [0.3, 1], 0.0975]]) {
+    for (const side of [1, -1]) {
+      const { faces } = lies(crease(a, b, c, d, { side, angleDeg: 90 })), line = ledOut(faces, [[a, b], [c, d]], 0.1), parts = faces.map(f => share([f])).sort((p, q) => p - q);
+      assert(faces.length === 2 && is(parts[0], flap) && line.every(at => at.every(Number.isFinite)), `102c: the line along the foot is a plain one (${JSON.stringify(line)})`);
+      cutsTo(faces, [line], 1 - flap, `102c: a flap standing on ${a},${b} – ${c},${d} (${side})`);
+    }
+  }
+
+  // 102d. Cut mirrored, both sides are treated alike, however slim what is left in the middle
+  for (const half of [0.05, 0.21, 0.35, 0.6]) {
+    const line = [[-half, 1.1], [-half, -1.1]], twin = line.map(([x, y]) => [-x, y]);
+    cutsTo(blank, [line, twin], Math.max(half, 1 - half), `102d: a band of ${half * 2} in the middle`);
+    cutsTo(halved, [line, twin], Math.max(half, 1 - half), `102d: … of a sheet folded before`);
+  }
+  const doors = lies(crease(0.5, -3, 0.5, 3, { side: -1 }), crease(-0.5, -3, -0.5, 3)).faces, slit = [[-0.4387, -1.03], [-0.423, 1.0865]], even = snipAlong(doors, [slit, slit.map(([x, y]) => [-x, y])]);
+  const left = share(even.kept.filter(f => f.pts.reduce((s, p) => s + p.x, 0) < 0)), leftGone = share(even.gone.filter(f => f.pts.reduce((s, p) => s + p.x, 0) < 0 && f.pts.every(p => p.x < 0.01))), rightGone = share(even.gone.filter(f => f.pts.every(p => p.x > -0.01)));
+  assert(even && Math.abs(leftGone - rightGone) < 1e-6 && left > 0, `102d: the doors of a cupboard lose the same on both sides (${told(left, leftGone, rightGone)})`);
+
+  // 102e. A scrap that hangs on nothing falls out, a second half of the paper stays
+  const lapped = lies(crease(-0.55, 1, -0.95, -1, { side: -1 }));
+  let scraps = 0, floating = 0;
+  for (let k = 0; k < 300; k++) {
+    const line = [[roll(-1, 0.4), 1.1], [roll(-1, 0.2), roll(-0.6, 0.8)], [roll(-1.2, 0.6), roll(-1.1, -1.02)]], cut = snipAlong(lapped.faces, [line], k % 2 === 1);
+    if (!cut) continue;
+    scraps += cut.gone.some(f => f.isLoose) ? 1 : 0;
+    // (what is kept, laid out flat: pieces that touch along a stretch of their edges are one)
+    const at = cut.kept, up = at.map((_, i) => i), root = (i) => (up[i] === i ? i : root(up[i]));
+    at.forEach((f, i) => at.forEach((g, m) => {
+      if (m <= i || root(i) === root(m)) return;
+      const meets = f.uvs.some((a, e) => { const b = f.uvs[(e + 1) % f.uvs.length], du = b.u - a.u, dv = b.v - a.v, len = Math.hypot(du, dv); return len > 1e-4 && g.uvs.some((p, n) => { const q = g.uvs[(n + 1) % g.uvs.length], off = (r) => Math.abs((r.u - a.u) * dv - (r.v - a.v) * du) / len, along = (r) => ((r.u - a.u) * du + (r.v - a.v) * dv) / len; return off(p) < 2e-4 && off(q) < 2e-4 && Math.min(len, Math.max(along(p), along(q))) - Math.max(0, Math.min(along(p), along(q))) > 1e-3; }); });
+      if (meets) up[root(i)] = root(m);
+    }));
+    const pieces = new Map();
+    at.forEach((f, i) => pieces.set(root(i), (pieces.get(root(i)) || 0) + share([f])));
+    const largest = Math.max(...pieces.values());
+    floating += [...pieces.values()].filter(s => s > 1e-3 && s < largest * 0.55).length;
+  }
+  assert(scraps > 5 && floating === 0, `102e: ${scraps} cuts leave a loose scrap, ${floating} float beside the sheet`);
+  const packet = lies(crease(0, 3, 0, -3)).faces, twoLeft = snipAlong(packet, [[[-0.02, 1.1], [-0.02, -1.1]]]);
+  const [low, high] = packet.map(f => Math.min(...f.pts.map(p => p.x)) < -0.5);
+  assert(low === high && twoLeft && twoLeft.kept.length === 2 && !twoLeft.gone.some(f => f.isLoose), `102e: a packet whose ridge is cut off is two sheets (${twoLeft?.kept.length})`);
+
+  // 102f. A notch in the rim of a finished model: only what lies in it is gone, and what hung on that alone
+  for (const item of ORIGAMI_CATALOG) {
+    if (!item.id.startsWith('model-')) continue;
+    const { faces } = compilePlanarTimeline(item.paper || createInitialPaper(2, 2), item.steps).finalState, all = faces.flatMap(f => f.pts), x = all.reduce((s, p) => s + p.x, 0) / all.length, y0 = Math.min(...all.map(p => p.y)), y1 = Math.max(...all.map(p => p.y)), deep = y0 + (y1 - y0) * 0.21;
+    const line = [[x - 0.153, y0 - 0.1], [x + 0.011, deep], [x + 0.187, y0 - 0.1]], cut = snipAlong(faces, [line]);
+    if (!cut) continue;
+    const isIn = (p) => { const [[ax, ay], [bx, by], [cx, cy]] = line; return (bx - ax) * (p.y - ay) - (by - ay) * (p.x - ax) < 1e-4 && (cx - bx) * (p.y - by) - (cy - by) * (p.x - bx) < 1e-4; };
+    assert(cut.gone.every(f => f.isLoose || f.pts.every(isIn)), `102f: ${item.id} loses what lies in the notch`);
+    assert(is(share(cut.kept) + share(cut.gone), share(faces)) && share(cut.gone) < share(faces) / 2, `102f: ${item.id}: nothing is lost (${told(share(cut.kept), share(cut.gone), share(faces))})`);
+  }
+
+  // 102g. A loose scrap under paper that is kept is not to be seen from there
+  const cover = { pts: [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([x, y]) => v3(x, y, 0)), layer: 2 }, scrap = (x, more = {}) => ({ pts: [[x, 0], [x + 0.4, 0], [x + 0.4, 0.4], [x, 0.4]].map(([px, py]) => v3(px, py, 0)), uvs: [0, 1, 2, 3].map(u => ({ u, v: 0 })), layer: 1, ...more });
+  const seen = (gone, viewSign) => scrapsInSight({ kept: [cover], gone }, viewSign).reduce((sum, f) => sum + polyArea3D(f.pts), 0);
+  assert(is(seen([scrap(0, { isLoose: true })]), 0) && is(seen([scrap(0, { isLoose: true })], -1), 0.16) && is(seen([scrap(0.8, { isLoose: true })]), 0.08) && is(seen([scrap(0)]), 0.16), '102g: only what lies beside the cover, or on it, is striped');
+  console.log('  [OK] Cuts along creases, right across, at the foot of a flap, mirrored; loose scraps');
 }
 
 console.log(`\nSUMMARY: ${passed} passed, ${failed} failed`);

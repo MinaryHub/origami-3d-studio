@@ -3,20 +3,17 @@
 //               What is no longer joined to the rest falls off, in every layer.
 // ============================================================================
 
-import { v3, sub, scale, dot, cross, norm, dist, lerp3, polyArea3D, polyNormal } from './math3d.js';
+import { v3, sub, scale, dot, cross, norm, dist, lerp3, polyArea3D, polyCentroid, polyNormal } from './math3d.js';
 
 const HAIR = 1e-4; // nearer than this, two spots are one
 const TOUCH = 5e-6; // … and a spot is on a line
 
-/**
- * The table parted by one piece of the cut after the other. Every knot of the tree is the whole line that a piece lies on
- * (`on`: from where to where the scissors really go along it), what is left and right of it is parted on in the same way.
- */
+/** The table parted by one piece of the cut after the other. Every knot of the tree is the whole line that a piece lies on, what is left and right of it is parted on in the same way. */
 function partAlong(pieces) {
   if (!pieces.length) return null;
   const sides = ({ a, b }) => {
     const len = Math.hypot(b.x - a.x, b.y - a.y), d = { x: (b.x - a.x) / len, y: (b.y - a.y) / len };
-    return { d, along: (p) => (p.x - a.x) * d.x + (p.y - a.y) * d.y, aside: (p) => (p.y - a.y) * d.x - (p.x - a.x) * d.y };
+    return { d, aside: (p) => (p.y - a.y) * d.x - (p.x - a.x) * d.y };
   };
   // The line that runs through the fewest of the others comes first (of several the one in the middle)
   const crossed = (piece) => {
@@ -24,14 +21,14 @@ function partAlong(pieces) {
     return pieces.filter(({ a, b }) => Math.min(aside(a), aside(b)) < -TOUCH && Math.max(aside(a), aside(b)) > TOUCH).length;
   };
   const middle = (pieces.length - 1) / 2, costs = pieces.map((piece, i) => crossed(piece) + Math.abs(i - middle) / (pieces.length * 2));
-  const own = pieces[costs.indexOf(Math.min(...costs))], { d, along, aside } = sides(own);
-  const on = [], left = [], right = [];
-  // (what all but touches the line ends on it, for all the pieces that end there: no gap is left to hang together by)
+  const own = pieces[costs.indexOf(Math.min(...costs))], { d, aside } = sides(own);
+  const left = [], right = [];
+  // (what all but touches the line ends on it, for all the pieces that end there)
   const drawnTo = (p) => { const off = aside(p); return off && Math.abs(off) <= TOUCH ? { x: p.x + d.y * off, y: p.y - d.x * off } : p; };
   for (const piece of pieces) {
     const a = drawnTo(piece.a), b = drawnTo(piece.b), da = a === piece.a ? aside(a) : 0, db = b === piece.b ? aside(b) : 0;
-    if (!da && !db) on.push([along(a), along(b)].sort((p, q) => p - q));
-    else if (Math.min(da, db) >= 0) left.push({ a, b });
+    if (!da && !db) continue;
+    if (Math.min(da, db) >= 0) left.push({ a, b });
     else if (Math.max(da, db) <= 0) right.push({ a, b });
     else {
       const t = da / (da - db), m = { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t };
@@ -39,7 +36,7 @@ function partAlong(pieces) {
       (da > 0 ? right : left).push({ a: m, b });
     }
   }
-  return { at: v3(own.a.x, own.a.y, 0), way: v3(d.x, d.y, 0), across: v3(-d.y, d.x, 0), on: spansJoined(on), left: partAlong(left), right: partAlong(right) };
+  return { at: v3(own.a.x, own.a.y, 0), across: v3(-d.y, d.x, 0), left: partAlong(left), right: partAlong(right) };
 }
 
 /** Spans [from, to] in order, those that touch or overlap made one. */
@@ -101,6 +98,18 @@ function lieOverlaid(A, B) {
   }
   return true;
 }
+
+/** Which way round a piece goes, seen from above: 1 against the clock, -1 with it, 0 for a wall. */
+const turnOf = (pts) => {
+  const area = pts.reduce((s, p, i) => { const q = pts[(i + 1) % pts.length]; return s + p.x * q.y - q.x * p.y; }, 0);
+  return Math.abs(area) < 1e-9 ? 0 : Math.sign(area);
+};
+
+/** Does a convex piece reach over (or under) this spot? */
+const reachesOver = (pts, { x, y }) => {
+  const way = turnOf(pts);
+  return !!way && pts.every((p, i) => { const q = pts[(i + 1) % pts.length]; return ((q.x - p.x) * (y - p.y) - (q.y - p.y) * (x - p.x)) * way > -1e-9; });
+};
 
 /** A flat piece of paper in two along the line of a knot, however small a part may be: every part counts for what hangs together. */
 function inTwo(poly, { at, across }) {
@@ -397,90 +406,176 @@ export function joinPieces(pieces, isAlike = () => true) {
   return out;
 }
 
+/** Things that belong together, told pair by pair: join(a, b); of(a) names the group of a. */
+function groupsOf(count) {
+  const up = Array.from({ length: count }, (_, i) => i), of = (i) => { while (up[i] !== i) i = up[i] = up[up[i]]; return i; };
+  return { of, join: (a, b) => { const p = of(a), q = of(b); if (p !== q) up[Math.max(p, q)] = Math.min(p, q); } };
+}
+
+/** Where sheet i goes on as sheet k, over a crease or a seam: [{ i, k, rim, edges }], `rim` as from rimAlong, `edges` that of each of the two. */
+function creasesBetween(faces) {
+  const NEAR = 1e-4, out = [], boxes = faces.map(f => uvBounds(f.uvs));
+  faces.forEach(({ pts, uvs }, i) => {
+    for (let k = i + 1; k < faces.length; k++) {
+      const A = boxes[i], B = boxes[k], other = faces[k].uvs;
+      if (A.minU > B.maxU + NEAR || B.minU > A.maxU + NEAR || A.minV > B.maxV + NEAR || B.minV > A.maxV + NEAR) continue;
+      uvs.forEach((a, e) => {
+        const next = (e + 1) % uvs.length, b = uvs[next], du = b.u - a.u, dv = b.v - a.v, len = Math.hypot(du, dv);
+        if (len < NEAR) return;
+        const isOn = (q) => Math.abs((q.u - a.u) * dv - (q.v - a.v) * du) < NEAR * len, along = (q) => ((q.u - a.u) * du + (q.v - a.v) * dv) / (len * len);
+        other.forEach((p, m) => {
+          const q = other[(m + 1) % other.length];
+          if (!isOn(p) || !isOn(q)) return;
+          const s = along(p), t = along(q), low = Math.max(0, Math.min(s, t)), high = Math.min(1, Math.max(s, t));
+          if ((high - low) * len < 2 * NEAR) return;
+          const [from, to] = [low, high].map(at => ({ p: lerp3(pts[e], pts[next], at), uv: lerpUV(a, b, at) }));
+          out.push({ i, k, rim: { from, to, len: dist(from.p, to.p) }, edges: [[a, b], [p, q]] });
+        });
+      });
+    }
+  });
+  return out;
+}
+
+/** From where to where a part of a sheet reaches along such a rim, on the edge [a, b] of that sheet; null if it does not. */
+function reachOn({ uvs }, [a, b], { from, to, len }) {
+  const du = b.u - a.u, dv = b.v - a.v, near = 1e-6 * Math.hypot(du, dv), eu = to.uv.u - from.uv.u, ev = to.uv.v - from.uv.v;
+  let low = Infinity, high = -Infinity;
+  for (const q of uvs) {
+    if (Math.abs((q.u - a.u) * dv - (q.v - a.v) * du) > near) continue;
+    const at = ((q.u - from.uv.u) * eu + (q.v - from.uv.v) * ev) / (eu * eu + ev * ev);
+    low = Math.min(low, at);
+    high = Math.max(high, at);
+  }
+  low = Math.max(0, low);
+  high = Math.min(1, high);
+  return (high - low) * len > HAIR ? [low * len, high * len] : null;
+}
+
+/** Did the scissors go along all of the way from p to q? (Up a wall that stands across the line they go all the way) */
+function isCutAlong(strokes, p, q) {
+  const dx = q.x - p.x, dy = q.y - p.y, len = Math.hypot(dx, dy), isWall = len < 1e-3 * dist(p, q), spans = [];
+  const [x0, x1] = p.x < q.x ? [p.x - HAIR, q.x + HAIR] : [q.x - HAIR, p.x + HAIR], [y0, y1] = p.y < q.y ? [p.y - HAIR, q.y + HAIR] : [q.y - HAIR, p.y + HAIR];
+  for (const { a, b } of strokes) {
+    if ((a.x < x0 && b.x < x0) || (a.x > x1 && b.x > x1) || (a.y < y0 && b.y < y0) || (a.y > y1 && b.y > y1)) continue;
+    const ex = b.x - a.x, ey = b.y - a.y;
+    if (isWall) {
+      const t = Math.max(0, Math.min(1, ((p.x - a.x) * ex + (p.y - a.y) * ey) / (ex * ex + ey * ey)));
+      if (Math.hypot(a.x + ex * t - p.x, a.y + ey * t - p.y) < HAIR) return true;
+      continue;
+    }
+    // (lines that turn off one another by less than a hair are one: what counts is where the scissors went, not on which of them)
+    const aside = ((a.y - p.y) * dx - (a.x - p.x) * dy) / len, turn = (ey * dx - ex * dy) / len, near = 2 * TOUCH;
+    const [s, t] = Math.abs(turn) < 1e-12 ? (Math.abs(aside) <= near ? [0, 1] : [1, 0]) : [(near - aside) / turn, (-near - aside) / turn].sort((c, d) => c - d).map(c => Math.max(0, Math.min(1, c)));
+    if (s < t) spans.push([s, t].map(c => ((a.x + ex * c - p.x) * dx + (a.y + ey * c - p.y) * dy) / len).sort((c, d) => c - d));
+  }
+  return !isWall && len - spansJoined(spans, 0).reduce((sum, [s, t]) => sum + Math.max(0, Math.min(len, t) - Math.max(0, s)), 0) <= 1e-3;
+}
+
+/** The axis x = … about which the second of two lines is the mirror image of the first; null if there is none. */
+function axisOf([one, other, ...more]) {
+  if (!other || more.length || one.length !== other.length) return null;
+  const axis = (one[0][0] + other[0][0]) / 2;
+  return one.every(([x, y], i) => Math.abs(x + other[i][0] - 2 * axis) < 1e-5 && Math.abs(y - other[i][1]) < 1e-5) ? axis : null;
+}
+
 /**
  * Cuts folded paper along drawn lines (each a row of [x, y]), through every layer. What still hangs together with most of the paper is
- * kept, whatever is cut off from it is gone; `isOther`: the other way round.
+ * kept, whatever is cut off from it is gone; `isOther`: the other way round. Scraps that hang on nothing any more fall out from between
+ * the layers that are kept (`isLoose`).
  * @returns {{ kept: object[], gone: object[], cuts: object[] } | null} null if nothing comes off
  */
 export function snipAlong(faces, lines, isOther = false) {
-  const pieces = lines.flatMap(line => line.slice(1).map(([x, y], i) => ({ a: { x: line[i][0], y: line[i][1] }, b: { x, y } }))).filter(({ a, b }) => Math.hypot(b.x - a.x, b.y - a.y) > HAIR);
-  const root = partAlong(pieces), shares = [];
+  const strokes = lines.flatMap(line => line.slice(1).map(([x, y], i) => ({ a: { x: line[i][0], y: line[i][1] }, b: { x, y } }))).filter(({ a, b }) => Math.hypot(b.x - a.x, b.y - a.y) > HAIR);
+  const root = partAlong(strokes), shares = [];
   if (!root) return null;
-  // 1. Every sheet is parted by the lines. (cell: which side of each line it is on)
+  // 1. Every sheet is parted by the lines. (cell: which side of each line it is on, | if it stands right on it as a wall)
   const partSheet = (poly, knot, cell, face) => {
     if (!knot) {
-      const share = { poly, cell, face, group: shares.length };
+      const share = { poly, cell, face, id: shares.length };
       shares.push(share);
       return { share, poly };
     }
+    if (poly.pts.every(p => Math.abs(dot(sub(p, knot.at), knot.across)) < TOUCH)) return partSheet(poly, null, `${cell}|`, face);
     const { left, right } = inTwo(poly, knot);
     if (left && right) return { poly, knot, left: partSheet(left, knot.left, `${cell}l`, face), right: partSheet(right, knot.right, `${cell}r`, face) };
     return left ? partSheet(poly, knot.left, `${cell}l`, face) : partSheet(poly, knot.right, `${cell}r`, face);
   };
   const sheets = faces.map((f, i) => partSheet({ pts: f.pts, uvs: f.uvs }, root, '', i));
-  // 2. Which of the parts still hang together? Those of one sheet do where the scissors did not go along the line between them
-  const groupOf = (i) => { while (shares[i].group !== i) i = shares[i].group = shares[shares[i].group].group; return i; };
-  const join = (a, b) => { const p = groupOf(a.group), q = groupOf(b.group); if (p !== q) shares[Math.max(p, q)].group = Math.min(p, q); };
+  // 2. Which of the parts are still one piece of paper? Those of one sheet are where the scissors did not go along the line between them …
+  const whole = groupsOf(shares.length), seams = []; // where two parts meet: { one, other, rim, from, to }
   const sharesOf = (node) => (node.share ? [node.share] : [...sharesOf(node.left), ...sharesOf(node.right)]);
-  const seams = []; // where two parts of one sheet meet: { one, other, rim, from, to }
+  const meet = (one, other, rim, [s, t], [p, q], least, isBetween = true) => {
+    const from = Math.max(s, p), to = Math.min(t, q);
+    if (to - from <= least) return;
+    seams.push({ one, other, rim, from, to });
+    if (!isBetween || !isCutAlong(strokes, ...[from, to].map(at => lerp3(rim.from.p, rim.to.p, at / rim.len)))) whole.join(one.id, other.id);
+  };
   const meetAt = (node) => {
     if (node.share) return;
     const { knot } = node, rim = rimAlong(node.left.poly, knot);
     if (rim) {
-      const way = scale(sub(rim.to.p, rim.from.p), 1 / rim.len), begins = dot(sub(rim.from.p, knot.at), knot.way), speed = dot(way, knot.way);
-      const spanOf = (share) => {
+      const way = scale(sub(rim.to.p, rim.from.p), 1 / rim.len), [ones, others] = [node.left, node.right].map(half => sharesOf(half).flatMap((share) => {
         const own = rimAlong(share.poly, knot);
-        return own && [dot(sub(own.from.p, rim.from.p), way), dot(sub(own.to.p, rim.from.p), way)].sort((p, q) => p - q);
-      };
-      const rights = sharesOf(node.right).map(share => [share, spanOf(share)]).filter(([, span]) => span);
-      for (const one of sharesOf(node.left)) {
-        const span = spanOf(one);
-        if (!span) continue;
-        for (const [other, [s, t]] of rights) {
-          const from = Math.max(span[0], s), to = Math.min(span[1], t);
-          if (to - from <= HAIR) continue;
-          seams.push({ one, other, rim, from, to });
-          // (a wall stands across the line: it is cut or not, all the way up)
-          const ends = [begins + from * speed, begins + to * speed].sort((p, q) => p - q), isUpright = Math.abs(speed) < 1e-3;
-          const cut = knot.on.reduce((sum, [p, q]) => sum + (isUpright ? (ends[0] > p - HAIR && ends[0] < q + HAIR ? 1 : 0) : Math.max(0, Math.min(ends[1], q) - Math.max(ends[0], p))), 0);
-          if (isUpright ? !cut : ends[1] - ends[0] - cut > 1e-3) join(one, other);
-        }
-      }
+        return own ? [[share, [own.from, own.to].map(({ p }) => dot(sub(p, rim.from.p), way)).sort((p, q) => p - q)]] : [];
+      }));
+      for (const [one, span] of ones) for (const [other, reach] of others) meet(one, other, rim, span, reach, HAIR);
     }
     meetAt(node.left);
     meetAt(node.right);
   };
   sheets.forEach(meetAt);
-  // … and those of different sheets that lie in the same place, on one another or side by side: the scissors go through all of them alike
-  const cells = new Map();
+  // … and those of two sheets where they did not go along the crease between these. (A closed fold has both on one side of every line)
+  const creases = creasesBetween(faces);
+  for (const { i, k, rim, edges } of creases) {
+    const [ones, others] = [i, k].map((sheet, n) => sharesOf(sheets[sheet]).flatMap((share) => { const reach = reachOn(share.poly, edges[n], rim); return reach ? [[share, reach]] : []; }));
+    for (const [one, span] of ones) for (const [other, reach] of others) meet(one, other, rim, span, reach, 1e-3, one.cell !== other.cell);
+  }
+  // 3. What lies in the same place, on one another or side by side, stays or goes together: the scissors go through all of it alike
+  const heap = groupsOf(shares.length), cells = new Map();
   for (const share of shares) {
+    heap.join(share.id, whole.of(share.id));
     if (!cells.has(share.cell)) cells.set(share.cell, []);
     cells.get(share.cell).push(share);
   }
   for (const here of cells.values()) {
     here.forEach((a, i) => {
-      for (const b of here.slice(i + 1)) if (a.face !== b.face && groupOf(a.group) !== groupOf(b.group) && (lieOverlaid(a.poly.pts, b.poly.pts) || shareRim(a.poly.pts, b.poly.pts))) join(a, b);
+      for (const b of here.slice(i + 1)) if (a.face !== b.face && heap.of(a.id) !== heap.of(b.id) && (lieOverlaid(a.poly.pts, b.poly.pts) || shareRim(a.poly.pts, b.poly.pts))) heap.join(a.id, b.id);
     });
   }
-  // 3. Most of the paper stays
-  const paper = new Map();
-  for (const share of shares) paper.set(groupOf(share.group), (paper.get(groupOf(share.group)) || 0) + paperIn(share.poly.uvs));
-  if (paper.size < 2) return null;
-  const most = [...paper].reduce((a, b) => (b[1] > a[1] + 1e-9 ? b : a))[0], stays = (share) => (groupOf(share.group) === most) !== isOther;
-  // 4. What need not have been parted is one piece again
+  // (and cut mirrored with its mirror image)
+  const axis = axisOf(lines);
+  if (axis !== null) {
+    for (const { id, poly } of shares) {
+      const { x, y } = polyCentroid(poly.pts), there = v3(2 * axis - x, y, 0);
+      let cell = '';
+      for (let knot = root; knot;) { const isLeft = dot(sub(there, knot.at), knot.across) >= 0; cell += isLeft ? 'l' : 'r'; knot = isLeft ? knot.left : knot.right; }
+      for (const other of cells.get(cell) || []) if (heap.of(other.id) !== heap.of(id) && reachesOver(other.poly.pts, there)) heap.join(id, other.id);
+    }
+  }
+  // 4. Most of the paper stays, or the rest of it; but no scrap that hangs on nothing any more
+  const paper = shares.map(({ poly }) => paperIn(poly.uvs)), sums = (groups) => shares.reduce((sum, { id }) => sum.set(groups.of(id), (sum.get(groups.of(id)) || 0) + paper[id]), new Map());
+  const heaps = sums(heap), pieces = sums(whole), [most, much] = [...heaps].reduce((a, b) => (b[1] > a[1] + 1e-9 ? b : a)), isMeant = ({ id }) => (heap.of(id) === most) !== isOther;
+  // (a hair between two lines is not worth a cut)
+  if (paper.reduce((sum, s) => sum + s, 0) - much < 1e-5) return null;
+  const before = groupsOf(faces.length), largest = new Map(); // of each sheet of paper there was: its largest piece that is to stay
+  for (const { i, k } of creases) before.join(i, k);
+  for (const share of shares) if (isMeant(share)) largest.set(before.of(share.face), Math.max(largest.get(before.of(share.face)) || 0, pieces.get(whole.of(share.id))));
+  const fates = shares.map(share => (!isMeant(share) ? 'goes' : pieces.get(whole.of(share.id)) > largest.get(before.of(share.face)) * 0.6 ? 'stays' : 'loose'));
+  // 5. What need not have been parted is one piece again
   const gather = (node) => {
-    if (node.share) return [{ ...node.poly, stays: stays(node.share) }];
+    if (node.share) return [{ ...node.poly, fate: fates[node.share.id] }];
     const parts = [node.left, node.right].map(gather), [[a, ...more], [b, ...others]] = parts;
-    return !more.length && !others.length && a.stays === b.stays ? [{ ...node.poly, stays: a.stays }] : parts.flat();
+    return !more.length && !others.length && a.fate === b.fate ? [{ ...node.poly, fate: a.fate }] : parts.flat();
   };
   const kept = [], gone = [];
   sheets.forEach((node, i) => {
     const { layer, up } = faces[i];
     // (what is too small to be folded falls off as dust)
-    for (const { stays: isKept, pts, uvs } of joinPieces(gather(node), (a, b) => a.stays === b.stays)) (isKept && polyArea3D(pts) >= 1e-5 ? kept : gone).push({ pts, uvs, layer, up });
+    for (const { fate, pts, uvs } of joinPieces(gather(node), (a, b) => a.fate === b.fate)) (fate === 'stays' && polyArea3D(pts) >= 1e-5 ? kept : gone).push({ pts, uvs, layer, up, ...(fate === 'loose' ? { isLoose: true } : {}) });
   });
-  // 5. The new rims, as they run over the paper
-  const rims = new Map(), cuts = [];
+  // 6. The new rims, as they run over the paper
+  const rims = new Map(), cuts = [], stays = ({ id }) => fates[id] === 'stays';
   for (const { one, other, rim, from, to } of seams) {
     if (stays(one) === stays(other)) continue;
     if (!rims.has(rim)) rims.set(rim, []);
@@ -497,13 +592,36 @@ export function snipAlong(faces, lines, isOther = false) {
   return { kept: knitPieces(kept, ends), gone: knitPieces(gone, ends), cuts };
 }
 
+/** What is to be seen of the scraps: loose ones can lie under paper that is kept. (viewSign: 1 from the front, -1 from the back) */
+export function scrapsInSight({ kept, gone }, viewSign = 1) {
+  return gone.flatMap((scrap) => {
+    let left = [scrap];
+    for (const { pts, layer } of scrap.isLoose ? kept : []) if (((layer || 0) - (scrap.layer || 0)) * viewSign > 0) left = left.flatMap(part => (lieOverlaid(part.pts, pts) ? besideCover(part, pts) : [part]));
+    return left;
+  });
+}
+
+/** What of a convex piece lies beside another one, seen from above, in convex parts. */
+function besideCover(poly, cover) {
+  const way = turnOf(cover), out = [];
+  let rest = way ? poly : null;
+  for (let i = 0; i < cover.length && rest; i++) {
+    const p = cover[i], q = cover[(i + 1) % cover.length], len = Math.hypot(q.x - p.x, q.y - p.y);
+    if (len < HAIR) continue;
+    const { left, right } = inTwo(rest, { at: v3(p.x, p.y, 0), across: v3((p.y - q.y) * way / len, (q.x - p.x) * way / len, 0) });
+    if (right) out.push(right);
+    rest = left;
+  }
+  return way ? out : [poly];
+}
+
 /** How far does the paper reach from a spot in a direction (seen from above)? 0 where there is none. */
 function paperAhead(faces, { x, y }, dx, dy) {
   const spans = [];
   for (const { pts } of faces) {
     let from = -Infinity, to = Infinity;
-    const way = Math.sign(pts.reduce((s, p, i) => { const q = pts[(i + 1) % pts.length]; return s + p.x * q.y - q.x * p.y; }, 0));
-    if (!way) continue;
+    const way = turnOf(pts);
+    if (!way) continue; // (a wall is but a line from above)
     for (let i = 0; i < pts.length && from < to; i++) {
       // (inside is on the left of every edge)
       const p = pts[i], q = pts[(i + 1) % pts.length], ex = (q.x - p.x) * way, ey = (q.y - p.y) * way, inside = ex * (y - p.y) - ey * (x - p.x), turn = ex * dy - ey * dx;
@@ -562,10 +680,11 @@ export function ledOut(faces, line, reach, axisX = null) {
       if (t > HAIR && t < far && s > -1e-6 && s < 1 + 1e-6) far = t;
     }
     if (axisX !== null && Math.abs(dx) > 1e-6 && (axisX - end.x) / dx > 0) far = Math.min(far, (axisX - end.x) / dx);
-    return [{ x: end.x + dx * far, y: end.y + dy * far }];
+    return [{ x: end.x + dx * far, y: end.y + dy * far, isOnward: true }];
   };
-  const tail = endFrom(pts), head = endFrom([...pts].reverse());
-  return [...head, ...pts, ...tail].map(({ x, y }) => [x, y]);
+  // (straight on, the last stretch only gets longer: a corner where there is none could leave a hair of paper beside the line)
+  const [tail] = endFrom(pts), [head] = endFrom([...pts].reverse()), own = pts.slice(head?.isOnward ? 1 : 0, tail?.isOnward ? -1 : undefined);
+  return [...(head ? [head] : []), ...own, ...(tail ? [tail] : [])].map(({ x, y }) => [x, y]);
 }
 
 /** The closed line that is meant by one whose ends meet or cross on the paper: a hole. Else null. */

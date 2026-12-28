@@ -7019,15 +7019,17 @@ function compileCutStep(baseState, step) {
   const [first, last] = lines ? [lines[0][0], lines[0][lines[0].length - 1]] : [step.p1, step.p2], p1 = v3(first[0], first[1], 0), p2 = v3(last[0], last[1], 0);
   const away = lines ? scrapGoes(keepFaces, dropFaces) : scale(norm(cross(v3(0, 0, 1), norm(sub(p2, p1)))), step.side >= 0 ? 1 : -1);
   const guides = lines ? lines.map(line => ({ p1, p2, type: 'cut', path: line.map(([x, y]) => v3(x, y, 0)) })) : [{ p1, p2, type: 'cut' }];
+  // (a loose scrap with kept paper over it cannot be lifted off through that)
+  const isUnder = dropFaces.map(f => !!f.isLoose && keepFaces.some(k => (k.layer || 0) > (f.layer || 0) + 0.05 && sheetsOverlap(k.pts, f.pts)));
   const evaluate = (t) => {
     const e = easeInOutCubic(t);
     if (e >= 0.999) return { faces: keepFaces, creases: baseState.creases, cuts, guides: [] };
     // The snipped piece is lifted off, goes aside over the paper and fades (`scrap`: so much of it is still to be seen)
     const slide = e * 1.1, lift = 0.3 * (1 - (1 - t) ** 3), scrap = 1 - easeInOutCubic(Math.max(0, t * 2 - 1));
-    const moved = dropFaces.map(f => ({
+    const moved = dropFaces.map((f, i) => ({
       ...f,
       scrap,
-      pts: f.pts.map(p => ({ x: p.x + away.x * slide, y: p.y + away.y * slide, z: (p.z || 0) + lift })),
+      pts: isUnder[i] ? f.pts : f.pts.map(p => ({ x: p.x + away.x * slide, y: p.y + away.y * slide, z: (p.z || 0) + lift })),
     }));
     return {
       faces: [...keepFaces, ...moved],
