@@ -160,6 +160,14 @@ function makeForeteller() {
 /** Where the span from `low` to `high` is parted: the likelier the 1, the larger its share, the lower one. */
 const partOf = (low, high, chance) => low + Math.floor((high - low) / 4096) * chance;
 
+/** Two letters by which the text is known again: a link that was cut off or lost a letter on its way does not end in the right ones. */
+function sealOf(text) {
+  let sum = 0x811C9DC5;
+  for (const byte of new TextEncoder().encode(text)) sum = Math.imul(sum ^ byte, 0x01000193);
+  const n = ((sum ^ (sum >>> 15)) >>> 0) % 3844;
+  return LETTERS[n % 62] + LETTERS[Math.floor(n / 62)]; // (never one of the last two: what looks like the end of a sentence would be left out of the link)
+}
+
 /** The text in few letters, all of them fit for a link. */
 export function squeezeText(text) {
   const { foretell, learn } = makeForeteller(), out = [];
@@ -189,13 +197,12 @@ export function squeezeText(text) {
     const three = (out[i] << 16) | ((out[i + 1] || 0) << 8) | (out[i + 2] || 0);
     letters += LETTERS[three >> 18] + LETTERS[(three >> 12) & 63] + LETTERS[(three >> 6) & 63] + LETTERS[three & 63];
   }
-  letters = letters.replace(/A{1,4}$/, ''); // (zeros)
-  return /[-_]$/.test(letters) ? `${letters}A` : letters; // (what looks like the end of a sentence would be left out of the link)
+  return letters.replace(/A{1,4}$/, '') + sealOf(text); // (zeros)
 }
 
 /** The text squeezed into these letters, or null if they are not all there. */
-export function unsqueezeText(letters) {
-  const { foretell, learn } = makeForeteller(), text = [];
+export function unsqueezeText(sealed) {
+  const { foretell, learn } = makeForeteller(), text = [], letters = sealed.slice(0, -2);
   let low = 0, high = 0xffffffff, at = 0, held = 0, holds = 0, here = 0;
   const nextByte = () => {
     while (holds < 8) {
@@ -221,7 +228,10 @@ export function unsqueezeText(letters) {
         here = ((here << 8) | nextByte()) >>> 0;
       }
     }
-    if (byte === LAST_BYTE) return new TextDecoder().decode(new Uint8Array(text));
+    if (byte === LAST_BYTE) {
+      const read = new TextDecoder().decode(new Uint8Array(text));
+      return sealed.endsWith(sealOf(read)) ? read : null;
+    }
     text.push(byte);
   }
   return null;

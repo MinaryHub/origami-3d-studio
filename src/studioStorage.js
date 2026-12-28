@@ -204,9 +204,19 @@ export function foldsAreSame(a, b) {
   return foldsOf(a) === foldsOf(b);
 }
 
-/** Are these very folds in the box, as this work or saved as another one? */
+const looksOf = (w) => JSON.stringify([
+  w.frontColor || '#cf4436', w.backColor || '#f7f1e3', sanitizePattern(w.paperPattern), sanitizeMaterial(w.paperMaterial),
+  sanitizeTexDataUrl(w.customFrontTexUrl), sanitizeTexDataUrl(w.customBackTexUrl),
+]);
+
+/** The same folds in the same paper: its colours, its pattern, what it is made of and the pictures on it. */
+export function worksAreSame(a, b) {
+  return foldsAreSame(a, b) && looksOf(a) === looksOf(b);
+}
+
+/** Is this very work in the box, as itself or saved as another one? */
 export function isInGallery(work) {
-  return loadGalleryWorks().some(w => (w.id === work.id || !w.aside) && foldsAreSame(w, work));
+  return loadGalleryWorks().some(w => (w.id === work.id || !w.aside) && worksAreSame(w, work));
 }
 
 /** What lies on the desk goes into the box; `aside`: only because something else takes its place. null: there is no room for it. */

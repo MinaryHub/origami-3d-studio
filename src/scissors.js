@@ -693,12 +693,18 @@ function lineMeant(trail, steady = 3) {
       return { x: x / sum, y: y / sum };
     });
   };
-  for (let fine = 0.7; ; fine *= 1.5) {
+  const drawnAs = (fine) => {
     const out = [dots[0]];
     for (let c = 1; c < corners.length; c++) {
       const list = dots.slice(corners[c - 1], corners[c] + 1), { most, len } = stray(list, list[0], list[list.length - 1]);
       out.push(...(most <= Math.max(steady * 1.2, len * 0.05) ? [] : thinned(smooth(smooth(list)), fine).slice(1, -1)), { ...list[list.length - 1], isCorner: c < corners.length - 1 });
     }
-    if (out.length <= 48) return out;
-  }
+    return out;
+  };
+  // Not more spots than can be cut in no time: bows get a little coarser then, and of a scribble only the large bends stay
+  const enough = Math.max(48, Math.min(96, corners.length + 8));
+  let line = drawnAs(0.7);
+  for (let fine = 1; line.length > enough && fine < 40; fine *= 1.5) line = drawnAs(fine);
+  for (let within = steady; line.length > enough; within *= 1.5) line = thinned(line, within);
+  return line;
 }

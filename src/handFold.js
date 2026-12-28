@@ -869,6 +869,26 @@ export function goesOnBehind(faces, { x, y }, dx, dy, r = 0.06) {
 }
 
 /**
+ * Does the paper end at this spot of the edge ab, and does the `sheet` held there (some of its faces) end with it all the way
+ * from one side to the other? The end of a strip does, the end of one of two doors does not.
+ */
+export function isWholeEnd(faces, sheet, { x, y }, { a, b }, { x: dx, y: dy }) {
+  if (goesOnBehind(faces, { x, y }, dx, dy)) return false;
+  const L = Math.hypot(b.x - a.x, b.y - a.y) || 1, ux = (b.x - a.x) / L, uy = (b.y - a.y) / L;
+  const along = (p) => (p.x - x) * ux + (p.y - y) * uy, off = (p) => Math.abs((p.x - x) * uy - (p.y - y) * ux);
+  const widthOf = (list) => {
+    const rims = list.flatMap(({ pts }) => pts.map((p, i) => [p, pts[(i + 1) % pts.length]])).filter(q => q.every(p => off(p) < 0.02)).map(q => q.map(along).sort((s, t) => s - t));
+    let from = 0, to = 0, had = -1;
+    while (to - from > had) {
+      had = to - from;
+      for (const [s, t] of rims) if (s < to + 0.02 && t > from - 0.02) [from, to] = [Math.min(from, s), Math.max(to, t)];
+    }
+    return to - from;
+  };
+  return widthOf(sheet) > 0.85 * widthOf(faces);
+}
+
+/**
  * Unique straight lines (edges and old creases) lying flat on the table, collinear pieces merged.
  * With a `viewSign` (+1 from the front, -1 from the back) only those that show on that side:
  * nobody lines paper up with an edge hidden under other sheets.

@@ -10,7 +10,7 @@ import { creasePatternOf, countCreases } from '../src/creasePattern.js';
 import { v3, add, scale, lerp3, norm, dist, polyNormal, polyCentroid, polyArea3D, convexOutline, dot, sub, cross, rotationAbout, rotateAroundAxis, buildCamera, worldToCamera, projectPoint, screenToPlane, turnFlat } from '../src/math3d.js';
 import {
   encodeWorkShareHash, decodeWorkShareHash, holdsWork, liesTheSame, parseWorkJsonText, undoDepth, saveDraftToStorage, loadDraftFromStorage, saveOwnPaper, loadOwnPaper,
-  loadGalleryWorks, saveWorkToGallery, deleteWorkFromGallery, isInGallery, foldsAreSame, nameInGallery, renameInGallery,
+  loadGalleryWorks, saveWorkToGallery, deleteWorkFromGallery, isInGallery, foldsAreSame, worksAreSame, nameInGallery, renameInGallery,
 } from '../src/studioStorage.js';
 import { squeezeJs, squeezeCss } from '../tools/squeeze.js';
 import { createPaperAudio } from '../src/paperAudio.js';
@@ -37,7 +37,7 @@ import {
   trackHandRest, thirdLineAlong, middlesAlong, cornerHalves, slantLandings, mirrorLines, halvingSpots, landingsOnMiddle, halfBeside, twinCreases, slideReach, swingUnderHand,
   layOnTable, twinsOnSheet, hingeOfArc, endUnderHand, withoutDrift, wayOfCorner, askewOfSwing, widthAt,
   trackStillness, thinkAgain, HAND_AGAIN_MS, asksWhereStill, standsAbove, HAND_BACK_REST_MS, HAND_BACK_STAY_MS, HAND_BACK_STOP_MS, HAND_BACK_SURE_MS, HAND_BACK_STAND_MS, HAND_STAND_MS, wholeEdgeLandings, showsBeside,
-  paperAngleAt, goesOnBehind, pushOver, tookAim, restsOnDesk, deskLookOf, viewOfLook, lookOn, carryInWords, headsHome,
+  paperAngleAt, goesOnBehind, isWholeEnd, pushOver, tookAim, restsOnDesk, deskLookOf, viewOfLook, lookOn, carryInWords, headsHome,
 } from '../src/handFold.js';
 import { UI_STRINGS } from '../src/i18n.js';
 
@@ -7352,6 +7352,71 @@ console.log('--- Testing 90: Paper in half, and in half again ---');
   assert(cutOut.every(c => [0.02, 0.5, 0.98].every(t => { const u = c.u1 + (c.u2 - c.u1) * t, v = c.v1 + (c.v2 - c.v1) * t; return [[0, 0], [3e-3, 0], [-3e-3, 0], [0, 3e-3], [0, -3e-3]].some(([du, dv]) => point.faces.some(f => within(f.uvs, u + du, v + dv))); })), '99c: every crease lies on paper that is still there');
   const open = countCreases(creasePatternOf(lies([...quarter, { type: 'unfoldAll' }])));
   assert(open.flats > 0 && !open.valleys && !open.mountains, `99d: creases of paper opened again are kept (${JSON.stringify(open)})`);
+}
+
+{
+  console.log('\n--- 100. The little pictures of the ways show the paper one knows ---');
+  const paper = { width: 2, height: 2 }, blank = compilePlanarTimeline(paper, []).finalState, corner = (at) => ({ type: 'valley', p1: [at - 2, 2], p2: [2, at - 2], side: 1, angleDeg: 180, layerScope: 'all' });
+  /** How far the drawing of the paper reaches in its picture, 46 by 36, with a corner folded over along the line that cuts off `2 - at` of both edges. */
+  const reach = (at) => {
+    const step = corner(at), done = compilePlanarTimeline(paper, [step]).finalState, folded = done.faces.length === 2 ? done : compilePlanarTimeline(paper, [{ ...step, side: -1 }]).finalState;
+    const [pic] = picturesOfWays([outcomeOf(blank.faces, folded.faces)], { front: '#cc3333', back: '#ffffff' }), at2 = [...pic.matchAll(/[ML](-?[\d.]+) (-?[\d.]+)/g)].map(m => [+m[1], +m[2]]);
+    return { x0: Math.min(...at2.map(p => p[0])), x1: Math.max(...at2.map(p => p[0])), y0: Math.min(...at2.map(p => p[1])), y1: Math.max(...at2.map(p => p[1])), faces: folded.faces.length };
+  };
+  for (const at of [1, 1.2, 1.4]) {
+    const b = reach(at);
+    assert(b.faces === 2 && b.x0 >= 0 && b.x1 <= 46 && b.y0 >= 0 && b.y1 <= 36, `100a: all of the paper is in the picture (${at}: ${JSON.stringify(b)})`);
+    assert(b.y1 - b.y0 > 30, `100a: and fills it (${at}: ${JSON.stringify(b)})`);
+  }
+  const tip = reach(1.85);
+  assert(tip.faces === 2 && tip.y1 - tip.y0 > 45 && tip.y1 - tip.y0 < 60, `100b: where but a tip of it moves, it is seen from nearer by (${JSON.stringify(tip)})`);
+}
+
+{
+  // 101. What a review of the last changes brought up
+  const FAR = 190, sheet = compilePlanarTimeline(createInitialPaper(2, 2), []).finalState.faces;
+  const zigzag = (n, high, wide) => Array.from({ length: n * 6 + 1 }, (_, k) => {
+    const i = Math.floor(k / 6), t = (k % 6) / 6, up = (i % 2 ? 1 : -1) * high;
+    return { x: (-210 + wide * (i + t)) / FAR, y: (up / 2 - up * t) / FAR };
+  });
+  for (const n of [20, 46, 60, 85]) {
+    const { line } = strokeMeant(sheet, zigzag(n, 30, 5), FAR), isIn = line.filter(([, y], i) => i && i < line.length - 1 && Math.abs(y * FAR) > 9).length;
+    assert(line.length <= 96 && isIn >= n - 3, `101a: a cut along ${n} teeth keeps them (${isIn} corners, ${line.length} spots)`);
+  }
+  const scribble = strokeMeant(sheet, zigzag(400, 40, 1), FAR).line;
+  assert(scribble.length > 1 && scribble.length <= 96, `101a: … and a scribble comes to an end, too (${scribble.length} spots)`);
+
+  const paper = { presetId: 'square', width: 2, height: 2, rotationDeg: 0, cmW: 15, cmH: 15 };
+  const fold = (x) => ({ type: 'valley', foldDir: 'valley', p1: [x, -3], p2: [x, 3], side: 1, angleDeg: 180, layerScope: 'all', label: 'Valley Fold', labelEn: 'Valley Fold', labelKo: '계곡 접기' });
+  let whole = 0, wrong = 0;
+  for (let k = 0; k < 6; k++) {
+    const work = { title: `작품 ${k}`, paper, frontColor: '#cf4436', backColor: '#f7f1e3', paperPattern: 'washi', paperMaterial: 'origami', steps: Array.from({ length: k + 1 }, (_, i) => fold(Number((0.6 - i * 0.17).toFixed(3)))) };
+    const hash = encodeWorkShareHash(work), text = JSON.stringify(decodeWorkShareHash(hash));
+    const same = (part) => { const got = decodeWorkShareHash(part); return got && JSON.stringify(got) !== text; };
+    whole += decodeWorkShareHash(`${hash}.`)?.steps.length === k + 1 ? 1 : 0;
+    for (let n = 1; n < 24; n++) wrong += same(hash.slice(0, -n)) ? 1 : 0;
+    for (let at = 3; at < hash.length; at += 5) wrong += same(hash.slice(0, at) + (hash[at] === 'x' ? 'y' : 'x') + hash.slice(at + 1)) ? 1 : 0;
+  }
+  assert(whole === 6 && wrong === 0, `101b: a link with letters missing or changed opens no other work (${whole} whole, ${wrong} wrong)`);
+
+  const mine = { title: 'a', paper, steps: [fold(0)], frontColor: '#cf4436', backColor: '#f7f1e3', paperPattern: 'washi', paperMaterial: 'origami' };
+  assert(worksAreSame(mine, { ...mine, title: 'b', customFrontTexUrl: '' }) && !worksAreSame(mine, { ...mine, steps: [fold(0.1)] }), '101c: a work is the same under another name, not with another fold');
+  for (const other of [{ frontColor: '#123456' }, { backColor: '#123456' }, { paperPattern: 'dots' }, { paperMaterial: 'foil' }, { customFrontTexUrl: 'data:image/png;base64,AAAA' }]) {
+    assert(!worksAreSame(mine, { ...mine, ...other }), `101c: … nor in other paper (${Object.keys(other)[0]})`);
+  }
+  // The end of a strip goes over as a whole, one of two doors opens
+  const door = (x, side) => ({ type: 'valley', foldDir: 'valley', p1: [x, -3], p2: [x, 3], side, angleDeg: 180, layerScope: 'all' });
+  const folded = (...steps) => compilePlanarTimeline(createInitialPaper(2, 2), steps).finalState.faces;
+  const endAt = (faces, x, y, dx, dy, front = 1) => {
+    const there = faces.filter(f => f.pts.some((p, i) => { const q = f.pts[(i + 1) % f.pts.length]; return Math.abs(p.y - y) < 1e-6 && Math.abs(q.y - y) < 1e-6 && Math.min(p.x, q.x) < x && Math.max(p.x, q.x) > x; }));
+    const held = there.reduce((m, f) => ((f.layer - m.layer) * front > 0 ? f : m));
+    return isWholeEnd(faces, [held], { x, y }, { a: { x: -1, y }, b: { x: 1, y } }, { x: dx, y: dy });
+  };
+  const strip = folded(door(0, -1)), narrow = folded(door(0, -1), door(-0.5, -1)), doors = folded(door(0.5, -1), door(-0.5, 1));
+  assert(endAt(strip, -0.5, 1, 0.7, -0.7) && endAt(strip, -0.6, -1, -0.7, 0.7) && endAt(narrow, -0.75, 1, 0.7, -0.7), '101d: a strip ends with all its sheets, however aslant it is pulled');
+  assert(!endAt(doors, -0.25, 1, 0.7, -0.7) && !endAt(doors, 0.25, -1, -0.7, 0.7) && endAt(doors, 0.25, 1, 0.7, -0.7, -1), '101d: … a door ends on its own, and from behind the sheet that carries both ends with them');
+  assert(!endAt(strip, -0.5, 1, 0.7, 0.7) && !isWholeEnd(strip, strip, { x: -0.5, y: 0 }, { a: { x: -1, y: 0 }, b: { x: 0, y: 0 } }, { x: 0, y: -1 }), '101d: … and where paper goes on behind there is no end');
+  console.log('  [OK] Scribbles with the scissors, damaged links, works in other paper, ends of strips');
 }
 
 console.log(`\nSUMMARY: ${passed} passed, ${failed} failed`);
