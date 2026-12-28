@@ -6059,12 +6059,17 @@ console.log('\nTest Group 72: A Hollow Model Is Blown Up Round');
     assert(top > 0.15 && crest.every(p => Math.abs(p.y) < 1e-6) && crest.some(p => Math.abs(p.x) > 0.1), `72h: turned by ${angleDeg}° it arches the same way`);
   }
 
-  // Two mouths, one on either side: what is even stays even, it does not open at one of them alone
+  // What is even on both sides stays even. A flat face without an inside, packets and a flat heart are not blown up
   const folded = (p1, p2, side, more) => ({ type: 'valley', foldDir: 'valley', p1, p2, side, angleDeg: 180, layerScope: 'all', ...more });
   const cat = compilePlanarTimeline({ width: 2, height: 2 }, [{ type: 'rotate', angleDeg: 45 }, folded([1.45, 0], [-1.45, 0], 1), folded([-1.45, 1.077], [1.45, 1.077], 1),
     folded([0.234, -0.062], [-2.261, 1.416], 1, { layerScope: 'top', targetLayer: -0.5, seedPoint: [-1.188, 0.086] }), folded([2.261, 1.416], [-0.234, -0.062], 1, { layerScope: 'top', targetLayer: -0.5, seedPoint: [1.188, 0.086] }), { type: 'flip', axis: 'y' }]);
-  const kabuto = ORIGAMI_CATALOG.find(q => q.id === 'model-kabuto'), helmet = compilePlanarTimeline(kabuto.paper, kabuto.steps.slice(0, 5));
-  for (const [name, { finalState: S, compiledSteps }] of Object.entries({ cat, helmet })) {
+  const kabuto = ORIGAMI_CATALOG.find(q => q.id === 'model-kabuto'), helmet = compilePlanarTimeline(kabuto.paper, kabuto.steps), heartOf = ORIGAMI_CATALOG.find(q => q.id === 'model-heart');
+  const over2 = (p1, p2, side) => ({ type: 'valley', p1, p2, side, angleDeg: 180, layerScope: 'all' }), square = { width: 2, height: 2 };
+  const halves = [over2([-2, 0], [2, 0], 1), over2([0, -2], [0, 2], -1), over2([-2, -0.5], [2, -0.5], 1), over2([-0.5, -2], [-0.5, 2], -1)], thirds = [over2([-2, -1 / 3], [2, -1 / 3], -1), over2([-2, 1 / 3], [2, 1 / 3], 1), over2([-1 / 3, -2], [-1 / 3, 2], 1), over2([1 / 3, -2], [1 / 3, 2], -1)];
+  for (const [name, made] of Object.entries({ cat, 'packet of three folds': compilePlanarTimeline(square, halves.slice(0, 3)), 'packet of four folds': compilePlanarTimeline(square, halves), 'folded letter': compilePlanarTimeline(square, thirds), 'packet turned over': compilePlanarTimeline(square, [...halves, { type: 'flip', axis: 'y' }, { type: 'rotate', angleDeg: 90 }]), heart: compilePlanarTimeline(heartOf.paper, heartOf.steps) })) {
+    assert(made.compiledSteps.every(c => !c.blocked) && whole(blowsUp(made.finalState)) === false && compilePlanarStep(made.finalState, blow).blocked === 'noRoom', `72i: nobody would blow into the ${name}`);
+  }
+  for (const [name, { finalState: S, compiledSteps }] of Object.entries({ helmet })) {
     const puffed = compilePlanarStep(S, blow), spots = puffed.endState.faces.filter(f => f.ups).flatMap(f => f.pts), sides = [spots.filter(p => p.x < 0.01), spots.filter(p => p.x > -0.01)];
     assert(compiledSteps.every(c => !c.blocked) && !puffed.blocked && Math.max(...spots.map(p => p.z)) > 0.12, `72i: there is room in the ${name}`);
     const [left, right] = sides.map(half => ({ wide: Math.max(...half.map(p => Math.abs(p.x))), high: Math.max(...half.map(p => p.z)), top: Math.max(...half.map(p => p.y)), low: Math.min(...half.map(p => p.y)) }));
@@ -6930,6 +6935,26 @@ console.log('--- Testing 89: The same pull, the same fold ---');
   // … but not when it goes on the other way, far past that place, or aside
   for (const [x, y] of [[200, 170], [200, 365], [290, 260], [100, 240]]) assert(!headsHome(from, home, { x, y }, 26), `89b: at ${x},${y} it is up to something else`);
   console.log('  [OK] The size on the screen does not matter, and what is put back lies there as before');
+}
+
+// 90. A stack of paper too thick to bend
+console.log('--- Testing 90: Paper in half, and in half again ---');
+{
+  // 90a. Six times goes, the seventh does not, whichever way it is folded; what was saved like that before is still shown as it was
+  const steps = [], box = [-1, 1, -1, 1];
+  const inHalf = (k) => { const [x0, x1, y0, y1] = box; if (k % 2) { const m = (x0 + x1) / 2; box[1] = m; return { p1: [m, -3], p2: [m, 3], side: -1 }; } const m = (y0 + y1) / 2; box[3] = m; return { p1: [-3, m], p2: [3, m], side: 1 }; };
+  for (let k = 0; k < 8; k++) steps.push({ type: k % 3 ? 'valley' : 'mountain', ...inHalf(k), angleDeg: 180, layerScope: 'all' });
+  const { compiledSteps, finalState } = compilePlanarTimeline(createInitialPaper(2, 2), steps);
+  assert(compiledSteps.map(c => c.blocked || '-').join() === '-,-,-,-,-,-,thick,thick', `90a: six folds in half, no more (${compiledSteps.map(c => c.blocked || '-')})`);
+  assert(finalState.faces.length === 256, `90a: older works with more of them look as they did (${finalState.faces.length} sheets)`);
+  // 90b. Neither does a narrow hem on many sheets, nor a crease that is only made to be opened again. Few sheets go however narrow it is
+  const { finalState: five } = compilePlanarTimeline(createInitialPaper(2, 2), steps.slice(0, 5)), ys = five.faces.flatMap(f => f.pts.map(p => p.y)), low = Math.min(...ys), hem = (depth, more = {}) => ({ type: 'valley', p1: [-3, low + depth], p2: [3, low + depth], side: -1, angleDeg: 180, layerScope: 'all', ...more });
+  assert(compilePlanarStep(five, hem(0.05)).blocked === 'thick' && compilePlanarStep(five, hem(0.05, { type: 'precrease' })).blocked === 'thick' && !compilePlanarStep(five, hem(0.125)).blocked, '90b: a hem on 32 sheets has to be wide enough');
+  const span = Math.max(...ys) - low;
+  assert(compilePlanarStep(five, hem(span - 0.05)).blocked === 'thick' && compilePlanarStep(five, { type: 'multiFold', folds: [{ ...hem(0.05), foldType: 'valley' }] }).blocked === 'thick', '90b: and so has what is left beside it');
+  const { finalState: once } = compilePlanarTimeline(createInitialPaper(2, 2), steps.slice(0, 1));
+  assert(!compilePlanarStep(once, { ...hem(0.02), p1: [-3, -0.98], p2: [3, -0.98] }).blocked, '90b: two sheets bend at a hair');
+  console.log('  [OK] Paper gets thicker with every fold');
 }
 
 console.log(`\nSUMMARY: ${passed} passed, ${failed} failed`);

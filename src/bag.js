@@ -34,20 +34,23 @@ export function evenness(faces) {
   return { level, upright, best: Math.max(level, upright, about(0, 1), about(0, -1)) };
 }
 
-/** The rooms between the sheets of a flat model that are closed at least along two sides: [{ cut, hull, isHeld, held, area }]. */
+/** The rooms between the sheets of a flat model that are closed at least along two sides: [{ cut, hull, isHeld, held, area, slits() }]. */
 function* roomsIn(faces, joints) {
   const all = faces.flatMap(f => f.pts), xs = all.map(p => p.x), ys = all.map(p => p.y);
   const x0 = Math.min(...xs), y0 = Math.min(...ys), size = Math.max(Math.max(...xs) - x0, Math.max(...ys) - y0), h = size / RASTER;
   const n = RASTER + 3, ox = x0 - 0.63 * h, oy = y0 - 0.59 * h, at = (i, j) => i * n + j; // (rows that run beside the lines paper likes)
-  const lo = new Float64Array(n * n).fill(Infinity), hi = new Float64Array(n * n).fill(-Infinity);
+  const lo = new Float64Array(n * n).fill(Infinity), hi = new Float64Array(n * n).fill(-Infinity), stacks = new Map();
   let paper = 0;
-  for (const f of faces) {
+  for (const i of faces.map((_, i) => i).sort((i, j) => faces[i].layer - faces[j].layer)) {
+    const f = faces[i];
     const [ax, bx] = [Math.min(...f.pts.map(p => p.x)), Math.max(...f.pts.map(p => p.x))], [ay, by] = [Math.min(...f.pts.map(p => p.y)), Math.max(...f.pts.map(p => p.y))];
-    for (let i = Math.max(0, Math.ceil((ax - ox) / h)); i <= (bx - ox) / h; i++) for (let j = Math.max(0, Math.ceil((ay - oy) / h)); j <= (by - oy) / h; j++) {
-      if (!isInside(ox + i * h, oy + j * h, f.pts)) continue;
-      const c = at(i, j);
+    for (let u = Math.max(0, Math.ceil((ax - ox) / h)); u <= (bx - ox) / h; u++) for (let v = Math.max(0, Math.ceil((ay - oy) / h)); v <= (by - oy) / h; v++) {
+      if (!isInside(ox + u * h, oy + v * h, f.pts)) continue;
+      const c = at(u, v);
       lo[c] = Math.min(lo[c], f.layer);
       hi[c] = Math.max(hi[c], f.layer);
+      if (!stacks.has(c)) stacks.set(c, []);
+      stacks.get(c).push(i); // (from the lowest to the uppermost)
     }
   }
   for (let c = 0; c < n * n; c++) if (hi[c] > -Infinity) paper += h * h;
@@ -56,6 +59,15 @@ function* roomsIn(faces, joints) {
     if (j > i && Math.abs(faces[j].layer - f.layer) > 0.25) for (const { a, b } of runs) seams.push({ a, b, lo: Math.min(f.layer, faces[j].layer), hi: Math.max(f.layer, faces[j].layer) });
   }));
   const layers = [...new Set(faces.map(f => Math.round(f.layer * 100) / 100))].sort((a, b) => a - b), rooms = [];
+  // Faces with nothing but an old crease between them are one sheet
+  const sheet = faces.map((_, i) => i), sheetOf = (i) => (sheet[i] === i ? i : (sheet[i] = sheetOf(sheet[i])));
+  faces.forEach((f, i) => joints[i].forEach((_, j) => { if (Math.abs(faces[j].layer - f.layer) < 0.25) sheet[sheetOf(i)] = sheetOf(j); }));
+  const wallsAt = (c, cut) => { const all = stacks.get(c), k = all.findIndex(i => faces[i].layer > cut); return [all.slice(k), all.slice(0, k).reverse()]; };
+  // Do two faces hang together along a line that runs by here?
+  const turnsBack = ([i, j], x, y) => j !== undefined && (joints[i].get(j) || []).some(({ a, b }) => {
+    const dx = b.x - a.x, dy = b.y - a.y, L = Math.hypot(dx, dy) || 1, t = ((x - a.x) * dx + (y - a.y) * dy) / L;
+    return Math.abs((x - a.x) * dy - (y - a.y) * dx) < 1.6 * h * L && t > -h && t < L + h;
+  });
   for (let k = 0; k + 1 < layers.length; k++) {
     yield;
     const cut = (layers[k] + layers[k + 1]) / 2, pins = seams.filter(s => s.lo < cut && s.hi > cut);
@@ -108,10 +120,44 @@ function* roomsIn(faces, joints) {
         for (const [s, t] of runs) { sum += Math.max(0, t - Math.max(s, to)); to = Math.max(to, t); }
         return sum > L * 0.8;
       });
-      rooms.push({ cut, hull, isHeld, area, held: held / (held + open) });
+      rooms.push({ cut, hull, isHeld, area, held: held / (held + open), slits: () => slitsIn(new Set(cells), n, (c) => wallsAt(c, cut), sheetOf, (wall, c, d) => turnsBack(wall, ox + (Math.floor(c / n) + (d > c + 1 ? 0.5 : 0)) * h, oy + (c % n + (d > c + 1 ? 0 : 0.5)) * h)) });
     }
   }
   return rooms;
+}
+
+/**
+ * Where the two walls of a room have a slit, spots next to each other whose innermost sheets are not one: [{ slit, bare,
+ * tucked }]. `bare` where nothing behind them runs on across it, `tucked` where both turn back there under a sheet that
+ * does: paper folded in, to be drawn out like the sides of a bellows.
+ */
+function slitsIn(cells, n, wallsAt, sheetOf, turnsBack) {
+  const slits = [0, 1].map(() => ({ slit: 0, bare: 0, tucked: 0 }));
+  for (const c of cells) for (const d of [c + n, c + 1]) {
+    if (!cells.has(d)) continue;
+    const others = wallsAt(d);
+    wallsAt(c).forEach((p, k) => {
+      const q = others[k], on = slits[k];
+      if (sheetOf(p[0]) === sheetOf(q[0])) return;
+      on.slit++;
+      if (!p.some(i => q.some(j => sheetOf(i) === sheetOf(j)))) on.bare++;
+      else if (turnsBack(p, c, d) && turnsBack(q, c, d) && sheetOf(p[1]) !== sheetOf(q[1])) on.tucked++;
+    });
+  }
+  return slits;
+}
+
+/**
+ * Can a room really be opened? As a 'pouch', if it has one mouth and nothing leaks through its walls, or as a 'bellows',
+ * closed all round, if there is paper folded in for it to grow by. Any other one only looks as if: its paper would have to stretch.
+ */
+function kindOfRoom({ isHeld, held, slits }) {
+  const isPouch = held < 0.97, walls = slits();
+  if (isPouch && isHeld.filter((is, i) => !is && isHeld[(i + 1) % isHeld.length]).length !== 1) return '';
+  const isTucked = ({ slit, tucked }) => tucked >= slit * 0.6, leaks = ({ slit, bare }) => slit > 2 && bare > slit * 0.35;
+  if (walls.some(leaks)) return '';
+  if (isPouch) return walls.every(w => w.slit <= 2 || isTucked(w)) ? 'pouch' : '';
+  return walls.some(w => w.slit > 2 && isTucked(w)) ? 'bellows' : '';
 }
 
 /** The ways a room may run between its closed sides: along its edges, across them, and along the lines that halve it. */
@@ -289,9 +335,13 @@ export function blowUp(faces, findJoints) {
 function* fillWidestRoom(faces, joints) {
   const middle = (Math.min(...faces.map(f => f.layer)) + Math.max(...faces.map(f => f.layer))) / 2;
   const rooms = (yield* roomsIn(faces, joints)).sort((p, q) => q.area * (1 + q.held) - p.area * (1 + p.held) || Math.abs(p.cut - middle) - Math.abs(q.cut - middle));
-  for (const room of rooms.slice(0, 5)) {
+  const kinds = new Map();
+  for (const room of rooms.slice(0, 12)) { yield; kinds.set(room, kindOfRoom(room)); }
+  const real = rooms.filter(r => kinds.get(r)), widest = Math.max(0, ...real.filter(r => kinds.get(r) === 'bellows').map(r => r.area));
+  // (the bellows of a crane cannot be drawn as such: a room around it that is not much wider stands in for it)
+  for (const room of [...real, ...rooms.filter(r => !kinds.get(r) && r.held >= 0.97 && r.area < widest * 2)].slice(0, 5)) {
     const made = yield* blowUpRoom(faces, joints, room);
-    if (made) return made;
+    if (made && (kinds.get(room) !== 'pouch' || made.give < 0.035)) return made;
   }
   return null;
 }
@@ -304,6 +354,23 @@ function comesApart(flat, stood) {
     if (!met) spots.set(key, { u, v, p, q });
     return met && Math.hypot(met.u - u, met.v - v, met.q.x - q.x, met.q.y - q.y) < 2e-4 && Math.hypot(met.p.x - p.x, met.p.y - p.y, met.p.z - p.z) > 6e-3;
   }));
+}
+
+/** By how much the lengths on the paper change on the average. */
+function giveOf(flat, stood) {
+  let sum = 0, all = 0;
+  stood.forEach(({ pts }, i) => {
+    const old = flat[i].pts, A = flatArea(old);
+    let off = 0, round = 0;
+    pts.forEach((p, k) => {
+      const j = (k + 1) % pts.length, L = Math.hypot(old[k].x - old[j].x, old[k].y - old[j].y);
+      off += Math.abs(Math.hypot(p.x - pts[j].x, p.y - pts[j].y, p.z - pts[j].z) - L);
+      round += L;
+    });
+    sum += (A * off) / Math.max(1e-9, round);
+    all += A;
+  });
+  return sum / Math.max(1e-9, all);
 }
 
 /** How far out a spot of the flat paper is taken by a wall, against its own width there. */
@@ -463,5 +530,6 @@ function* blowUpRoom(faces, joints, room) {
     ];
   };
   yield;
-  return comesApart(all, facesAt(1)) ? null : { facesAt, room, wall, phi, share, pieces: all, stretch: full.stretch };
+  const stood = facesAt(1);
+  return comesApart(all, stood) ? null : { facesAt, room, wall, phi, share, give: giveOf(all, stood), pieces: all, stretch: full.stretch };
 }

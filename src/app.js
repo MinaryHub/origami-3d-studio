@@ -2183,6 +2183,8 @@ export function initOrigamiStudio() {
       round: 'toastBlockedRound',
       notPockets: 'toastBlockedNotPockets',
       notPleats: 'toastBlockedNotPleats',
+      noRoom: 'toastBlockedNoRoom',
+      thick: 'toastBlockedThick',
     }[reason] || 'toastBlockedCollide';
   }
 
@@ -7029,7 +7031,7 @@ export function initOrigamiStudio() {
     state.dragBlocked = state.dragLiveCompiled.blocked || '';
     if (placed.pocket) state.dragSnapLabel = t({ petal: 'pullPetalLabel', wall: 'pullWallLabel' }[placed.pocket] || 'pullSquashLabel');
     else if (placed.isBehind) state.dragSnapLabel = [...(slid ? [t('slideLabel')] : []), ...['behindToo', ...labelKeys.filter(k => k !== 'autoFlapLabel')].map(k => t(k))].join(' · ');
-    if (state.dragBlocked) state.dragSnapLabel = t('foldBlockedLabel');
+    if (state.dragBlocked) state.dragSnapLabel = t(state.dragBlocked === 'thick' ? 'foldThickLabel' : 'foldBlockedLabel');
     else if (placed.limited && placed.shortPx > 16) {
       state.dragSnapLabel = t(placed.limited === 'taut' && state.dragStackedCorner && !state.dragPicked && state.dragScopeMode !== 'all' && !holdsAllThere() ? 'foldTautLabel' : 'foldStopLabel');
     }
@@ -12119,7 +12121,7 @@ export function initOrigamiStudio() {
           const note = state.dragLiveCompiled?.physicsNote;
           const blockedNote = state.dragLiveCompiled?.blocked, mayStand = mayStandThere();
           const base = blockedNote
-            ? t(blockedNote === 'cross' ? 'bannerBlockedCross' : 'bannerBlockedCollide')
+            ? t({ cross: 'bannerBlockedCross', thick: 'bannerBlockedThick' }[blockedNote] || 'bannerBlockedCollide')
             : note
             ? t(note === 'tear' ? 'bannerPhysTear' : 'bannerPhysCollide')
             : mayStand

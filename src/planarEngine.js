@@ -1803,7 +1803,7 @@ function balloonCube(state) {
 
 /** Is there room inside a folded model to blow it up? Worked out piece by piece: every `yield` is a place to stop at. */
 export function* blowsUp(state) {
-  return !!balloonCube(state) || !!(yield* blowUpInPieces(state.faces, jointsOf));
+  return !!balloonCube(state) || (!isPacket(state) && !!(yield* blowUpInPieces(state.faces, jointsOf)));
 }
 
 /**
@@ -4617,6 +4617,7 @@ function compilePlanarStepRaw(baseState, step) {
         axis: hingeInfo ? hingeInfo.axis : axis,
         targetAngle: sfTarget,
         raw: sf.rawAngleDeg !== undefined,
+        isCreased: !!hingeInfo,
         fType,
         angleDeg,
         radialDir: hingeInfo ? hingeInfo.rdir : scale(planeNormal, side),
@@ -4803,6 +4804,7 @@ function compilePlanarStepRaw(baseState, step) {
       leanAgainst(endState.faces, evaluate);
       compactLayers(endState.faces);
     }
+    if (!mfBlocked && !step.turned && foldInfos.some(({ isCreased, origin, axis }, k) => isCreased && isTooThick(workFaces.filter(f => f.foldIdx === k), workFaces.filter(f => f.foldIdx < 0), origin, axis, cross(Z_UP, axis)))) mfBlocked = 'thick';
     if (!isPrecrease && !step.turned) {
       if (!mfBlocked && foldTears(evaluate)) mfBlocked = 'cross';
       if (!mfBlocked && !isFlatPaper(baseState.faces) && foldCollides(evaluate)) mfBlocked = 'collide';
@@ -6334,7 +6336,8 @@ function compilePlanarStepRaw(baseState, step) {
     if (step.mode === 'pleats') return pullPleatsOpen(baseState, step) || { ...standsStill(baseState), physicsNote: '', blocked: 'notPleats' };
     const mode = step.mode === 'inflate' ? 'inflate' : 'boatHull';
     // The water bomb becomes a cube; what else has room inside gets round (`bag`: older folds did not know that yet)
-    const balloon = mode === 'inflate' ? balloonCube(baseState) || (step.bag && blowUp(baseState.faces, jointsOf)) : null;
+    const balloon = mode === 'inflate' ? balloonCube(baseState) || (step.bag && !isPacket(baseState) && blowUp(baseState.faces, jointsOf)) : null;
+    if (step.bag && !balloon) return { ...standsStill(baseState), physicsNote: '', blocked: 'noRoom' };
     if (balloon) {
       const evaluate = (t, opts) => {
         const e = progressOf(t, opts); // (flat again it is the sheet it was, not one cut into the pieces it bends in)
@@ -6840,6 +6843,7 @@ function compilePlanarStepRaw(baseState, step) {
   // flagged so the studio can refuse to add them as new folds.
   let blocked = '';
   if (hingeInfo && hingeInfo.crossTilted.length) blocked = 'cross';
+  else if (hingeInfo && isTooThick(moveFaces, stayFaces, p1, axis, planeNormal)) blocked = 'thick';
   else if (!isPrecrease && moveFaces.length && foldTears(evaluate)) blocked = 'cross';
   else if (!isPrecrease && moveFaces.length) {
     const flatBase = isFlatPaper(baseState.faces);
@@ -6850,6 +6854,21 @@ function compilePlanarStepRaw(baseState, step) {
   }
 
   return { evaluate, endState, physicsNote: eligible.physicsNote || '', blocked, movingBase, staying: stayFaces.length, span };
+}
+
+const SHEET = 0.0013; // how thick a sheet is: a tenth of a millimetre, on paper 15 cm wide
+
+/** Do so many sheets lie over one another at a crease that nobody could bend them over? (In half that is so after six times or seven.) */
+function isTooThick(moving, staying, origin, axis, normal) {
+  if (moving.length < 24) return false;
+  const off = (p) => Math.abs(dot(sub(p, origin), normal)), depth = (faces) => faces.reduce((far, f) => Math.max(far, ...f.pts.map(off)), 0), ends = [];
+  for (const { pts } of moving) {
+    const on = pts.filter(p => off(p) < 1e-4).map(p => dot(sub(p, origin), axis));
+    if (on.length > 1 && Math.max(...on) - Math.min(...on) > 1e-3) ends.push([Math.min(...on) + 1e-4, 1], [Math.max(...on) - 1e-4, -1]);
+  }
+  let now = 0, most = 0;
+  for (const [, more] of ends.sort((p, q) => p[0] - q[0])) { now += more; most = Math.max(most, now); }
+  return most * SHEET > Math.min(depth(moving), depth(staying)) * 0.35;
 }
 
 /** From where to where a crease runs over the paper that turns about it; other paper on the same line is not folded. */
@@ -7049,17 +7068,30 @@ function aheadOf(part, { room, along }) {
   return 1 - Math.max(0, Math.min(a, b)) / Math.PI;
 }
 
+/** Paper that was only ever folded over whole is a packet: there are pockets between its sheets, but nobody would blow into them. */
+const isPacket = ({ packet, faces }) => !!packet || faces.every(f => Math.abs(f.layer - faces[0].layer) < 0.01);
+
+/** Is a packet still one after this step? Then all there was beyond the crease has come over. */
+function staysPacket(baseState, step, { endState: { faces }, blocked }) {
+  if (blocked || !isPacket(baseState)) return false;
+  if (['flip', 'rotate', 'cut', 'precrease'].includes(step.type) || step.isPrecrease) return true;
+  const folds = step.type === 'multiFold' ? step.folds : step.type === 'valley' || step.type === 'mountain' ? [step] : [];
+  return folds.length > 0 && !step.behind && isFlatPaper(faces) && folds.every(({ p1: [x, y], p2: [X, Y], side }) => {
+    const L = Math.hypot(X - x, Y - y) * (side >= 0 ? 1 : -1);
+    return faces.every(f => f.pts.every(p => ((p.y - y) * (X - x) - (p.x - x) * (Y - y)) / L < 1e-3));
+  });
+}
+
 export function compilePlanarStep(baseState, step) {
   // What is blown up can only be turned to be looked at: flat again, it can be folded on
   if (step.type !== 'flip' && step.type !== 'rotate' && baseState.faces.some(f => f.ups)) return { ...standsStill(baseState), physicsNote: '', blocked: 'round' };
-  if (step.type === 'cut') return compileCutStep(baseState, step);
-  const raw = compilePlanarStepRaw(baseState, step);
-  const cuts = baseState.cuts || [];
-  const cutMasks = baseState.cutMasks || [];
+  const { cuts = [], cutMasks = [] } = baseState, isCut = step.type === 'cut';
+  const raw = isCut ? compileCutStep(baseState, step) : compilePlanarStepRaw(baseState, step), more = staysPacket(baseState, step, raw) ? { packet: true } : {};
+  if (isCut) return { ...raw, endState: { ...raw.endState, ...more } };
   return {
     ...raw,
     evaluate: (t, opts) => ({ ...raw.evaluate(t, opts), cuts }),
-    endState: { ...raw.endState, cuts, cutMasks },
+    endState: { ...raw.endState, cuts, cutMasks, ...more },
   };
 }
 
