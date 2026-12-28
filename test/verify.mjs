@@ -9,12 +9,14 @@ import { analyzeCreasePatternKawasaki, checkFlatFoldable, buildFoldFileObject, p
 import { creasePatternOf, countCreases } from '../src/creasePattern.js';
 import { v3, add, scale, lerp3, norm, dist, polyNormal, polyCentroid, polyArea3D, convexOutline, dot, sub, cross, rotationAbout, rotateAroundAxis, buildCamera, worldToCamera, projectPoint, screenToPlane, turnFlat } from '../src/math3d.js';
 import {
-  encodeWorkShareHash, decodeWorkShareHash, parseWorkJsonText, undoDepth, saveDraftToStorage, loadDraftFromStorage, saveOwnPaper, loadOwnPaper,
+  encodeWorkShareHash, decodeWorkShareHash, holdsWork, liesTheSame, parseWorkJsonText, undoDepth, saveDraftToStorage, loadDraftFromStorage, saveOwnPaper, loadOwnPaper,
   loadGalleryWorks, saveWorkToGallery, deleteWorkFromGallery, isInGallery, foldsAreSame, nameInGallery, renameInGallery,
 } from '../src/studioStorage.js';
 import { squeezeJs, squeezeCss } from '../tools/squeeze.js';
 import { createPaperAudio } from '../src/paperAudio.js';
-import { buildCreasePatternSvg, renderInstructionSheetCanvas, isCreasedOnly, sheetMoment } from '../src/studioExporters.js';
+import { squeezeText, unsqueezeText } from '../src/shortLink.js';
+import { ledOut, outlinesOf, seamsOf, snipAlong, strokeMeant } from '../src/scissors.js';
+import { buildCreasePatternSvg, renderInstructionSheetCanvas, isCreasedOnly, sheetMoment, pagesOfSheet, closeUp, sizeInWords } from '../src/studioExporters.js';
 import { evenness } from '../src/bag.js';
 import { outcomeOf, picturesOfWays } from '../src/foldPictures.js';
 import { mouthOpen, mouthOf, mouthPulled, mouthBetween, pocketsAtRest } from '../src/pockets.js';
@@ -1277,7 +1279,7 @@ console.log('\n=== 22. Share Hash/JSON, Printable SVG Crease Pattern, Paper Patt
     ],
   };
   const hash = encodeWorkShareHash(sampleWork);
-  assert(hash.startsWith('#work=') && hash.length > 20, 'encodeWorkShareHash produces valid #work= hash');
+  assert(/^#w=[\w-]{20,}$/.test(hash) && !/[-_]$/.test(hash), 'encodeWorkShareHash makes a link of plain letters');
   const decoded = decodeWorkShareHash(hash);
   assert(decoded && decoded.title === sampleWork.title, 'decodeWorkShareHash preserves Korean UTF-8 title');
   assert(decoded.paperPattern === 'asanoha' && decoded.steps.length === 2, 'decodeWorkShareHash preserves pattern & steps');
@@ -3685,7 +3687,8 @@ console.log('\n=== 39. An Unsteady Hand Is Understood, and the Sheet Lies the Wa
     } finally {
       if (before === undefined) delete globalThis.document; else globalThis.document = before;
     }
-    assert(seen.length === 3 && seen.every(([, n]) => n > 0) && near(Math.max(...seen.map(([pos]) => pos)), 2), `39i: a view is asked for every picture (${JSON.stringify(seen)})`);
+    const places = seen.map(([pos]) => pos);
+    assert(seen.every(([, n]) => n > 0) && [0, 1].every(i => places.some(pos => pos > i && pos < i + 1)) && places.includes(2), `39i: a view is asked for every picture (${JSON.stringify(seen)})`);
   }
   for (const key of ['toastWayBack', 'toastWayBackTouch', 'scDblClick', 'scWheel', 'scTurnSheet', 'snapAlignMarks', 'bannerDragInward', 'fgGestures']) {
     assert(UI_STRINGS.en[key] && UI_STRINGS.ko[key], `39i: "${key}" is there in both languages`);
@@ -6103,7 +6106,7 @@ console.log('\nTest Group 72: A Hollow Model Is Blown Up Round');
   // The printed sheet of steps: long names go on in a second line, and only what does not fit there ends in "…"
   const texts = [], before = globalThis.document;
   globalThis.document = { createElement: () => { const c = { width: 0, height: 0 }; c.getContext = () => { const x = makeMockCtx(); x.canvas = c; x.fillText = (text, px, py) => texts.push({ text: String(text), y: py }); return x; }; return c; } };
-  const names = ['Valley Fold · Front sheet only · On the crease · To the corner', ...Array(7).fill('Flip')], notes = ['Bring the tip down to the line in the middle and press the ridge with a finger'];
+  const names = ['Valley Fold · Front sheet only · On the crease · To the corner', ...Array(12).fill('Flip')], notes = ['Bring the tip down to the line in the middle and press the ridge with a finger'];
   try {
     renderInstructionSheetCanvas({ name: 'x', displaySteps: names.map((displayLabel, i) => ({ displayLabel, displayDesc: notes[i] })) }, () => ({ faces: createInitialPaper(2, 2).faces, creases: [], guides: [] }), {});
   } finally {
@@ -6968,6 +6971,230 @@ console.log('--- Testing 90: Paper in half, and in half again ---');
   const { finalState: once } = compilePlanarTimeline(createInitialPaper(2, 2), steps.slice(0, 1));
   assert(!compilePlanarStep(once, { ...hem(0.02), p1: [-3, -0.98], p2: [3, -0.98] }).blocked, '90b: two sheets bend at a hair');
   console.log('  [OK] Paper gets thicker with every fold');
+}
+
+{
+  // 91. A work goes into a link that is short enough to be sent, and comes out of it as it was
+  const fold = (p1, p2, side, more = {}) => ({ type: 'valley', foldDir: 'valley', p1, p2, side, angleDeg: 180, layerScope: 'all', ...more });
+  const texts = ['', 'a', '종이 하트 🫶', '{"type":"valley"}', 'x'.repeat(4000), JSON.stringify(ORIGAMI_CATALOG[0].steps), Array.from({ length: 400 }, (_, i) => String.fromCharCode(33 + ((i * 7919) % 5000))).join('')];
+  for (const text of texts) {
+    const letters = squeezeText(text);
+    assert(/^[\w-]*$/.test(letters) && !/[-_]$/.test(letters) && unsqueezeText(letters) === text, `91a: a text of ${text.length} letters comes back whole (${letters.length})`);
+  }
+  assert(squeezeText(texts[5]).length < texts[5].length / 3.5 && squeezeText(texts[4]).length < 60, `91a: … and is far shorter on the way (${texts[5].length}: ${squeezeText(texts[5]).length})`);
+
+  const paper = { presetId: 'square', width: 2, height: 2, rotationDeg: 0, cmW: 15, cmH: 15 };
+  const work = {
+    title: '비행기', paper, frontColor: '#cf4436', backColor: '#f7f1e3', paperPattern: 'washi', paperMaterial: 'origami',
+    steps: [
+      fold([0, -2], [0, 2], 1, { label: 'Valley Fold', labelEn: 'Valley Fold', labelKo: '계곡 접기' }),
+      fold([-1.0123456789012345, 0.0123456789012345], [0.0123456789012345, 1.0345678901234567], 1, { note: '손톱으로 꾹 눌러요', label: 'Valley Fold', labelEn: 'Valley Fold', labelKo: '계곡 접기' }),
+    ],
+  };
+  const foldIt = ({ paper: sheet, steps }) => compilePlanarTimeline(sheet, steps), hash = encodeWorkShareHash(work, foldIt), back = decodeWorkShareHash(hash);
+  assert(hash.length < 420 && back.title === work.title && back.steps.length === 2 && back.steps[1].note === work.steps[1].note && back.steps[1].labelKo === '계곡 접기', `91b: the work is all there (${hash.length} letters)`);
+  assert(back.steps[1].p1[0] !== work.steps[1].p1[0] && liesTheSame(foldIt(work), foldIt(back)), '91b: its numbers are as long as they have to be, and the paper lies the same');
+  // (if the paper came to lie another way with short numbers, they go along in full)
+  const fussy = decodeWorkShareHash(encodeWorkShareHash(work, (w) => (w.steps[1].p1[0] === work.steps[1].p1[0] ? foldIt(work) : foldIt({ ...w, steps: w.steps.slice(0, 1) }))));
+  assert(fussy.steps[1].p1[0] === work.steps[1].p1[0], '91b: numbers that matter to their last digit stay as they are');
+  assert(!liesTheSame(foldIt(work), foldIt({ paper, steps: work.steps.slice(0, 1) })), '91b: … as a missing fold is noticed');
+
+  // Links from before still open
+  const old = `#work=${Buffer.from(JSON.stringify({ v: 2, ...work })).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')}`, opened = decodeWorkShareHash(old);
+  assert(opened?.title === work.title && opened.steps[1].p1[0] === work.steps[1].p1[0], '91c: a link made before opens as ever');
+  assert(hash.length < old.length / 3, `91c: … it was ${old.length} letters long, now ${hash.length}`);
+  for (const part of [hash.slice(0, -9), `${hash.slice(0, 60)}${hash.slice(70)}`, old.slice(0, -40), '#w=', '#w=!!', '#work=', '#other', '']) {
+    let got = 'threw';
+    try { got = decodeWorkShareHash(part); } catch { /* reported below */ }
+    assert(got === null, `91c: nothing comes of part of a link (${part.slice(0, 12)}…)`);
+  }
+  assert(holdsWork(hash) && holdsWork(old) && holdsWork(hash.slice(0, -9)) && !holdsWork('#w=') && !holdsWork('#top') && !holdsWork(''), '91c: … but it is seen that it was to be one');
+  assert(/^\d+ KB$/.test(sizeInWords(300000)) && /^\d\.\d MB$/.test(sizeInWords(2400000)), `91d: the size of a file in words (${sizeInWords(300000)}, ${sizeInWords(2400000)})`);
+  console.log('  [OK] A work fits into a short link');
+}
+
+{
+  // 91e. The sheet to print: step by step, what the hand does and one's own note, on whole pages
+  const near = (a, b, tol) => Math.abs(a - b) <= tol, drawn = [], before = globalThis.document, flat = createInitialPaper(2, 2).faces;
+  globalThis.document = { createElement: () => { const c = { width: 0, height: 0 }; c.getContext = () => { const x = makeMockCtx(); x.canvas = c; x.fillText = (text, px, py) => drawn.push({ text: String(text).replace(/\u00a0/g, ' '), x: px, y: py }); return x; }; return c; } };
+  let sheet, long;
+  try {
+    const steps = [{ displayLabel: 'Flip' }, { displayLabel: 'Valley Fold', displayDesc: 'In its own words.', displayNote: 'My note' }, { displayLabel: 'Unfold', displayDesc: 'Said in general.' }], evaluate = () => ({ faces: flat, creases: [], guides: [] });
+    sheet = renderInstructionSheetCanvas({ displayName: 'x', displaySteps: steps }, evaluate, { handIn: (i) => ({ words: `Hand ${i}.`, isBetter: i === 2 }), subLabel: 'Square · 3 steps' });
+    drawn.push({ text: 'END' });
+    long = renderInstructionSheetCanvas({ displayName: 'x', displaySteps: Array(50).fill(steps[1]) }, evaluate, {});
+  } finally {
+    if (before === undefined) delete globalThis.document; else globalThis.document = before;
+  }
+  const texts = drawn.slice(0, drawn.findIndex(q => q.text === 'END')), at = (text) => texts.findIndex(q => q.text === text);
+  assert(at('Square · 3 steps') >= 0 && at('1') >= 0 && at('1') < at('2') && at('2') < at('3') && at('3') < at('★ Finished') && at('★ Finished') < at('All Creases'), `91e: it begins with the first step and ends with the work and its creases (${texts.map(q => q.text).join(' | ')})`);
+  assert(at('Hand 0.') > 0 && at('In its own words.') > 0 && at('My note') > at('In its own words.') && at('Hand 1.') < 0 && at('Hand 2.') > 0 && at('Said in general.') < 0, '91e: every step says what is done, and a note stands below that, not in its place');
+  const pages = pagesOfSheet(long);
+  assert(long.rows.length === 13 && pages.length > 1 && pages[0].from === 0 && pages[pages.length - 1].to === long.height && pages.every((p, i) => p.to - p.from <= long.width * 1.45 && (!i || p.from === pages[i - 1].to)) && pages.every(p => long.rows.some(r => r.from === p.from) && long.rows.some(r => r.to === p.to)), `91e: a long one goes on several pages, no picture is cut in two (${JSON.stringify(pages)})`);
+  assert(pagesOfSheet(sheet).length === 1 && sheet.width === 2480 && long.width * long.height < 16e6, '91e: … a short one stays on one, sharp enough to print');
+  const corners = [v3(-0.3, -0.2, 0), v3(0.9, -0.2, 0), v3(0.9, 0.6, 0.1), v3(-0.3, 0.6, 0)], view = closeUp({ yaw: 0.2, pitch: -0.4, spin: 0.3, target: v3(0, 0, 0), distance: 4 }, corners, 250, 160);
+  const seen = corners.map(p => projectPoint(worldToCamera(p, buildCamera(view.yaw, view.pitch, view.distance, view.target, 0, view.spin)), 250, 160)), span = (c) => [Math.min(...seen.map(q => q[c])), Math.max(...seen.map(q => q[c]))];
+  assert(near(span('x')[0] + span('x')[1], 250, 0.5) && near(span('y')[0] + span('y')[1], 160, 0.5) && near(Math.max((span('x')[1] - span('x')[0]) / 206, (span('y')[1] - span('y')[0]) / 130), 1, 0.01), `91e: a picture is filled by what is in it (${JSON.stringify([span('x'), span('y')])})`);
+  assert(closeUp({ yaw: 0, pitch: 0, target: v3(0, 0, 0), distance: 4 }, corners, 250, 160, 6).distance === 6, '91e: … but never from nearer than wanted');
+  console.log('  [OK] The sheet to print reads like a page of a book');
+}
+
+{
+  // 91f. The pieces cut paper comes in never show, not on the way over or with a scrap either
+  const paper = { width: 2, height: 2 }, half = { type: 'valley', foldDir: 'valley', p1: [0, -2], p2: [0, 2], side: 1, angleDeg: 180, layerScope: 'all' };
+  const steps = [half, { type: 'cut', lines: [[[-0.75, 0.55], [-0.45, 0.75], [-0.3, 0.6], [-0.15, 0.75], [-0.1, 0.4], [-0.45, 0.05], [-0.8, 0.35], [-0.75, 0.55]]] }, { type: 'cut', lines: [[[-1.2, -0.3], [-0.7, -0.4], [-1.2, -0.55]]] }, { type: 'unfoldAll' }], tl = compilePlanarTimeline(paper, steps);
+  const rimsOf = (idx, t, view) => {
+    const frame = tl.evaluate(idx, t, {}), { paperItems } = renderOrigami3D(makeMockCtx(), 900, 650, frame, { camera: { yaw: 0, pitch: -0.4, distance: 4.4, target: v3(0, 0, 0), ...view } });
+    return paperItems.filter(it => !it.isSpine).flatMap(it => it.origFace.uvs.map((p, e, all) => ({ p, q: all[(e + 1) % all.length], kind: it.edgeKinds[e] })));
+  };
+  const onRidge = ({ p, q }) => Math.abs(p.u - 0.5) < 1e-3 && Math.abs(q.u - 0.5) < 1e-3;
+  for (const [idx, t] of [[1, 0.3], [1, 0.7], [2, 0.4], [3, 0.2], [3, 0.5], [3, 0.8], [3, 1]]) {
+    const wrong = rimsOf(idx, t).filter(rim => rim.kind === 'fold' && !onRidge(rim) && Math.hypot(rim.q.u - rim.p.u, rim.q.v - rim.p.v) > 0.004);
+    assert(!tl.compiledSteps[idx].blocked && wrong.length === 0, `91f: no line runs across the paper at ${idx + t} (${wrong.length}, ${JSON.stringify(wrong.slice(0, 2))})`);
+  }
+  assert(rimsOf(3, 0.5).some(rim => rim.kind === 'fold' && onRidge(rim)), '91f: … but where it is folded');
+  console.log('  [OK] A cut sheet is one sheet while it is opened, too');
+}
+
+{
+  // 92. Every way to fold has one name, and what stands on the page is what the app says
+  const page = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8'), app = fs.readFileSync(new URL('../src/app.js', import.meta.url), 'utf8');
+  const plain = (s) => s.replace(/<[^>]*>/g, '').replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/\s+/g, ' ').trim();
+  // 92a. The page opens with the words it will have a moment later
+  let told = 0;
+  for (const [, , key, inner] of page.matchAll(/<(\w+)[^>]*?\bdata-i18n="([^"]+)"[^>]*>([\s\S]*?)<\/\1>/g)) {
+    told++;
+    assert(plain(inner) === plain(UI_STRINGS.en[key]), `92a: "${key}" stands on the page as the app says it ("${plain(inner)}" / "${plain(UI_STRINGS.en[key])}")`);
+  }
+  for (const [attr, name] of [['title', 'data-i18n-title'], ['placeholder', 'data-i18n-placeholder'], ['aria-label', 'data-i18n-aria']]) {
+    for (const [tag, key] of page.matchAll(new RegExp(`<\\w+[^>]*\\b${name}="([^"]+)"[^>]*>`, 'g'))) {
+      const own = tag.match(new RegExp(`\\s${attr}="([^"]*)"`));
+      told++;
+      assert(!own || plain(own[1]) === plain(UI_STRINGS.en[key]), `92a: ${attr} "${key}" does, too ("${own?.[1]}")`);
+    }
+  }
+  assert(told > 250, `92a: that is said of all the texts (${told})`);
+  // 92b. The special ways to fold: a button each, a name and an explanation in both languages, and none has two names
+  const tools = [...page.matchAll(/class="[^"]*adv-skill-btn[^"]*"[^>]*data-tool="(\w+)"|data-tool="(\w+)"[^>]*class="[^"]*adv-skill-btn/g)].map(m => m[1] || m[2]);
+  assert(tools.length === 8 && new Set(tools).size === 8, `92b: eight buttons (${tools})`);
+  for (const lang of ['en', 'ko']) {
+    const { lineWayNames: names, lineWayTitles: titles, foldWayNames: ways, foldWayTitles: wayTitles, toolGuide } = UI_STRINGS[lang];
+    for (const tool of tools) assert(names[tool] && titles[tool], `92b: ${tool} has its name and is explained (${lang})`);
+    assert(new Set(Object.values(names)).size === tools.length && Object.keys(names).length === tools.length, `92b: no two have the same (${lang})`);
+    assert(names.insideReverse === ways.inside && names.outsideReverse === ways.outside && names.squash === ways.squash && names.petal === ways.petal && names.tuck === ways.tuck, `92b: they are called alike along a line and under the paper (${lang})`);
+    assert(Object.keys(ways).every(way => wayTitles[way]), `92b: every picture says what it stands for (${lang})`);
+    for (const tool of tools) assert(['title', 'useCase', 'step1', 'step2'].every(k => toolGuide[tool]?.[k]) && toolGuide[tool].title.toLowerCase().startsWith(names[tool].toLowerCase()), `92b: the help tells how ${tool} goes, under the same name (${lang}, "${toolGuide[tool]?.title}")`);
+  }
+  // 92c. The help has the same entries in both languages, and what it offers to fold can be folded
+  const { en, ko } = UI_STRINGS, shape = (q) => (Array.isArray(q) ? q.map(shape).join() : q && typeof q === 'object' ? Object.keys(q).sort().map(k => `${k}:${shape(q[k])}`).join() : typeof q);
+  for (const key of ['fgGestures', 'fgBases', 'toolGuide', 'lineWayNames', 'lineWayTitles', 'foldWayNames', 'foldWayTitles', 'meantElseTitles']) assert(shape(en[key]) === shape(ko[key]), `92c: "${key}" is built alike in both languages`);
+  const macros = new Set([...page.matchAll(/data-macro="(\w+)"/g)].map(m => m[1])), lessons = new Map([...(app.match(/GUIDE_BASES = \{([^}]*)\}/)?.[1] || '').matchAll(/(\w+): '([\w-]+)'/g)].map(m => [m[1], m[2]]));
+  assert(Object.keys(en.fgBases).length === 4 && Object.keys(en.fgBases).every(base => macros.has(base) && ORIGAMI_CATALOG.some(model => model.id === lessons.get(base))), `92c: the first shapes are folded by a button and shown by a lesson (${Object.keys(en.fgBases)})`);
+  // 92d. A step's name is short in a link, the new ones as well as those of saved works
+  const named = (label, ko) => ({ type: 'squash', foldDir: 'valley', p1: [-0.5, 0.31], p2: [-0.5, -1.31], side: 1, angleDeg: 180, label, labelEn: label, labelKo: ko, technique: label, techniqueEn: label, techniqueKo: ko });
+  const letters = (label, ko) => squeezeText(JSON.stringify([named(label, ko)])).length;
+  for (const tool of ['insideReverse', 'outsideReverse', 'squash', 'petal', 'tuck']) assert(letters(en.lineWayNames[tool], UI_STRINGS.ko.lineWayNames[tool]) < 64, `92d: ${en.lineWayNames[tool]} (${letters(en.lineWayNames[tool], UI_STRINGS.ko.lineWayNames[tool])} letters)`);
+  assert(letters('Inside Reverse Fold', '안쪽 뒤집어 접기') < 72, `92d: Inside Reverse Fold (${letters('Inside Reverse Fold', '안쪽 뒤집어 접기')})`);
+  console.log('  [OK] One name for each way to fold, one text for each place');
+}
+
+{
+  // 93. Scissors go along the drawn line, whatever its shape, and take off just what is no longer joined to the rest
+  const sheet = { width: 2, height: 2 }, all = { type: 'valley', angleDeg: 180, layerScope: 'all' };
+  const inHalf = { ...all, p1: [0, -1], p2: [0, 1], side: -1 }, quarter = [inHalf, { ...all, p1: [-1, 0], p2: [1, 0], side: -1 }];
+  const paperOf = (faces) => faces.reduce((sum, { uvs }) => sum + Math.abs(uvs.reduce((s, p, i) => { const q = uvs[(i + 1) % uvs.length]; return s + p.u * q.v - q.u * p.v; }, 0)) / 2, 0);
+  const inFace = (pts, x, y) => {
+    let isIn = false;
+    pts.forEach((p, i) => { const q = pts[(i + 1) % pts.length]; if (p.y > y !== q.y > y && x < ((q.x - p.x) * (y - p.y)) / (q.y - p.y) + p.x) isIn = !isIn; });
+    return isIn;
+  };
+  const isPaper = (faces, x, y) => faces.some(f => inFace(f.pts, x, y)), near = (a, b, tol = 1e-9) => Math.abs(a - b) < tol;
+  const quarterOf = compilePlanarTimeline(sheet, quarter).finalState, circle = (x, y, r, n = 24) => Array.from({ length: n + 1 }, (_, i) => [x + r * Math.cos((i % n) * 2 * Math.PI / n), y + r * Math.sin((i % n) * 2 * Math.PI / n)]);
+  // 93a. A notch, a zigzag, a bow, a hole: so much comes off as lies between the line and the rim, in all four layers
+  const areaOf = (ring) => Math.abs(ring.reduce((s, [x, y], i) => { const [p, q] = ring[(i + 1) % ring.length]; return s + x * q - p * y; }, 0)) / 2;
+  const shapes = {
+    notch: [[-1.1, 0.7], [-0.6, 0.5], [-1.1, 0.3]], zigzag: [[-1.2, 0.2], [-0.8, 0.35], [-0.7, 0.2], [-0.5, 0.4], [-0.3, -0.2]],
+    bow: Array.from({ length: 13 }, (_, i) => [-1 - 0.35 * Math.cos((i / 12) * Math.PI * 1.2 + 0.4 * Math.PI) - 0.1, 0.5 + 0.3 * Math.sin((i / 12) * Math.PI * 1.2 + 0.4 * Math.PI)]), hole: circle(-0.5, 0.5, 0.2),
+  };
+  for (const [name, line] of Object.entries(shapes)) {
+    const { kept, gone, cuts } = snipAlong(quarterOf.faces, [line]) || { kept: [], gone: [], cuts: [] };
+    assert(gone.length >= 4 && cuts.length >= 4 && near(paperOf(kept) + paperOf(gone), 1), `93a: ${name}: no paper is lost (${paperOf(kept)} + ${paperOf(gone)})`);
+    assert(paperOf(gone) < 0.25 && new Set(gone.map(f => f.layer)).size === 4, `93a: ${name}: a small piece of all four layers (${paperOf(gone)})`);
+    // (from every side the same comes off, and the other way round the other part stays)
+    const back = snipAlong(quarterOf.faces, [[...line].reverse()]), other = snipAlong(quarterOf.faces, [line], true);
+    assert(near(paperOf(back.gone), paperOf(gone)) && near(paperOf(other.kept), paperOf(gone)) && near(paperOf(other.gone), paperOf(kept)), `93a: ${name}: drawn backwards, and the other part`);
+  }
+  // (four layers of it, on a sheet of 2 × 2)
+  assert(near(paperOf(snipAlong(quarterOf.faces, [shapes.hole]).gone), areaOf(shapes.hole.slice(0, -1))), `93a: a hole is as large as it was drawn (${paperOf(snipAlong(quarterOf.faces, [shapes.hole]).gone)})`);
+  assert(near(paperOf(snipAlong(quarterOf.faces, [shapes.notch]).gone), (0.4 * 0.4 * 0.8) / 2), `93a: so is a notch (${paperOf(snipAlong(quarterOf.faces, [shapes.notch]).gone)})`);
+  // 93b. What does not go right through takes nothing off
+  for (const line of [[[-1.1, 0.7], [-0.6, 0.5]], [[-0.7, 0.7], [-0.5, 0.5], [-0.3, 0.6]], [[-3, 0], [-3, 1]]]) assert(snipAlong(quarterOf.faces, [line]) === null, `93b: ${JSON.stringify(line)} takes nothing off`);
+  // 93c. Opened, there is the notch at both rims, the hole in every quarter; the paper lies flat and nothing has come back
+  const doily = compilePlanarTimeline(sheet, [...quarter, { type: 'cut', lines: [shapes.notch] }, { type: 'cut', lines: [shapes.hole] }, { type: 'unfoldAll' }]), open = doily.finalState.faces, cut = doily.compiledSteps[3].endState.faces;
+  assert(doily.compiledSteps.every(c => !c.blocked) && near(paperOf(open), paperOf(cut)) && open.every(f => f.pts.every(p => Math.abs(p.z) < 1e-6)), `93c: as much paper as before (${paperOf(open)} / ${paperOf(cut)})`);
+  for (const x of [-1, 1]) for (const y of [-1, 1]) {
+    assert(!isPaper(open, 0.5 * x, 0.51 * y) && isPaper(open, 0.5 * x, 0.75 * y) && isPaper(open, 0.2 * x, 0.51 * y), `93c: a hole in the quarter ${x} ${y}`);
+    assert(!isPaper(open, 0.95 * x, 0.51 * y) && isPaper(open, 0.95 * x, 0.8 * y), `93c: a notch at the rim ${x} ${y}`);
+  }
+  for (const t of [0.2, 0.5, 0.8]) assert(near(paperOf(doily.evaluate(4, t).faces), paperOf(cut)), `93c: nor does anything on the way (${t})`);
+  // 93d. Half a heart at the ridge: the other way round it is kept, and opened it is a whole one
+  const half = [[0.05, 0.6], [-0.15, 0.8], [-0.4, 0.8], [-0.55, 0.55], [-0.45, 0.2], [0.05, -0.5]], heart = compilePlanarTimeline(sheet, [inHalf, { type: 'cut', lines: [half], isOther: true }, { type: 'unfoldAll' }]).finalState.faces;
+  for (const x of [-1, 1]) assert(isPaper(heart, 0.3 * x, 0.6) && isPaper(heart, 0.05 * x, 0.2) && !isPaper(heart, 0.02 * x, 0.75) && !isPaper(heart, 0.5 * x, -0.2) && !isPaper(heart, 0.9 * x, 0.9), `93d: a heart (${x})`);
+  // 93e. The outline as one sees it: corners where the scissors turned, none where only the pieces of the sheet meet; a bow has none at all
+  const rim = (lines) => outlinesOf(compilePlanarTimeline(sheet, [{ type: 'cut', lines }]).finalState.faces, []);
+  const notched = rim([shapes.notch]), bowed = rim([circle(-1, 0, 0.5, 40).filter(([x]) => x > -1.05)]);
+  assert(notched.length === 1 && notched[0].pts.length === 7 && notched[0].bows.every(b => !b), `93e: a square with a notch has seven corners (${notched.map(o => o.pts.length)}, ${notched[0]?.bows})`);
+  assert(bowed.length === 1 && bowed[0].bows.filter(b => !b).length === 6 && bowed[0].bows.filter(b => b).length > 8, `93e: with a bow six and a round rim (${bowed.map(o => o.bows.map(b => (b ? 'o' : 'x')).join(''))})`);
+  const whole = [{ pts: [v3(-1, -1, 0), v3(1, -1, 0), v3(1, 1, 0), v3(-1, 1, 0)], uvs: [{ u: 0, v: 0 }, { u: 1, v: 0 }, { u: 1, v: 1 }, { u: 0, v: 1 }], layer: 0 }];
+  assert(outlinesOf(whole) === whole && !seamsOf(whole).flat().some(Boolean), '93e: a whole sheet is its own outline');
+  // 93f. A hand that trembles: straight across, a notch with a true corner, a round hole
+  const PX = 160, seeded = (seed) => () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647 - 0.5; };
+  const drawn = (line, much, rnd) => {
+    // (every 6 px a spot, off by up to `much` px, more slowly than from one to the next)
+    const trail = [];
+    let ox = 0, oy = 0;
+    line.slice(1).forEach(([x, y], i) => {
+      const [a, b] = line[i], n = Math.max(2, Math.round((Math.hypot(x - a, y - b) * PX) / 6));
+      for (let k = i ? 1 : 0; k <= n; k++) { ox = ox * 0.8 + rnd() * much * 0.7; oy = oy * 0.8 + rnd() * much * 0.7; trail.push({ x: a + ((x - a) * k) / n + ox / PX, y: b + ((y - b) * k) / n + oy / PX }); }
+    });
+    return trail;
+  };
+  let straight = 0, corners = 0, rings = 0, fair = 0;
+  for (let seed = 1; seed <= 40; seed++) {
+    const rnd = seeded(seed * 7919), across = strokeMeant(whole, drawn([[-1.15, 0.3], [1.15, -0.2]], 5, rnd), PX, { isFinger: true });
+    if (across.isStraight && across.line.length === 2) straight++;
+    const { line, isRing } = strokeMeant(whole, drawn([[-1.15, 0.5], [-0.4, 0.1], [-1.15, -0.3]], 5, rnd), PX, { isFinger: true });
+    if (!isRing && line.length === 3 && Math.hypot(line[1][0] + 0.4, line[1][1] - 0.1) < 14 / PX) corners++;
+    const ring = strokeMeant(whole, drawn(circle(0.1, 0.1, 0.4, 30).slice(0, -1), 5, rnd), PX, { isFinger: true });
+    if (ring.isRing) rings++;
+    const taken = snipAlong(whole, [ring.line]);
+    if (taken && Math.abs(paperOf(taken.gone) * 4 / (Math.PI * 0.16) - 1) < 0.1) fair++;
+  }
+  assert(straight >= 38, `93f: straight across is straight (${straight} of 40)`);
+  assert(corners >= 38, `93f: a notch has its one corner where it was drawn (${corners} of 40)`);
+  assert(rings >= 38 && fair >= 38, `93f: around is a hole, about as large as drawn (${rings}, ${fair} of 40)`);
+  // 93g. A line that ends just before the rim goes there; one that ends in the middle goes straight on; a hole stays closed
+  const led = ledOut(whole, [[-0.95, 0.5], [-0.4, 0.1], [-0.93, -0.3]], 0.12), on = ledOut(whole, [[-1.1, 0], [0.2, 0.1]], 0.12);
+  assert(led[0][0] < -1 && led[led.length - 1][0] < -1 && near(led[0][1], 0.5, 0.07) && snipAlong(whole, [led]), `93g: up to the rim (${JSON.stringify(led)})`);
+  assert(on[on.length - 1][0] > 1 && snipAlong(whole, [on]), `93g: straight on (${JSON.stringify(on)})`);
+  assert(ledOut(whole, circle(0, 0, 0.3), 0.12).length === 25, '93g: a hole stays as it is');
+  console.log('  [OK] Scissors follow the hand: notches, bows, holes and half hearts, whichever part is kept');
+}
+
+{
+  // 94. Ready shapes: a picture of what comes out, with the creases that are left, and pleats that are even right to the end
+  const near = (a, b, tol = 1e-6) => Math.abs(a - b) < tol, creased = compilePlanarTimeline({ width: 2, height: 2 }, [{ type: 'precrease', p1: [0, -1], p2: [0, 1], side: 1, angleDeg: 180 }, { type: 'precrease', p1: [-1, 0], p2: [1, 0], side: 1, angleDeg: 180 }]);
+  const { faces, creases } = creased.finalState, seen = outcomeOf(faces, faces, creases), [picture] = picturesOfWays([seen], { front: '#cc3333', back: '#ffffff' });
+  assert(creases.length >= 2 && seen.marks.length === creases.length, `94a: the creases are on the picture (${seen.marks.length} of ${creases.length})`);
+  assert(picture.includes('dash') && !picturesOfWays([outcomeOf(faces, faces)], { front: '#cc3333', back: '#ffffff' })[0].includes('dash'), '94a: dashed, and only if there are any');
+  for (const [width, height, rotationDeg] of [[2, 2, 0], [1.6817, 2.3785, 0], [2, 2, 45], [2.68, 1.13, 0]]) {
+    const paper = createInitialPaper(width, height, rotationDeg), xs = paper.faces.flatMap(f => f.pts.map(p => p.x)), ys = paper.faces.flatMap(f => f.pts.map(p => p.y)), lo = Math.min(...xs), wide = Math.max(...xs) - lo, low = Math.min(...ys), high = Math.max(...ys), n = 8;
+    const folds = Array.from({ length: n - 1 }, (_, k) => ({ type: k % 2 ? 'mountain' : 'valley', p1: [lo + ((k + 1) * wide) / n, low], p2: [lo + ((k + 1) * wide) / n, high], side: 1, angleDeg: 180, layerScope: 'all' }));
+    const tl = compilePlanarTimeline(paper, [{ type: 'inTurn', pleats: true, foldDir: 'valley', folds }]), done = tl.finalState.faces, at = done.flatMap(f => f.pts.map(p => p.x));
+    assert(!tl.compiledSteps[0].blocked && near(Math.max(...at) - Math.min(...at), wide / n) && new Set(done.map(f => f.layer)).size === n, `94b: eight even pleats on ${width} × ${height}, ${rotationDeg}° (${tl.compiledSteps[0].blocked}, ${Math.max(...at) - Math.min(...at)})`);
+    assert(!compilePlanarStep(tl.finalState, { type: 'shape3d', mode: 'pleats', as: 'ridges' }).blocked, '94b: … and they open like a fan');
+  }
+  console.log('  [OK] Ready shapes show what comes out, eight pleats are eight equal ones');
 }
 
 console.log(`\nSUMMARY: ${passed} passed, ${failed} failed`);

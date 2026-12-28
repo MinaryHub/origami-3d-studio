@@ -28,6 +28,7 @@ const moduleOrder = [
   'src/renderer3d.js',
   'src/i18n.js',
   'src/paperAudio.js',
+  'src/shortLink.js',
   'src/studioStorage.js',
   'src/studioExporters.js',
   'src/practiceMode.js',

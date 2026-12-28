@@ -453,7 +453,8 @@ export function snipAlong(faces, lines, isOther = false) {
       cuts.push({ u1, v1, u2, v2 });
     }
   }
-  return { kept: knitPieces(kept, cuts.flatMap(({ u1, v1, u2, v2 }) => [{ u: u1, v: v1 }, { u: u2, v: v2 }])), gone, cuts };
+  const ends = cuts.flatMap(({ u1, v1, u2, v2 }) => [{ u: u1, v: v1 }, { u: u2, v: v2 }]);
+  return { kept: knitPieces(kept, ends), gone: knitPieces(gone, ends), cuts };
 }
 
 /** How far does the paper reach from a spot in a direction (seen from above)? 0 where there is none. */

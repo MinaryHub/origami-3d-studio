@@ -15,13 +15,14 @@ function tinted(color) {
   return hexOf(rgbOf(isLight ? '#e4572e' : '#ffffff').map((c, i) => rgb[i] + (c - rgb[i]) * (isLight ? 0.24 : 0.38)));
 }
 
-/** What a step has done to the paper: how it lies `after` it, and which pieces of it moved. */
-export function outcomeOf(before, after) {
+/** What a step has done to the paper: how it lies `after` it, and which pieces of it moved; `creases`: those it has left are drawn, too. */
+export function outcomeOf(before, after, creases = []) {
   const moved = new Set(after.filter(({ pts, uvs }) => {
     const n = pts.length, was = materialPointAt(before, uvs.reduce((m, q) => ({ u: m.u + q.u / n, v: m.v + q.v / n }), { u: 0, v: 0 }));
     return was && dist(was, pts.reduce((m, q) => add(m, scale(q, 1 / n)), v3(0, 0, 0))) > 1e-3;
   }));
-  return { faces: after, moved };
+  const at = (u, v) => materialPointAt(after, { u, v }), marks = after.some(f => f.layer !== after[0].layer) ? [] : creases.map(c => [at(c.u1, c.v1), at(c.u2, c.v2)]).filter(([a, b]) => a && b);
+  return { faces: after, moved, marks };
 }
 
 /** The paper as one sees it: each piece with its corners { x, y } in the picture (y down), the nearest last. */
@@ -70,8 +71,9 @@ export function picturesOfWays(ways, { isBack = false, spin = 0, front = '#fffff
   const k = width / wide, at = (p) => `${((p.x - x) * k + width / 2).toFixed(1)} ${((p.y - y) * k + height / 2).toFixed(1)}`;
   const isIn = ({ spots }) => { const b = frameOf(spots); return (b.x1 - x) * k > -width / 2 - 1 && (b.x0 - x) * k < width / 2 + 1 && (b.y1 - y) * k > -height / 2 - 1 && (b.y0 - y) * k < height / 2 + 1; };
   const colors = { true: { true: tinted(front), false: tinted(back) }, false: { true: front, false: back } };
-  return seen.map((sheets) => {
-    let hidden = '';
+  const side = isBack ? -1 : 1, right = turnFlat(v3(side, 0, 0), -spin), up = turnFlat(v3(0, 1, 0), -spin);
+  return seen.map((sheets, i) => {
+    let hidden = ways[i].marks.map(ends => `M${ends.map(p => at({ x: dot(p, right), y: -dot(p, up) })).join('L')}`).join('');
     const drawn = sheets.filter(isIn).map((q) => {
       const { spots, isMoved, isFront } = q, rim = rimOf(q, sheets), isWhole = rim.every(Boolean), ring = `M${spots.map(at).join('L')}Z`;
       const lines = isWhole ? '' : rim.map((on, n) => (on ? `M${at(spots[n])}L${at(spots[(n + 1) % spots.length])}` : '')).join('');

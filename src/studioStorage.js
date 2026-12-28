@@ -3,6 +3,9 @@
 //                    Theme & Coachmark Preferences
 // ============================================================================
 
+import { dist } from './math3d.js';
+import { squeezeText, unsqueezeText } from './shortLink.js';
+
 const DRAFT_KEY = 'origami3d_free_draft_v1';
 const GALLERY_KEY = 'origami3d_gallery_v1';
 const THEME_KEY = 'origami3d_theme_v1';
@@ -257,13 +260,6 @@ export function deleteWorkFromGallery(id) {
 
 // ---- Shareable URL Hash & JSON Serialization ----
 
-function toBase64Url(str) {
-  const bytes = new TextEncoder().encode(str);
-  let bin = '';
-  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
-  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
-}
-
 function fromBase64Url(b64) {
   const padded = b64.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((b64.length + 3) % 4);
   const bin = atob(padded);
@@ -297,20 +293,34 @@ export function buildPortableWorkPayload(work, options = {}) {
   return payload;
 }
 
-export function encodeWorkShareHash(work) {
-  // Always omit base64 custom photo textures from URL hash so share links stay compact
-  const payload = buildPortableWorkPayload(work, { includeTextures: false });
-  const encoded = toBase64Url(JSON.stringify(payload));
-  return `#work=${encoded}`;
+/** Every number in it with so many digits after the point at most. */
+const withDigits = (value, digits) => JSON.parse(JSON.stringify(value, (key, v) => (typeof v === 'number' ? +v.toFixed(digits) : v)));
+
+/** Does the paper lie the same after two lots of steps (compiled), as far as anyone could see? */
+export function liesTheSame(a, b) {
+  const refused = [a, b].map(q => q.compiledSteps.map(s => s.blocked || '').join()), [some, others] = [a, b].map(q => q.finalState.faces);
+  return refused[0] === refused[1] && some.length === others.length && some.every((face, i) => face.layer === others[i].layer
+    && face.pts.length === others[i].pts.length && face.pts.every((p, k) => dist(p, others[i].pts[k]) < 1e-4));
 }
 
+/**
+ * The end of a link that opens the work elsewhere (without photos: they would not fit into a link).
+ * Its numbers are as short as they can be: `fold(work)` compiles its steps, and the paper has to lie the same after them.
+ */
+export function encodeWorkShareHash(work, fold = null) {
+  const payload = buildPortableWorkPayload(work, { includeTextures: false }), whole = fold && payload.steps.length ? fold(payload) : null;
+  const short = whole && [7, 9].map(digits => withDigits(payload, digits)).find(p => liesTheSame(whole, fold(p)));
+  return `#w=${squeezeText(JSON.stringify(short || payload))}`;
+}
+
+/** Does this end of a link hold a work, or what is left of one? */
+export const holdsWork = (hashStr) => /^#(?:w|work)=./.test(hashStr || '');
+
+/** The work in the end of a link, or null. `#work=` with all the letters of its text is how links were made before. */
 export function decodeWorkShareHash(hashStr) {
-  if (!hashStr || !hashStr.includes('work=')) return null;
+  const [, kind, letters] = /#(w|work)=([\w-]+)/.exec(hashStr || '') || [];
   try {
-    const m = hashStr.match(/work=([A-Za-z0-9\-_]+)/);
-    if (!m) return null;
-    const data = JSON.parse(fromBase64Url(m[1]));
-    return validateWorkPayload(data);
+    return kind ? validateWorkPayload(JSON.parse(kind === 'w' ? unsqueezeText(letters) : fromBase64Url(letters))) : null;
   } catch {
     return null;
   }

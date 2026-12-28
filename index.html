@@ -47,7 +47,7 @@
         </div>
       </div>
 
-      <nav class="mode-tabs" data-i18n-aria="ariaModes" aria-label="Studio Mode">
+      <nav class="mode-tabs" data-i18n-aria="ariaModes" aria-label="Studio mode">
         <button id="tab-library" class="mode-tab active" data-i18n="tabLibrary">Library</button>
         <button id="tab-free" class="mode-tab" data-i18n="tabFree">Free Fold</button>
       </nav>
@@ -60,29 +60,29 @@
           <span id="works-count-badge" class="works-badge" style="display:none;">0</span>
         </button>
         <div class="menu-wrap">
-          <button id="btn-view-menu" class="icon-chip menu-btn" aria-haspopup="true" aria-expanded="false" data-i18n-title="viewMenuTitle" title="View &amp; sound options">
+          <button id="btn-view-menu" class="icon-chip menu-btn" aria-haspopup="true" aria-expanded="false" data-i18n-title="viewMenuTitle" title="Crease lines, crease map, see-through paper, sound">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>
             <span class="menu-btn-lbl" data-i18n="viewMenu">View</span>
             <span class="menu-caret" aria-hidden="true">▾</span>
           </button>
           <div id="view-menu" class="view-menu" role="menu" hidden>
             <button id="toggle-guides" class="menu-item active" role="menuitemcheckbox" data-i18n-title="toggleGuidesTitle" title="Show fold guides"><span class="mi-check" aria-hidden="true"></span><span data-i18n="toggleGuides">Guides</span></button>
-            <button id="toggle-cp" class="menu-item active" role="menuitemcheckbox" data-i18n-title="toggleCpTitle" title="Show 2D Crease Pattern"><span class="mi-check" aria-hidden="true"></span><span data-i18n="toggleCp">CP 2D</span></button>
-            <button id="toggle-kawasaki" class="menu-item" role="menuitemcheckbox" data-i18n-title="toggleKawasakiTitle" title="Check Kawasaki 180° flat-foldability"><span class="mi-check" aria-hidden="true"></span><span data-i18n="toggleKawasaki">Kawasaki 180°</span></button>
+            <button id="toggle-cp" class="menu-item active" role="menuitemcheckbox" data-i18n-title="toggleCpTitle" title="Show all creases on the unfolded sheet"><span class="mi-check" aria-hidden="true"></span><span data-i18n="toggleCp">Crease Map</span></button>
+            <button id="toggle-kawasaki" class="menu-item" role="menuitemcheckbox" data-i18n-title="toggleKawasakiTitle" title="Check Kawasaki 180° flat-foldability at interior vertices"><span class="mi-check" aria-hidden="true"></span><span data-i18n="toggleKawasaki">Kawasaki 180°</span></button>
             <button id="toggle-xray" class="menu-item" role="menuitemcheckbox" data-i18n-title="toggleXRayTitle" title="Translucent paper to inspect inner tucked layers"><span class="mi-check" aria-hidden="true"></span><span data-i18n="toggleXRay">X-Ray Layers</span></button>
             <button id="toggle-wire" class="menu-item" role="menuitemcheckbox" data-i18n-title="toggleWireTitle" title="Toggle wireframe"><span class="mi-check" aria-hidden="true"></span><span data-i18n="toggleWire">Wire</span></button>
             <button id="toggle-sound" class="menu-item active" role="menuitemcheckbox" data-i18n-title="toggleSoundTitle" title="Paper sound effects (rustle &amp; crease)"><span class="mi-check" aria-hidden="true"></span><span data-i18n="toggleSound">Sound</span></button>
             <button id="toggle-physics" class="menu-item active" role="menuitemcheckbox" data-i18n-title="togglePhysicsTitle" title="Real paper physics (springback, stiffness, crease memory &amp; XPBD)"><span class="mi-check" aria-hidden="true"></span><span data-i18n="togglePhysics">Paper Physics</span></button>
             <button id="toggle-dark" class="menu-item" role="menuitemcheckbox" data-i18n-title="toggleDarkTitle" title="Switch light / dark studio theme"><span class="mi-check" aria-hidden="true"></span><span data-i18n="toggleDark">Dark Mode</span></button>
             <div class="menu-sep" role="separator"></div>
-            <button id="btn-open-cp-modal" class="menu-item" role="menuitem" data-i18n-title="openCpModalTitle" title="View large 2D crease pattern &amp; export printable SVG"><span class="mi-ico" aria-hidden="true">⊞</span><span data-i18n="openCpModal">Zoom Crease 2D</span></button>
+            <button id="btn-open-cp-modal" class="menu-item" role="menuitem" data-i18n-title="openCpModalTitle" title="See the crease map large and save it for printing (SVG)"><span class="mi-ico" aria-hidden="true">⊞</span><span data-i18n="openCpModal">Large Crease Map</span></button>
             <button id="btn-shortcuts" class="menu-item" role="menuitem" data-i18n-title="shortcutsBtnTitle" title="Keyboard Shortcuts (?)"><span class="mi-ico" aria-hidden="true">⌨</span><span data-i18n="shortcutsMenu">Keyboard Shortcuts</span></button>
             <button id="btn-pwa-install" class="menu-item" role="menuitem" style="display:none;" data-i18n-title="pwaInstallTitle" title="Install Origami 3D Studio as an offline app"><span class="mi-ico" aria-hidden="true">⬇</span><span data-i18n="pwaInstallBtn">Install App</span></button>
             <div class="menu-sep" role="separator"></div>
             <div id="menu-version-info" class="menu-version" data-app-version-full>Origami 3D · v2.0.0</div>
           </div>
         </div>
-        <button id="btn-lang-toggle" class="lang-toggle" title="Switch Language (English / 한국어)" data-i18n-aria="ariaLanguage" aria-label="Switch Language">
+        <button id="btn-lang-toggle" class="lang-toggle" title="Switch Language (English / 한국어)" data-i18n-aria="ariaLanguage" aria-label="Switch language (English / 한국어)">
           <span class="lang-opt active" data-lang-opt="en">EN</span>
           <span class="lang-sep">/</span>
           <span class="lang-opt" data-lang-opt="ko">한</span>
@@ -122,7 +122,7 @@
             <input id="library-search" type="search" class="lib-search-input" data-i18n-placeholder="libSearchPlaceholder" placeholder="Search 28 models &amp; techniques..." autocomplete="off" />
           </div>
 
-          <div class="filter-bar" id="catalog-filter-bar" role="tablist" data-i18n-aria="ariaKinds" aria-label="Technique Category Filter">
+          <div class="filter-bar" id="catalog-filter-bar" role="tablist" data-i18n-aria="ariaKinds" aria-label="Kinds of models and techniques">
             <button class="filter-chip active" data-filter="all" data-i18n="filterAll">All 28</button>
             <button class="filter-chip" data-filter="model" data-i18n="filterModel">Models 8</button>
             <button class="filter-chip" data-filter="basic" data-i18n="filterBasic">Basic 5</button>
@@ -159,7 +159,7 @@
           <section class="panel-group">
             <div class="section-label">
               <span data-i18n="secInteract">Tool</span>
-              <button id="btn-fold-guide" class="section-help-btn" type="button" data-i18n-title="foldGuideBtnTitle" title="View all folding gestures &amp; techniques">
+              <button id="btn-fold-guide" class="section-help-btn" type="button" data-i18n-title="foldGuideBtnTitle" title="How everything is folded">
                 <svg class="help-ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><circle cx="12" cy="17" r="0.7" fill="currentColor" stroke="none"/></svg>
                 <span data-i18n="foldGuideBtn">How to Fold</span>
               </button>
@@ -169,11 +169,11 @@
                 <svg class="seg-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 11.5V5a1.6 1.6 0 0 1 3.2 0v5.5"/><path d="M12.2 10.5V9.2a1.5 1.5 0 0 1 3 0v1.6"/><path d="M15.2 10.8v-.6a1.5 1.5 0 0 1 3 0v4.6a5.7 5.7 0 0 1-5.7 5.7h-.9a5.6 5.6 0 0 1-4.5-2.3l-2.8-3.9a1.55 1.55 0 0 1 2.3-2.1L9 13.6"/></svg>
                 <span data-i18n="interactHand">By Hand</span>
               </button>
-              <button class="interact-btn" data-interact="smart" data-i18n-title="interactSmartTitle" title="Draw a crease line, then tap a side to fold (D)">
+              <button class="interact-btn" data-interact="line" data-i18n-title="interactLineTitle" title="Draw a line, then tap the side to fold. For exact lines and special techniques (D)">
                 <svg class="seg-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19 19 5" stroke-dasharray="3 3"/><path d="M5 19 5 9l4-4h10" stroke-width="1.6"/><circle cx="19" cy="5" r="2.2"/></svg>
-                <span data-i18n="interactSmart">Draw Line</span>
+                <span data-i18n="interactLine">Draw Line</span>
               </button>
-              <button class="interact-btn" data-interact="cut" data-i18n-title="interactCutTitle" title="Cut the paper along the line you draw">
+              <button class="interact-btn" data-interact="cut" data-i18n-title="interactCutTitle" title="Cut the paper along the line you draw (C)">
                 <svg class="seg-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="6" r="2.8"/><circle cx="6" cy="18" r="2.8"/><path d="M20 4 8.2 15.8M14.6 14.6 20 20M8.2 8.2 12 12"/></svg>
                 <span data-i18n="interactCut">Cut</span>
               </button>
@@ -184,8 +184,8 @@
           <section class="panel-group fold-card" id="fold-style-section">
             <div class="section-label"><span data-i18n="secFold">Fold</span></div>
             <div class="fold-side-seg">
-              <button id="fold-dir-front" class="fold-side-btn front active" data-fold-dir="valley" data-i18n="foldSideFront" data-i18n-title="foldSideFrontTitle" title="Valley fold: flap folds toward you">▲ Fold Over</button>
-              <button id="fold-dir-back" class="fold-side-btn back" data-fold-dir="mountain" data-i18n="foldSideBack" data-i18n-title="foldSideBackTitle" title="Mountain fold: flap folds behind">▼ Fold Behind</button>
+              <button id="fold-dir-front" class="fold-side-btn front active" data-fold-dir="valley" data-i18n="foldSideFront" data-i18n-title="foldSideFrontTitle" title="Valley fold: flap folds toward you (V)">▲ Fold Over</button>
+              <button id="fold-dir-back" class="fold-side-btn back" data-fold-dir="mountain" data-i18n="foldSideBack" data-i18n-title="foldSideBackTitle" title="Mountain fold: flap folds behind (M)">▼ Fold Behind</button>
             </div>
             <div class="seg-mini seg-tri tech-seg style-basic-seg">
               <button data-tool="fold" class="style-btn" data-i18n-title="toolFoldTitle" title="Fold and keep it folded">
@@ -196,7 +196,7 @@
                 <svg class="style-ico" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="1.5"/><path d="M5 19 19 5" stroke-dasharray="2.8 2.8"/></svg>
                 <span data-i18n="toolPrecreaseName">Crease</span>
               </button>
-              <button data-tool="pleat" class="style-btn" data-i18n-title="toolPleatTitle" title="Draw 1 line + tap (parallel) or draw 2 lines (custom pleat / crimp)">
+              <button data-tool="pleat" class="style-btn" data-i18n-title="toolPleatTitle" title="One line and a tap make an even step, two lines fold along both">
                 <svg class="style-ico" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 16 8.5 8l7 8L21 8"/></svg>
                 <span data-i18n="toolPleatName">Pleat</span>
               </button>
@@ -223,7 +223,7 @@
           <!-- 3. Quick Paper Feel (Physical Stiffness · Springback · Crease Memory) -->
           <section class="panel-group paper-feel-card">
             <div class="section-label"><span data-i18n="secPaperFeel">Paper Feel</span></div>
-            <div id="paper-material-grid" class="material-grid" role="group" data-i18n-aria="secPaperFeel" aria-label="Paper Material">
+            <div id="paper-material-grid" class="material-grid" role="group" data-i18n-aria="secPaperFeel" aria-label="Paper Feel">
               <button class="material-btn active" data-material="origami" data-i18n="matOrigami">Origami</button>
               <button class="material-btn" data-material="washi" data-i18n="matWashi">Washi</button>
               <button class="material-btn" data-material="cardstock" data-i18n="matCardstock">Cardstock</button>
@@ -233,40 +233,40 @@
 
           <!-- 4. Advanced 3D Techniques (Auto-suggested on canvas; expandable on demand) -->
           <details class="panel-fold" id="fold-3d-skills">
-            <summary><span data-i18n="secAdvSkills">3D Techniques</span><span id="skills-summary" class="fold-summary" data-i18n="skillsSummaryAuto">Auto</span></summary>
+            <summary><span data-i18n="secAdvSkills">More Ways to Fold</span><span id="skills-summary" class="fold-summary" data-i18n="skillsSummaryAuto">With a line</span></summary>
             <div class="panel-fold-body">
-              <div class="adv-skill-grid style-skill-grid" role="group" data-i18n-aria="secAdvSkills" aria-label="Advanced Origami Skills">
-                <button class="adv-skill-btn style-btn" data-tool="insideReverse" data-i18n-title="toolInRevTitle" title="Inside Reverse Fold: tuck a folded corner inward between layers">
+              <div class="adv-skill-grid style-skill-grid" role="group" data-i18n-aria="secAdvSkills" aria-label="More Ways to Fold">
+                <button class="adv-skill-btn style-btn" data-tool="insideReverse">
                   <svg class="style-ico" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 18 11 6l5 6-4 6"/><path d="M19 6 14 11m0-3.5V11h3.5"/></svg>
-                  <span data-i18n="toolInRevName">In-Reverse</span>
+                  <span></span>
                 </button>
-                <button class="adv-skill-btn style-btn" data-tool="outsideReverse" data-i18n-title="toolOutRevTitle" title="Outside Reverse Fold: wrap a folded corner around the outside">
+                <button class="adv-skill-btn style-btn" data-tool="outsideReverse">
                   <svg class="style-ico" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 18 11 8l4 10"/><path d="M7 8a6 6 0 0 1 11 2.5"/><path d="M19.5 7.5 18 11l-3.2-1.6"/></svg>
-                  <span data-i18n="toolOutRevName">Out-Reverse</span>
+                  <span></span>
                 </button>
-                <button class="adv-skill-btn style-btn" data-tool="sink" data-i18n-title="toolSinkTitle" title="Sink Fold: push a multi-layer tip inward">
+                <button class="adv-skill-btn style-btn" data-tool="sink">
                   <svg class="style-ico" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 18 9 11h6l5 7"/><path d="M12 4v10m-3-3 3 3 3-3"/></svg>
-                  <span data-i18n="toolSinkName">Sink</span>
+                  <span></span>
                 </button>
-                <button class="adv-skill-btn style-btn" data-tool="rabbitEar" data-i18n-title="toolRabbitTitle" title="Rabbit-Ear Fold: bisect all 3 angles of a corner triangle to stand up a flap">
+                <button class="adv-skill-btn style-btn" data-tool="rabbitEar">
                   <svg class="style-ico" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4 4 19h16Z"/><path d="M12 4v10m-8 5 8-5m8 5-8-5" stroke-dasharray="2.4 2.2"/></svg>
-                  <span data-i18n="toolRabbitName">Rabbit Ear</span>
+                  <span></span>
                 </button>
-                <button class="adv-skill-btn style-btn" data-tool="squash" data-i18n-title="toolSquashTitle" title="Squash Fold: open and flatten the top layer of a 2+ layer pocket">
+                <button class="adv-skill-btn style-btn" data-tool="squash">
                   <svg class="style-ico" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 4 11l8 10 8-10Z"/><path d="M12 3v18" stroke-dasharray="2.4 2.2"/><path d="M7.5 11h9"/></svg>
-                  <span data-i18n="toolSquashName">Squash</span>
+                  <span></span>
                 </button>
-                <button class="adv-skill-btn style-btn" data-tool="petal" data-i18n-title="toolPetalTitle" title="Petal Fold: lift the open tip of a Square Base while both sides fold in, as for a crane">
+                <button class="adv-skill-btn style-btn" data-tool="petal">
                   <svg class="style-ico" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 5 18h14Z"/><path d="M12 3 8.5 18m3.5-15 3.5 15"/><path d="M12 10V4m-2.5 2.5L12 4l2.5 2.5"/></svg>
-                  <span data-i18n="toolPetalName">Petal</span>
+                  <span></span>
                 </button>
-                <button class="adv-skill-btn style-btn" data-tool="tuck" data-i18n-title="toolTuckTitle" title="Pocket Tuck: slide a flap inside an overlapping pocket to lock without glue">
+                <button class="adv-skill-btn style-btn" data-tool="tuck">
                   <svg class="style-ico" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h10v12H4Z"/><path d="M14 6h2v12h-2" opacity="0.45"/><path d="M20 12H9m3-3-3 3 3 3"/></svg>
-                  <span data-i18n="toolTuckName">Tuck</span>
+                  <span></span>
                 </button>
-                <button class="adv-skill-btn style-btn" data-tool="swivel" data-i18n-title="toolSwivelTitle" title="Swivel Fold: pivot an adjacent wedge while keeping paper connected">
+                <button class="adv-skill-btn style-btn" data-tool="swivel">
                   <svg class="style-ico" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="18" r="2"/><path d="M6 18 11 5l6 3-11 10"/><path d="M14 7a7 7 0 0 1 5 6.5m2-1.5-2 2-2-2"/></svg>
-                  <span data-i18n="toolSwivelName">Swivel</span>
+                  <span></span>
                 </button>
               </div>
             </div>
@@ -294,7 +294,7 @@
               <div id="scale-mode-row" class="control-row inline-row">
                 <span class="inline-lbl" data-i18n="secScale">Snap</span>
                 <div class="seg-mini seg-tri scale-seg">
-                  <button data-scale="tenth" class="active" data-i18n="scaleTenth" data-i18n-title="scaleTenthTitle" title="Snap every 10% along edges">10%</button>
+                  <button data-scale="tenth" class="active" data-i18n="scaleTenth" data-i18n-title="scaleTenthTitle" title="Snap every 10% along edges &amp; creases">10%</button>
                   <button data-scale="third" data-i18n="scaleThird" data-i18n-title="scaleThirdTitle" title="Snap to 1/3 and 1/6 trisection points">1/3</button>
                   <button data-scale="eighth" data-i18n="scaleEighth" data-i18n-title="scaleEighthTitle" title="Snap to 1/4 and 1/8 divisions">1/8</button>
                 </div>
@@ -307,47 +307,42 @@
                   <button id="layer-bottom" data-i18n="layerBottom">Bottom</button>
                 </div>
               </div>
-              <div class="control-row inline-row input-mode-row">
-                <span class="inline-lbl" data-i18n="secInputMode">Input</span>
-                <div class="seg-mini seg-tri input-mode-seg">
-                  <button data-interact="smart" class="active" data-i18n="inputSmart">Smart</button>
-                  <button data-interact="line" data-i18n="inputLineOnly">Line</button>
-                  <button data-interact="orbit" data-i18n="inputOrbitOnly">Orbit</button>
-                </div>
-              </div>
             </div>
           </details>
 
           <details class="panel-fold" id="fold-quick">
-            <summary><span data-i18n="secMacros">Quick Base Folds</span></summary>
+            <summary><span data-i18n="secMacros">Folded for You</span></summary>
             <div class="panel-fold-body">
+              <div class="macro-grid has-pics">
+                <button class="macro-btn" data-macro="halfV"><span class="macro-pic"></span><span data-i18n="macroHalfV">Half Vertical</span></button>
+                <button class="macro-btn" data-macro="halfH"><span class="macro-pic"></span><span data-i18n="macroHalfH">Half Horizontal</span></button>
+                <button class="macro-btn" data-macro="diag"><span class="macro-pic"></span><span data-i18n="macroDiag">Diagonal</span></button>
+                <button class="macro-btn" data-macro="cupboard"><span class="macro-pic"></span><span data-i18n="macroCupboard">Cupboard Base</span></button>
+                <button class="macro-btn" data-macro="blintz"><span class="macro-pic"></span><span data-i18n="macroBlintz">Blintz Fold</span></button>
+                <button class="macro-btn" data-macro="kite"><span class="macro-pic"></span><span data-i18n="macroKite">Kite Fold</span></button>
+                <button class="macro-btn" data-macro="doubleKite"><span class="macro-pic"></span><span data-i18n="macroDoubleKite">Diamond Base</span></button>
+                <button class="macro-btn" data-macro="helmet"><span class="macro-pic"></span><span data-i18n="macroHelmet">Helmet Base</span></button>
+                <button class="macro-btn" data-macro="preliminary"><span class="macro-pic"></span><span data-i18n="macroPreliminary">Square Base</span></button>
+                <button class="macro-btn" data-macro="waterbomb"><span class="macro-pic"></span><span data-i18n="macroWaterbomb">Waterbomb Base</span></button>
+                <button class="macro-btn" data-macro="birdBase"><span class="macro-pic"></span><span data-i18n="macroBirdBase">Bird Base</span></button>
+                <button class="macro-btn" data-macro="pleat"><span class="macro-pic"></span><span data-i18n="macroPleat">Pleat Fold</span></button>
+                <button class="macro-btn" data-macro="accordion"><span class="macro-pic"></span><span data-i18n="macroAccordion">Pleats (Fan)</span></button>
+                <button class="macro-btn" data-macro="grid"><span class="macro-pic"></span><span data-i18n="macroGrid">Cross Crease</span></button>
+                <button class="macro-btn" data-macro="starCrease"><span class="macro-pic"></span><span data-i18n="macroStarCrease">Star Crease</span></button>
+              </div>
+              <div class="macro-note" data-i18n="macroLater">Once it is folded</div>
               <div class="macro-grid">
-                <button class="macro-btn" data-macro="diag" data-i18n="macroDiag">Diagonal</button>
-                <button class="macro-btn" data-macro="halfV" data-i18n="macroHalfV">Half Vertical</button>
-                <button class="macro-btn" data-macro="halfH" data-i18n="macroHalfH">Half Horizontal</button>
-                <button class="macro-btn" data-macro="grid" data-i18n="macroGrid">Cross Crease</button>
-                <button class="macro-btn" data-macro="starCrease" data-i18n="macroStarCrease">Star Crease +×</button>
-                <button class="macro-btn" data-macro="cupboard" data-i18n="macroCupboard">Cupboard Base</button>
-                <button class="macro-btn" data-macro="kite" data-i18n="macroKite">Kite Base</button>
-                <button class="macro-btn" data-macro="doubleKite" data-i18n="macroDoubleKite">Double Kite</button>
-                <button class="macro-btn" data-macro="blintz" data-i18n="macroBlintz">Blintz Base</button>
-                <button class="macro-btn" data-macro="helmet" data-i18n="macroHelmet">Triangle Base</button>
-                <button class="macro-btn" data-macro="preliminary" data-i18n="macroPreliminary">Square Base</button>
-                <button class="macro-btn" data-macro="waterbomb" data-i18n="macroWaterbomb">Waterbomb Base</button>
-                <button class="macro-btn" data-macro="birdBase" data-i18n="macroBirdBase">Bird Base</button>
                 <button class="macro-btn" data-macro="pocketOpen" data-i18n="macroPocketOpen">Open Pocket</button>
                 <button class="macro-btn" data-macro="boatOpen" data-i18n="macroBoatOpen">Pull Boat Hull</button>
                 <button class="macro-btn" data-macro="inflate" data-i18n="macroInflate">3D Inflate</button>
-                <button class="macro-btn" data-macro="physicsPull" data-i18n="macroPhysicsPull">Pull &amp; Shape</button>
+                <button class="macro-btn" data-macro="physicsPull" data-i18n="macroPhysicsPull">Pull into Shape</button>
                 <button class="macro-btn" data-macro="foldAllCreases" data-i18n="macroFoldAllCreases">Fold All Creases</button>
-                <button class="macro-btn" data-macro="pleat" data-i18n="macroPleat">Pleat Fold</button>
-                <button class="macro-btn" data-macro="accordion" data-i18n="macroAccordion">Accordion ×2</button>
               </div>
             </div>
           </details>
 
           <details class="panel-fold paper-size-section" id="fold-paper">
-            <summary><span data-i18n="secPaperSize">Paper</span><span id="paper-summary" class="fold-summary">1:1</span></summary>
+            <summary><span data-i18n="secPaperSize">Paper Size &amp; Pattern</span><span id="paper-summary" class="fold-summary">1:1</span></summary>
             <div class="panel-fold-body">
               <div class="paper-size-grid">
                 <button class="paper-size-btn active" data-paper-size="square">
@@ -390,8 +385,8 @@
                 <button id="btn-paper-orient" class="paper-orient-btn" data-i18n-title="paperOrientTitle" title="Swap Portrait ↔ Landscape">⇄ <span id="paper-ratio-badge">1:1</span></button>
               </div>
               <div class="sub-label" data-i18n="secPattern">Pattern</div>
-              <div id="paper-pattern-grid" class="pattern-grid" role="group" data-i18n-aria="secPattern" aria-label="Paper Pattern">
-                <button class="pattern-btn active" data-pattern="washi">Washi</button>
+              <div id="paper-pattern-grid" class="pattern-grid" role="group" data-i18n-aria="secPattern" aria-label="Pattern">
+                <button class="pattern-btn active" data-pattern="washi">Plain</button>
                 <button class="pattern-btn" data-pattern="asanoha">Asanoha</button>
                 <button class="pattern-btn" data-pattern="dots">Dots</button>
                 <button class="pattern-btn" data-pattern="stripes">Stripes</button>
@@ -428,7 +423,7 @@
             <div id="paper-swatches" style="display:flex;gap:6px;"></div>
             <div class="color-pickers">
               <input id="color-front" type="color" value="#cf4436" data-i18n-title="colorFrontTitle" title="Front color" />
-              <button id="btn-swap-colors" class="swap-colors-btn" data-i18n-title="swapColorsTitle" title="Swap Front ↔ Back sides" data-i18n-aria="swapColorsTitle" aria-label="Swap Front and Back colors">⇄</button>
+              <button id="btn-swap-colors" class="swap-colors-btn" data-i18n-title="swapColorsTitle" title="Swap Front ↔ Back sides" data-i18n-aria="swapColorsTitle" aria-label="Swap Front ↔ Back sides">⇄</button>
               <input id="color-back" type="color" value="#f7f1e3" data-i18n-title="colorBackTitle" title="Back color" />
             </div>
           </div>
@@ -445,8 +440,8 @@
             <div id="work-card" class="work-card">
               <div class="work-card-head">
                 <span id="work-title-badge">Traditional Paper Crane</span>
-                <button id="btn-edit-title" class="inline-edit-btn" type="button" style="display:none;" data-i18n-title="editTitleBtnTitle" title="Rename work inline" data-i18n-aria="editTitleBtnTitle" aria-label="Rename work"><svg class="edit-ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z"/></svg></button>
-                <input id="work-title-inline-input" class="inline-title-input" type="text" maxlength="80" style="display:none;" data-i18n-aria="worksName" aria-label="Work title" />
+                <button id="btn-edit-title" class="inline-edit-btn" type="button" style="display:none;" data-i18n-title="editTitleBtnTitle" title="Rename" data-i18n-aria="editTitleBtnTitle" aria-label="Rename"><svg class="edit-ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z"/></svg></button>
+                <input id="work-title-inline-input" class="inline-title-input" type="text" maxlength="80" style="display:none;" data-i18n-aria="worksName" aria-label="Name of the work" />
                 <span id="work-subtitle">종이학 (학접기)</span>
               </div>
               <div id="hud-step-row" class="hud-step-row">
@@ -457,11 +452,11 @@
               <div id="hud-step-note-row" class="hud-step-note-row" style="display:none;">
                 <span id="hud-step-note-text" class="hud-step-note-text"></span>
                 <button id="btn-edit-step-note" class="hud-note-btn" type="button" data-i18n-title="stepNoteEditTitle" title="Edit step note">+ Add note</button>
-                <input id="hud-step-note-input" class="hud-note-input" type="text" maxlength="240" style="display:none;" data-i18n-placeholder="stepNotePlaceholder" placeholder="Short note for this step..." data-i18n-aria="ariaStepNote" aria-label="Step note" />
+                <input id="hud-step-note-input" class="hud-note-input" type="text" maxlength="240" style="display:none;" data-i18n-placeholder="stepNotePlaceholder" placeholder="Short note for this step..." data-i18n-aria="ariaStepNote" aria-label="Note for this step" />
               </div>
             </div>
 
-            <div class="cam-bar" role="toolbar" data-i18n-aria="ariaViews" aria-label="3D Camera Presets">
+            <div class="cam-bar" role="toolbar" data-i18n-aria="ariaViews" aria-label="View">
               <button id="cam-3d" class="cam-btn" data-i18n="cam3d">3D</button>
               <button id="cam-front" class="cam-btn" data-i18n="camFront">Front</button>
               <button id="cam-back" class="cam-btn cam-desktop-only" data-i18n="camBack">Back</button>
@@ -472,20 +467,20 @@
           </div>
 
           <!-- Free Fold Floating Quick-Action Rail -->
-          <div id="free-quick-rail" class="quick-rail" style="display:none;" role="toolbar" data-i18n-aria="ariaQuickFolds" aria-label="Quick Fold Actions">
+          <div id="free-quick-rail" class="quick-rail" style="display:none;" role="toolbar" data-i18n-aria="ariaQuickFolds" aria-label="Turn and switch">
             <button id="qbtn-undo" class="quick-btn quick-desktop-only" data-i18n-title="quickUndoTitle" title="Undo (Ctrl+Z)" disabled>
               <svg class="q-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg>
               <span class="q-lbl" data-i18n="quickUndo">Undo</span>
             </button>
-            <button id="qbtn-redo" class="quick-btn quick-desktop-only" data-i18n-title="quickRedoTitle" title="Redo (Ctrl+Y)" disabled>
+            <button id="qbtn-redo" class="quick-btn quick-desktop-only" data-i18n-title="quickRedoTitle" title="Redo (Ctrl+Y / Ctrl+Shift+Z)" disabled>
               <svg class="q-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="m15 14 5-5-5-5"/><path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13"/></svg>
               <span class="q-lbl" data-i18n="quickRedo">Redo</span>
             </button>
             <span class="quick-sep quick-desktop-only" aria-hidden="true"></span>
-            <button id="qbtn-dir" class="quick-btn quick-hidden" data-i18n-title="quickDirTitle" title="Fold Toward Front (Valley) / Back (Mountain) (V / M)">
+            <button id="qbtn-dir" class="quick-btn quick-hidden" data-i18n-title="quickDirTitle" title="Fold over (valley) / behind (mountain) (V / M)">
               <span class="q-ico">▲</span><span class="q-lbl" id="qbtn-dir-lbl" data-i18n="quickValley">Over</span>
             </button>
-            <button id="qbtn-layer" class="quick-btn" data-i18n-title="quickLayerTitle" title="Toggle All Layers / Single Top Flap (T)">
+            <button id="qbtn-layer" class="quick-btn" data-i18n-title="quickLayerTitle" title="Toggle All Layers / Single Flap Only (T)">
               <svg class="q-svg q-layer-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4 3 9l9 5 9-5-9-5Z"/><path d="m3 14 9 5 9-5"/></svg>
               <span class="q-lbl" id="qbtn-layer-lbl" data-i18n="quickLayerAll">All</span>
             </button>
@@ -511,7 +506,7 @@
               <span class="q-lbl" id="qbtn-new-lbl" data-i18n="quickNew">New</span>
             </button>
           </div>
-          <button id="btn-press-crease" class="press-crease-pill" type="button" style="display:none;" data-i18n-title="pressCreaseTitle" title="Press the springback crease flat and sharp (Enter)">
+          <button id="btn-press-crease" class="press-crease-pill" type="button" style="display:none;" data-i18n-title="pressCreaseTitle" title="Press the fold that still stands up a little (Enter)">
             <span aria-hidden="true">✦</span>
             <span data-i18n="pressCreaseBtn">Press It Flat</span>
           </button>
@@ -520,10 +515,10 @@
           <div id="studio-toast" class="studio-toast" role="status" aria-live="polite"></div>
 
           <!-- Free Studio Contextual Quick Bar (Shown on-demand when line drawn or angle editable) -->
-          <div id="free-context-bar" class="free-context-bar" style="display:none;" role="toolbar" data-i18n-aria="ariaFoldChoices" aria-label="Fold Quick Options"></div>
+          <div id="free-context-bar" class="free-context-bar" style="display:none;" role="toolbar" data-i18n-aria="ariaFoldChoices" aria-label="Choices for the last fold"></div>
 
           <!-- Library Follow-Along Practice Mode Control Bar -->
-          <div id="practice-hud-bar" class="practice-hud-bar" style="display:none;" role="toolbar" data-i18n-aria="ariaPractice" aria-label="Practice Mode Controls">
+          <div id="practice-hud-bar" class="practice-hud-bar" style="display:none;" role="toolbar" data-i18n-aria="ariaPractice" aria-label="Fold along">
             <span id="practice-progress-lbl" class="practice-badge">Practice 1/10</span>
             <button id="btn-practice-start" class="ctx-chip is-main" style="display:none;" data-i18n="btnPracticeStart">Practice Step-by-Step</button>
             <button id="btn-practice-auto" class="ctx-chip" data-i18n="practiceAutoStep">Auto-fold step</button>
@@ -535,20 +530,20 @@
           <div id="free-guide-banner" class="free-banner">
             <span class="free-dot"></span>
             <span id="free-guide-text">Draw a fold line across the paper</span>
-            <button id="btn-banner-help" class="banner-help" type="button" data-i18n-title="foldGuideBtnTitle" title="View all folding gestures &amp; techniques" data-i18n-aria="foldGuideBtnTitle" aria-label="How to fold">?</button>
+            <button id="btn-banner-help" class="banner-help" type="button" data-i18n-title="foldGuideBtnTitle" title="How everything is folded" data-i18n-aria="foldGuideBtnTitle" aria-label="How everything is folded">?</button>
           </div>
 
           <!-- 2D Crease Pattern Mini Overlay -->
           <div id="cp-overlay" class="cp-overlay">
             <div class="cp-title">
-              <span data-i18n="cpTitle">Crease 2D</span>
+              <span data-i18n="cpTitle">Crease Map</span>
               <span class="cp-legend">
                 <span class="cp-v" data-i18n="cpValley">Valley</span>
                 <span class="cp-m" data-i18n="cpMountain">Mountain</span>
               </span>
               <button id="btn-cp-close" class="cp-close-btn" data-i18n-title="cpCloseTitle" title="Hide 2D Crease Pattern" data-i18n-aria="cpCloseTitle" aria-label="Hide 2D Crease Pattern">×</button>
             </div>
-            <canvas id="cp-canvas" width="120" height="120" data-i18n-title="openCpModalTitle" title="Click to zoom 2D crease pattern &amp; download SVG"></canvas>
+            <canvas id="cp-canvas" width="120" height="120" data-i18n-title="openCpModalTitle" title="See the crease map large and save it for printing (SVG)"></canvas>
           </div>
         </div>
 
@@ -567,8 +562,8 @@
             <button id="mob-interact-toggle" class="mob-pill-accent">Hand</button>
             <button id="mob-fold-dir" class="mob-pill-dir">Over ▲</button>
             <button id="mob-unfold" class="mob-pill-unfold" data-i18n="mobUnfold" disabled>Unfold</button>
-            <button id="mob-undo" class="mob-icon-btn" data-i18n-aria="quickUndoTitle" aria-label="Undo" data-i18n-title="quickUndoTitle" title="Undo"><svg class="q-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg></button>
-            <button id="mob-redo" class="mob-icon-btn" data-i18n-aria="quickRedoTitle" aria-label="Redo" data-i18n-title="quickRedoTitle" title="Redo" disabled><svg class="q-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="m15 14 5-5-5-5"/><path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13"/></svg></button>
+            <button id="mob-undo" class="mob-icon-btn" data-i18n-aria="quickUndoTitle" aria-label="Undo (Ctrl+Z)" data-i18n-title="quickUndoTitle" title="Undo (Ctrl+Z)"><svg class="q-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg></button>
+            <button id="mob-redo" class="mob-icon-btn" data-i18n-aria="quickRedoTitle" aria-label="Redo (Ctrl+Y / Ctrl+Shift+Z)" data-i18n-title="quickRedoTitle" title="Redo (Ctrl+Y / Ctrl+Shift+Z)" disabled><svg class="q-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="m15 14 5-5-5-5"/><path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13"/></svg></button>
             <button id="mob-open-tools" class="mob-pill-primary" data-i18n="mobTools">Tools</button>
           </div>
         </div>
@@ -583,7 +578,7 @@
               <button id="btn-next" class="btn-secondary" data-i18n-aria="ariaNextStep" aria-label="Next step">▶</button>
             </div>
             <input id="timeline-slider" data-i18n-aria="ariaTimeline" aria-label="How far it is folded" type="range" min="0" max="10" step="0.01" value="0" />
-            <button id="btn-loop" class="loop-btn" data-i18n-title="loopTitle" title="Loop Playback (L)" aria-pressed="false" data-i18n-aria="loopTitle" aria-label="Loop Playback"><svg class="loop-ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg></button>
+            <button id="btn-loop" class="loop-btn" data-i18n-title="loopTitle" title="Loop Playback (L)" aria-pressed="false" data-i18n-aria="loopTitle" aria-label="Loop Playback (L)"><svg class="loop-ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg></button>
             <select id="speed-select" class="speed-select" data-i18n-aria="ariaSpeed" aria-label="Playback speed">
               <option value="0.5">0.5x</option>
               <option value="1" selected>1.0x</option>
@@ -602,17 +597,17 @@
     <div class="modal-card">
       <div class="modal-header">
         <div>
-          <h2 id="gif-modal-title" class="modal-title" data-i18n="exportModalTitle">Export Studio</h2>
+          <h2 id="gif-modal-title" class="modal-title" data-i18n="exportModalTitle">Export</h2>
           <div id="gif-work-name" class="modal-sub">Traditional Paper Crane (17-step full process)</div>
         </div>
         <button id="gif-close-btn" class="modal-close" data-i18n-aria="ariaClose" aria-label="Close">×</button>
       </div>
 
-      <div class="export-tabs" role="tablist" data-i18n-aria="ariaExportKinds" aria-label="Export Format">
+      <div class="export-tabs" role="tablist" data-i18n-aria="ariaExportKinds" aria-label="Kind of file">
         <button class="export-tab active" data-export-tab="gif" role="tab" aria-selected="true" data-i18n="exportTabGif">GIF</button>
         <button class="export-tab" data-export-tab="video" role="tab" aria-selected="false" data-i18n="exportTabVideo">Video</button>
-        <button class="export-tab" data-export-tab="png" role="tab" aria-selected="false" data-i18n="exportTabPng">3D PNG</button>
-        <button class="export-tab" data-export-tab="svg" role="tab" aria-selected="false" data-i18n="exportTabSvg">Crease SVG</button>
+        <button class="export-tab" data-export-tab="png" role="tab" aria-selected="false" data-i18n="exportTabPng">Picture</button>
+        <button class="export-tab" data-export-tab="svg" role="tab" aria-selected="false" data-i18n="exportTabSvg">Creases</button>
         <button class="export-tab" data-export-tab="sheet" role="tab" aria-selected="false" data-i18n="exportTabSheet">Sheet</button>
       </div>
 
@@ -623,51 +618,59 @@
 
       <!-- Tab 1: Full-Process GIF (Off-thread Inline Web Worker) -->
       <div id="export-pane-gif" class="export-pane">
+        <div id="gif-result-wrap" class="gif-result-wrap" style="display:none;">
+          <img id="gif-preview-img" class="gif-preview-img" alt="" />
+          <div id="gif-meta-info" class="gif-meta-info"></div>
+          <div class="export-btn-row is-pair">
+            <button id="gif-download-link" class="btn-primary full-w" type="button" data-save-file="gif" data-i18n="gifDownload">Save GIF</button>
+            <button class="btn-secondary" type="button" data-send-file="gif" data-i18n="btnSendFile">Send</button>
+          </div>
+        </div>
         <div class="gif-form-grid">
           <div class="form-field">
-            <label for="gif-resolution" data-i18n="gifResLabel">Resolution</label>
+            <label for="gif-resolution" data-i18n="gifResLabel">Size</label>
             <select id="gif-resolution">
-              <option value="480x360" data-i18n="gifResLow">480 × 360 (Fast)</option>
-              <option value="640x480" selected data-i18n="gifResMid">640 × 480 (Recommended)</option>
-              <option value="800x600" data-i18n="gifResHigh">800 × 600 (High Quality)</option>
+              <option value="480x360" data-i18n="gifResLow">Small · 480 × 360</option>
+              <option value="640x480" selected data-i18n="gifResMid">Medium · 640 × 480</option>
+              <option value="800x600" data-i18n="gifResHigh">Large · 800 × 600</option>
             </select>
           </div>
 
           <div class="form-field">
-            <label for="gif-fps" data-i18n="gifFpsLabel">Frame Rate (FPS)</label>
+            <label for="gif-fps" data-i18n="gifFpsLabel">Movement</label>
             <select id="gif-fps">
-              <option value="12" data-i18n="gifFps12">12 fps (Compact)</option>
-              <option value="16" selected data-i18n="gifFps16">16 fps (Smooth)</option>
-              <option value="20" data-i18n="gifFps20">20 fps (Ultra Smooth)</option>
+              <option value="12" data-i18n="gifFps12">Simple (small file)</option>
+              <option value="16" selected data-i18n="gifFps16">Smooth</option>
+              <option value="20" data-i18n="gifFps20">Very smooth</option>
             </select>
           </div>
 
           <div class="form-field">
-            <label for="gif-speed" data-i18n="gifSpeedLabel">Time per Step</label>
+            <label for="gif-speed" data-i18n="gifSpeedLabel">Folding Speed</label>
             <select id="gif-speed">
-              <option value="0.6" data-i18n="gifSpeedFast">Fast (0.6s / step)</option>
-              <option value="0.95" selected data-i18n="gifSpeedMid">Normal (0.95s / step)</option>
-              <option value="1.35" data-i18n="gifSpeedSlow">Slow (1.35s / step)</option>
+              <option value="0.6" data-i18n="gifSpeedFast">Fast</option>
+              <option value="0.95" selected data-i18n="gifSpeedMid">Normal</option>
+              <option value="1.35" data-i18n="gifSpeedSlow">Slow</option>
             </select>
           </div>
 
           <div class="form-field">
-            <label for="gif-camera-mode" data-i18n="gifCamLabel">3D Camera Motion</label>
+            <label for="gif-camera-mode" data-i18n="gifCamLabel">Seen From</label>
             <select id="gif-camera-mode">
-              <option value="orbit-spin" selected data-i18n="gifCamOrbitSpin">Smooth Orbit + 360° Finale Spin</option>
-              <option value="fixed-spin" data-i18n="gifCamFixedSpin">Current Angle + 360° Finale Spin</option>
-              <option value="fixed" data-i18n="gifCamFixed">Lock Current Camera Angle</option>
+              <option value="orbit-spin" selected data-i18n="gifCamOrbitSpin">All around a little, once around at the end</option>
+              <option value="fixed-spin" data-i18n="gifCamFixedSpin">Where I look from now, once around at the end</option>
+              <option value="fixed" data-i18n="gifCamFixed">Where I look from now</option>
             </select>
           </div>
         </div>
 
         <label class="check-row">
           <input id="gif-show-hud" type="checkbox" checked style="accent-color:#cf4436;" />
-          <span data-i18n="gifShowHud">Include work title, step captions &amp; progress bar in GIF</span>
+          <span data-i18n="gifShowHud">With the name of the work and what is done in each step</span>
         </label>
 
         <button id="gif-start-btn" class="btn-primary full-w" style="padding:11px 16px;font-size:13.5px;" data-i18n="gifStartBtn">
-          Generate Full-Process GIF
+          Make a GIF
         </button>
 
         <div id="gif-progress-wrap" class="progress-wrap" style="display:none;">
@@ -680,57 +683,58 @@
           </div>
         </div>
 
-        <div id="gif-result-wrap" class="gif-result-wrap" style="display:none;">
-          <img id="gif-preview-img" class="gif-preview-img" alt="Generated Origami Process GIF Preview" />
-          <div class="gif-result-footer">
-            <span id="gif-meta-info" class="gif-meta-info"></span>
-            <a id="gif-download-link" class="btn-primary" style="text-decoration:none;" data-i18n="gifDownload">Download GIF (.gif)</a>
-          </div>
-        </div>
       </div>
 
       <!-- Tab 2: 60fps WebM/MP4 Video (MediaRecorder) -->
       <div id="export-pane-video" class="export-pane" style="display:none;">
+        <div id="video-result-wrap" class="gif-result-wrap" style="display:none;">
+          <video id="video-preview-el" class="gif-preview-img" controls loop playsinline muted></video>
+          <div id="video-meta-info" class="gif-meta-info"></div>
+          <div class="export-btn-row is-pair">
+            <button id="video-download-btn" class="btn-primary full-w" type="button" data-save-file="video" data-i18n="videoDownload">Save Video</button>
+            <button class="btn-secondary" type="button" data-send-file="video" data-i18n="btnSendFile">Send</button>
+          </div>
+        </div>
         <div class="gif-form-grid">
           <div class="form-field">
-            <label for="video-resolution" data-i18n="videoResLabel">Resolution</label>
+            <label for="video-resolution" data-i18n="gifResLabel">Size</label>
             <select id="video-resolution">
-              <option value="1280x720" selected>1280 × 720 (HD 16:9)</option>
-              <option value="1920x1080">1920 × 1080 (Full HD)</option>
-              <option value="1080x1080">1080 × 1080 (Square)</option>
+              <option value="1280x720" selected data-i18n="sizeWide">Wide · 1280 × 720</option>
+              <option value="1920x1080" data-i18n="sizeWideLarge">Wide, large · 1920 × 1080</option>
+              <option value="1080x1080" data-i18n="sizeSquare">Square · 1080 × 1080</option>
             </select>
           </div>
           <div class="form-field">
-            <label for="video-fps" data-i18n="videoFpsLabel">Frame Rate</label>
+            <label for="video-fps" data-i18n="gifFpsLabel">Movement</label>
             <select id="video-fps">
-              <option value="30">30 fps</option>
-              <option value="60" selected>60 fps (Ultra Smooth)</option>
+              <option value="30" data-i18n="gifFps16">Smooth</option>
+              <option value="60" selected data-i18n="gifFps20">Very smooth</option>
             </select>
           </div>
           <div class="form-field">
-            <label for="video-speed" data-i18n="videoSpeedLabel">Time per Step</label>
+            <label for="video-speed" data-i18n="gifSpeedLabel">Folding Speed</label>
             <select id="video-speed">
-              <option value="0.6">0.6s / step</option>
-              <option value="0.95" selected>0.95s / step</option>
-              <option value="1.35">1.35s / step</option>
+              <option value="0.6" data-i18n="gifSpeedFast">Fast</option>
+              <option value="0.95" selected data-i18n="gifSpeedMid">Normal</option>
+              <option value="1.35" data-i18n="gifSpeedSlow">Slow</option>
             </select>
           </div>
           <div class="form-field">
-            <label for="video-camera-mode" data-i18n="videoCamLabel">3D Camera Motion</label>
+            <label for="video-camera-mode" data-i18n="gifCamLabel">Seen From</label>
             <select id="video-camera-mode">
-              <option value="orbit-spin" selected data-i18n="gifCamOrbitSpin">Smooth Orbit + 360° Finale Spin</option>
-              <option value="fixed-spin" data-i18n="gifCamFixedSpin">Current Angle + 360° Finale Spin</option>
-              <option value="fixed" data-i18n="gifCamFixed">Lock Current Camera Angle</option>
+              <option value="orbit-spin" selected data-i18n="gifCamOrbitSpin">All around a little, once around at the end</option>
+              <option value="fixed-spin" data-i18n="gifCamFixedSpin">Where I look from now, once around at the end</option>
+              <option value="fixed" data-i18n="gifCamFixed">Where I look from now</option>
             </select>
           </div>
         </div>
         <label class="check-row">
           <input id="video-show-hud" type="checkbox" checked style="accent-color:#cf4436;" />
-          <span data-i18n="videoShowHud">Include work title, step captions &amp; progress bar</span>
+          <span data-i18n="gifShowHud">With the name of the work and what is done in each step</span>
         </label>
-        <div id="video-unsupported-msg" class="video-warn" style="display:none;" data-i18n="videoUnsupported">MediaRecorder video export is not supported in this browser.</div>
+        <div id="video-unsupported-msg" class="video-warn" style="display:none;" data-i18n="videoUnsupported">This browser cannot make videos · a GIF works</div>
         <button id="video-start-btn" class="btn-primary full-w" style="padding:11px 16px;font-size:13.5px;" data-i18n="videoStartBtn">
-          Record 60fps Video
+          Make a Video
         </button>
         <div id="video-progress-wrap" class="progress-wrap" style="display:none;">
           <div class="progress-track">
@@ -741,66 +745,59 @@
             <button id="video-cancel-btn" class="btn-secondary btn-xs" type="button" data-i18n="gifCancelBtn">Cancel</button>
           </div>
         </div>
-        <div id="video-result-wrap" class="gif-result-wrap" style="display:none;">
-          <video id="video-preview-el" class="gif-preview-img" controls loop playsinline muted></video>
-          <div class="gif-result-footer">
-            <span id="video-meta-info" class="gif-meta-info"></span>
-            <button id="video-download-btn" class="btn-primary" type="button" data-i18n="videoDownload">Download Video</button>
-          </div>
-        </div>
       </div>
 
       <!-- Tab 3: High-Res 3D PNG Snapshot -->
       <div id="export-pane-png" class="export-pane" style="display:none;">
         <div class="form-field" style="margin-bottom:10px;">
-          <label for="png-resolution" data-i18n="pngResLabel">Image Size</label>
+          <label for="png-resolution" data-i18n="gifResLabel">Size</label>
           <select id="png-resolution">
-            <option value="1080x1080">1080 × 1080 (Square)</option>
-            <option value="1280x960" selected>1280 × 960 (4:3 HD)</option>
-            <option value="1920x1080">1920 × 1080 (Full HD)</option>
+            <option value="1080x1080" data-i18n="sizeSquare">Square · 1080 × 1080</option>
+            <option value="1280x960" selected data-i18n="sizeBroad">A little wider · 1280 × 960</option>
+            <option value="1920x1080" data-i18n="sizeWideLarge">Wide, large · 1920 × 1080</option>
           </select>
         </div>
         <label class="check-row">
           <input id="png-transparent" type="checkbox" checked style="accent-color:#cf4436;" />
-          <span data-i18n="pngTransparent">Transparent background (great for stickers &amp; slides)</span>
+          <span data-i18n="pngTransparent">Without a background (good for stickers and slides)</span>
         </label>
         <div class="png-preview-box">
           <img id="png-preview-img" class="png-preview-img" alt="3D PNG Snapshot Preview" />
         </div>
-        <button id="btn-download-png" class="btn-primary full-w" style="padding:11px 16px;font-size:13.5px;" data-i18n="pngDownloadBtn">
-          Download PNG Snapshot
-        </button>
+        <div class="export-btn-row is-pair">
+          <button id="btn-download-png" class="btn-primary full-w" type="button" data-save-file="png" data-i18n="pngDownloadBtn">Save Picture</button>
+          <button class="btn-secondary" type="button" data-send-file="png" data-i18n="btnSendFile">Send</button>
+        </div>
       </div>
 
       <!-- Tab 4: Printable 2D Crease Pattern SVG & .fold -->
       <div id="export-pane-svg" class="export-pane" style="display:none;">
-        <p class="svg-hint" data-i18n="svgModalHint">Vector crease pattern mapped to your paper aspect ratio — print &amp; fold on real paper.</p>
+        <p class="svg-hint" data-i18n="svgModalHint">Every crease on the open sheet, in the shape of your paper. Print it and fold along.</p>
         <div class="cp-preview-stage">
           <canvas id="export-svg-canvas" width="280" height="280"></canvas>
           <div id="export-svg-stats" class="cp-stats-lbl"></div>
         </div>
         <div class="export-btn-row">
           <button id="btn-download-svg" class="btn-primary full-w" style="padding:11px 16px;font-size:13.5px;" data-i18n="svgDownloadBtn">
-            Download Printable SVG (.svg)
+            Save Creases (SVG)
           </button>
           <button id="btn-download-fold" class="btn-secondary" style="padding:11px 14px;font-size:13px;white-space:nowrap;" data-i18n="btnDownloadFold">
-            Download .fold
+            Save as .fold
           </button>
         </div>
       </div>
 
       <!-- Tab 5: Printable Step-by-Step Guide Sheet (PNG / Print PDF) -->
       <div id="export-pane-sheet" class="export-pane" style="display:none;">
-        <p class="svg-hint" data-i18n="sheetHint">Print-ready step-by-step folding guide sheet with 2D crease pattern, arrows &amp; notes.</p>
+        <p class="svg-hint" data-i18n="sheetHint">A sheet to print: a picture with arrows for each step, your notes and the creases.</p>
         <div class="sheet-preview-box">
           <img id="sheet-preview-img" class="sheet-preview-img" alt="Printable Instruction Sheet Preview" />
         </div>
         <div class="export-btn-row">
-          <button id="btn-download-sheet-png" class="btn-primary full-w" style="padding:11px 14px;font-size:13px;" data-i18n="sheetDownloadPng">
-            Download Sheet PNG
-          </button>
+          <button id="btn-download-sheet-png" class="btn-primary full-w" type="button" style="padding:11px 14px;font-size:13px;" data-save-file="sheet" data-i18n="sheetDownloadPng">Save Sheet</button>
+          <button class="btn-secondary full-w" type="button" style="padding:11px 14px;font-size:13px;" data-send-file="sheet" data-i18n="btnSendFile">Send</button>
           <button id="btn-print-sheet-pdf" class="btn-secondary full-w" style="padding:11px 14px;font-size:13px;" data-i18n="sheetPrintPdf">
-            Print / Save PDF
+            Print or PDF
           </button>
         </div>
       </div>
@@ -822,7 +819,7 @@
           <input id="works-name" class="works-name" type="text" maxlength="80" data-i18n-placeholder="worksName" data-i18n-title="worksName" title="Name of the work" />
           <button id="btn-works-save" class="btn-primary" data-i18n="btnSaveCurrent">Save</button>
         </div>
-        <button id="btn-works-share" class="btn-secondary" data-i18n="btnShareLink">Copy Share Link</button>
+        <button id="btn-works-share" class="btn-secondary" data-i18n="btnShareLink">Copy Link</button>
         <button id="btn-works-export-json" class="btn-secondary" data-i18n="btnExportJson">Save as File</button>
         <button id="btn-works-import-json" class="btn-secondary" data-i18n="btnImportJsonFold" title=".json · .fold">Open File</button>
         <input id="works-import-file" type="file" accept=".json,.fold,application/json" style="display:none;" />
@@ -836,7 +833,7 @@
     <div class="modal-card cp-modal-card">
       <div class="modal-header">
         <div>
-          <h2 id="cp-modal-title" class="modal-title" data-i18n="cpModalTitle">2D Crease Pattern</h2>
+          <h2 id="cp-modal-title" class="modal-title" data-i18n="cpModalTitle">Crease Map</h2>
           <div class="modal-sub" data-i18n="cpModalSub">Blue dashes: valley · Red dash-dots: mountain · Grey: opened again</div>
         </div>
         <button id="cp-modal-close-btn" class="modal-close" data-i18n-aria="ariaClose" aria-label="Close">×</button>
@@ -855,10 +852,10 @@
       </div>
       <div class="export-btn-row">
         <button id="cp-modal-svg-btn" class="btn-primary full-w" style="padding:10px 16px;font-size:13px;" data-i18n="cpDownloadSvg">
-          Download Printable SVG
+          Save Creases (SVG)
         </button>
         <button id="cp-modal-fold-btn" class="btn-secondary" style="padding:10px 14px;font-size:13px;white-space:nowrap;" data-i18n="btnDownloadFold">
-          Download .fold
+          Save as .fold
         </button>
       </div>
     </div>
@@ -885,12 +882,12 @@
         <div class="sc-row"><span class="sc-keys"><kbd>R</kbd></span><span data-i18n="scCamReset">Reset camera view</span></div>
         <div class="sc-row"><span class="sc-keys"><kbd>1</kbd>–<kbd>5</kbd></span><span data-i18n="scCamPresets">3D / Front / Side / Top / Back view</span></div>
         <div class="sc-row"><span class="sc-keys"><kbd>H</kbd> / <kbd>D</kbd> / <kbd>C</kbd></span><span data-i18n="scTools">By Hand / Draw Line / Cut</span></div>
-        <div class="sc-row"><span class="sc-keys"><kbd>V</kbd> / <kbd>M</kbd></span><span data-i18n="scValleyMtn">Switch Valley / Mountain fold</span></div>
+        <div class="sc-row"><span class="sc-keys"><kbd>V</kbd> / <kbd>M</kbd></span><span data-i18n="scValleyMtn">Fold over (V) / behind (M)</span></div>
         <div class="sc-row"><span class="sc-keys"><kbd>T</kbd></span><span data-i18n="scLayerToggle">At a tip of several sheets: front one ↔ all of them</span></div>
-        <div class="sc-row"><span class="sc-keys"><kbd>Shift</kbd> + Drag</span><span data-i18n="scShiftDrag">Flip Valley ↔ Mountain while dragging</span></div>
+        <div class="sc-row"><span class="sc-keys"><kbd>Shift</kbd> + Drag</span><span data-i18n="scShiftDrag">Fold the other way while dragging</span></div>
         <div class="sc-row"><span class="sc-keys"><kbd>Alt</kbd> + Drag</span><span data-i18n="scAltDrag">Hold to disable magnetic snap</span></div>
         <div class="sc-row"><span class="sc-keys"><kbd>X</kbd></span><span data-i18n="scMirror">Toggle Mirror Fold (Left ↔ Right)</span></div>
-        <div class="sc-row"><span class="sc-keys"><kbd>Right-Click</kbd> / <kbd>U</kbd></span><span data-i18n="scUnfold">Unfold clicked flap / last fold (keep crease)</span></div>
+        <div class="sc-row"><span class="sc-keys"><kbd>Right-Click</kbd> / <kbd>U</kbd></span><span data-i18n="scUnfold">Unfold clicked flap / last fold (Shift+Right-Click: all · Touch: 2-finger tap)</span></div>
         <div class="sc-row"><span class="sc-keys"><kbd>F</kbd> / <kbd>G</kbd></span><span data-i18n="scFlipRot">Flip paper / Rotate 45°</span></div>
         <div class="sc-row"><span class="sc-keys"><kbd>Ctrl/⌘+Z</kbd></span><span data-i18n="scUndoRedo">Undo / Redo step</span></div>
         <div class="sc-row"><span class="sc-keys"><kbd>Esc</kbd></span><span data-i18n="scEsc">Cancel active drag or close modal</span></div>
@@ -903,8 +900,8 @@
     <div class="modal-card fold-guide-card-modal">
       <div class="modal-header">
         <div>
-          <h2 id="fold-guide-title" class="modal-title" data-i18n="foldGuideModalTitle">Folding Guide &amp; Techniques</h2>
-          <div id="fold-guide-sub" class="modal-sub" data-i18n="foldGuideModalSub">Core gestures and all 11 folding techniques at a glance</div>
+          <h2 id="fold-guide-title" class="modal-title" data-i18n="foldGuideModalTitle">How to Fold</h2>
+          <div id="fold-guide-sub" class="modal-sub" data-i18n="foldGuideModalSub">Tap what you would like to do</div>
         </div>
         <button id="fold-guide-close-btn" class="modal-close" data-i18n-aria="ariaClose" aria-label="Close">×</button>
       </div>

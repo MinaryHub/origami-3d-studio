@@ -248,6 +248,20 @@ function buildMotifCanvas(patternId) {
   return c;
 }
 
+const motifPictures = new Map();
+/** A piece of the pattern as a small picture (a data URL), to be laid over the color of the paper on a button; '' for plain paper. */
+export function motifPicture(patternId) {
+  if (!motifPictures.has(patternId)) {
+    const tile = patternId !== 'washi' && buildMotifCanvas(patternId), piece = tile && document.createElement('canvas'), size = patternId === 'gradient' ? tile?.width : 128;
+    if (piece) {
+      piece.width = piece.height = 96;
+      piece.getContext('2d').drawImage(tile, 0, 0, size, size, 0, 0, 96, 96);
+    }
+    motifPictures.set(patternId, piece ? piece.toDataURL() : '');
+  }
+  return motifPictures.get(patternId);
+}
+
 function getMotifPattern(ctx, patternId) {
   if (!patternId || patternId === 'washi') return null;
   let perCtx = motifPatternCache.get(ctx);
@@ -2058,6 +2072,8 @@ function drawGroundAtRest(ctx, looks, keep, draw) {
   if (ground.times === 3) keepPicture(ctx, ground);
 }
 
+const INK = 'rgba(68, 60, 54, 0.78)';
+
 /**
  * The backdrop, the desk and the paper itself with its old creases. Returns what the marks drawn over
  * them need to know.
@@ -2074,6 +2090,7 @@ function drawPaper(ctx, width, height, cam, frameData, options) {
     showShadow = true,
     desk = null, // { half, alpha } lays the sheet on a desk mat (fold-by-hand view)
     transparentBg = false,
+    inked = false, // every rim as a clear line, as drawn in books: white paper on white
     paperTexture = true,
     flapShadows = true,
     customFrontTex = null,
@@ -2265,7 +2282,7 @@ function drawPaper(ctx, width, height, cam, frameData, options) {
     const qKey = (u, v) => `${Math.round(u * 120)},${Math.round(v * 120)}`;
     const uvMatch = (a, b) => Math.hypot(a.u - b.u, a.v - b.v) < 3.5e-3;
     const sheetThick = Math.min(0.0018, Math.max(0.0010, layerThick * 0.62));
-    const emitSlabs = !showXRay && renderItems.length <= 240;
+    const emitSlabs = !showXRay && !inked && renderItems.length <= 240;
     const edgeCoreRgb = {
       r: Math.round((backRgb.r * 0.68 + frontRgb.r * 0.32) * 0.92),
       g: Math.round((backRgb.g * 0.68 + frontRgb.g * 0.32) * 0.92),
@@ -2288,7 +2305,10 @@ function drawPaper(ctx, width, height, cam, frameData, options) {
           item.edgeKinds[e] = 'border';
           continue;
         }
-        if (Math.hypot(u2.u - u1.u, u2.v - u1.v) < 4e-3) continue;
+        if (Math.hypot(u2.u - u1.u, u2.v - u1.v) < 4e-3) {
+          item.edgeKinds[e] = 'smooth'; // (too short to be told by its neighbours, or to be seen)
+          continue;
+        }
         const rec = {
           fi, ei: e, u1, u2,
           w1: item.worldPts[e], w2: item.worldPts[j],
@@ -2379,25 +2399,42 @@ function drawPaper(ctx, width, height, cam, frameData, options) {
       });
     };
 
-    const emitFoldSpine = (itemA, eiA, a1, a2, sa1, sa2, itemB, eiB, b1, b2, sb1, sb2, fullA, fullB = fullA) => {
+    // Which stretches of an edge have another piece of the same flat sheet at their side (the pieces of cut paper do not meet end to end)
+    const flatSides = new Map();
+    const lieFlat = (item, e, span, isSeam) => {
+      if (span[1] - span[0] > 0.98) {
+        item.edgeKinds[e] = 'crease';
+        if (isSeam) (item.seamEdges ||= [])[e] = true;
+        return;
+      }
+      if (!flatSides.has(item)) flatSides.set(item, []);
+      flatSides.get(item).push({ e, span, isSeam });
+    };
+    /** An edge beside several pieces of its sheet, one after the other, is no edge of the paper either. */
+    const joinFlatSides = () => flatSides.forEach((sides, item) => new Set(sides.map(q => q.e)).forEach((e) => {
+      const beside = sides.filter(q => q.e === e), bare = beside.reduce((left, { span: [s, t] }) => left.flatMap(([from, to]) => (s >= to || t <= from ? [[from, to]] : [[from, s], [t, to]].filter(([p, q]) => q > p))), [[0, 1]]);
+      const { uvs } = item.origFace, p = uvs[e], q = uvs[(e + 1) % uvs.length], long = Math.hypot(q.u - p.u, q.v - p.v);
+      if (bare.reduce((sum, [from, to]) => sum + to - from, 0) < Math.max(0.02, 0.004 / long)) lieFlat(item, e, [0, 1], beside.every(side => side.isSeam));
+    }));
+
+    const emitFoldSpine = (itemA, eiA, a1, a2, sa1, sa2, itemB, eiB, b1, b2, sb1, sb2, spanA = [0, 1], spanB = [0, 1], isShort = false) => {
+      const [fullA, fullB] = [spanA, spanB].map(([from, to]) => to - from > 0.98);
       const layerDiff = Math.abs((itemA.origFace.layer || 0) - (itemB.origFace.layer || 0));
       const normDot = dot(itemA.worldNormal, itemB.worldNormal);
 
       // Coplanar same-layer split -> soft embossed crease (NOT a dark cut!). Where paper begins to roll over: a ridge
-      const rolls = itemA.origFace.bent || itemB.origFace.bent;
+      const rolls = !itemA.origFace.bent !== !itemB.origFace.bent;
       const isFlat = !rolls && normDot > 0.985 && itemA.frontFacing === itemB.frontFacing;
       if (isFlat && layerDiff < 0.05) {
         // (cut paper comes in pieces: where none of its creases runs, there is nothing to see between two of them)
         // (and its creases are drawn as lines of their own, no matter how the pieces lie: `showsScars`)
         const { uvs } = itemA.origFace, isSeam = frameCuts.length > 0 && (showsScars || !isOnCutUV(uvs[eiA], uvs[(eiA + 1) % uvs.length], frameData.creases));
-        for (const [item, e, isFull] of [[itemA, eiA, fullA], [itemB, eiB, fullB]]) {
-          if (!isFull) continue;
-          item.edgeKinds[e] = 'crease';
-          if (isSeam) (item.seamEdges ||= [])[e] = true;
-        }
+        lieFlat(itemA, eiA, spanA, isSeam);
+        lieFlat(itemB, eiB, spanB, isSeam);
         if (isSeam) seamPairs.push([itemA, itemB]);
         return;
       }
+      if (isShort) return;
 
       // Distinct layer or bent hinge -> true folded ridge
       if (fullA) itemA.edgeKinds[eiA] = 'fold';
@@ -2554,24 +2591,37 @@ function drawPaper(ctx, width, height, cam, frameData, options) {
           seenPairs.add(pKey);
           matchedEdges.add(kA);
           matchedEdges.add(kB);
-          emitFoldSpine(renderItems[ea.fi], ea.ei, ea.w1, ea.w2, ea.s1, ea.s2, renderItems[eb.fi], eb.ei, b1, b2, sb1, sb2, true, true);
+          emitFoldSpine(renderItems[ea.fi], ea.ei, ea.w1, ea.w2, ea.s1, ea.s2, renderItems[eb.fi], eb.ei, b1, b2, sb1, sb2);
         }
       }
     }
 
-    // Pass 2: Collinear UV T-junction matching for unmatched interior edges (capped for smooth orbiting)
+    // Pass 2: Collinear UV T-junction matching for unmatched interior edges, each with those that run through the same small squares of the sheet
     const unmatched = allInteriorEdges.filter(r => !matchedEdges.has(`${r.fi}:${r.ei}`));
-    if (unmatched.length >= 2 && unmatched.length <= 240) {
+    if (unmatched.length >= 2 && unmatched.length <= 2400) {
+      const side = 0.06, squares = new Map(), near = unmatched.map(() => new Set());
+      unmatched.forEach(({ u1, u2 }, k) => {
+        const parts = Math.ceil(Math.hypot(u2.u - u1.u, u2.v - u1.v) / (side * 0.5));
+        for (let s = 0; s <= parts; s++) {
+          const u = u1.u + ((u2.u - u1.u) * s) / parts, v = u1.v + ((u2.v - u1.v) * s) / parts;
+          for (const du of [-0.004, 0.004]) for (const dv of [-0.004, 0.004]) {
+            const key = Math.floor((u + du) / side) * 4096 + Math.floor((v + dv) / side);
+            if (!squares.has(key)) squares.set(key, new Set());
+            squares.get(key).add(k);
+          }
+        }
+      });
+      for (const all of squares.values()) for (const i of all) for (const j of all) if (j > i) near[i].add(j);
       const lerp3p = (p, q, t) => v3(p.x + (q.x - p.x) * t, p.y + (q.y - p.y) * t, (p.z || 0) + ((q.z || 0) - (p.z || 0)) * t);
       const lerp2p = (p, q, t) => ({ x: p.x + (q.x - p.x) * t, y: p.y + (q.y - p.y) * t });
       for (let i = 0; i < unmatched.length; i++) {
         const ea = unmatched[i];
         const du = ea.u2.u - ea.u1.u, dv = ea.u2.v - ea.u1.v;
         const lenA = Math.hypot(du, dv);
-        if (lenA < 0.015) continue;
+        if (lenA < 0.008) continue;
         const nu = -dv / lenA, nv = du / lenA;
         const lenA2 = lenA * lenA;
-        for (let j = i + 1; j < unmatched.length; j++) {
+        for (const j of [...near[i]].sort((a, b) => a - b)) {
           const eb = unmatched[j];
           if (ea.fi === eb.fi) continue;
           const kA = `${ea.fi}:${ea.ei}`, kB = `${eb.fi}:${eb.ei}`;
@@ -2584,7 +2634,8 @@ function drawPaper(ctx, width, height, cam, frameData, options) {
           const tb2 = ((eb.u2.u - ea.u1.u) * du + (eb.u2.v - ea.u1.v) * dv) / lenA2;
           const lo = Math.max(0, Math.min(tb1, tb2));
           const hi = Math.min(1, Math.max(tb1, tb2));
-          if ((hi - lo) * lenA <= 0.015) continue;
+          const along = (hi - lo) * lenA;
+          if (along <= 0.0015) continue;
           const dtb = tb2 - tb1;
           if (Math.abs(dtb) < 1e-6) continue;
           const sLo = Math.max(0, Math.min(1, (lo - tb1) / dtb));
@@ -2597,10 +2648,11 @@ function drawPaper(ctx, width, height, cam, frameData, options) {
           emitFoldSpine(
             renderItems[ea.fi], ea.ei, a1, a2, sa1, sa2,
             renderItems[eb.fi], eb.ei, b1, b2, sb1, sb2,
-            hi - lo > 0.98, Math.abs(sHi - sLo) > 0.98 // (the two may well run opposite ways)
+            [lo, hi], [Math.min(sLo, sHi), Math.max(sLo, sHi)], along <= 0.015 // (the two may well run opposite ways)
           );
         }
       }
+      joinFlatSides();
     }
 
     if (seamPairs.length) lightAsOneSheet(seamPairs);
@@ -3226,7 +3278,7 @@ function drawPaper(ctx, width, height, cam, frameData, options) {
 
         if (hasBorder) {
           const openLipEdges = [];
-          const checkOpenLips = (paperMaterial || showShadow) && isRaised && !heavyModel;
+          const checkOpenLips = (paperMaterial || showShadow) && isRaised && !heavyModel && !inked;
           ctx.beginPath();
           for (let r = idx; r < end; r++) {
             const it = drawSeq[r];
@@ -3272,8 +3324,8 @@ function drawPaper(ctx, width, height, cam, frameData, options) {
               }
             }
           }
-          ctx.strokeStyle = first.shaded.borderStroke;
-          ctx.lineWidth = 0.45;
+          ctx.strokeStyle = inked ? INK : first.shaded.borderStroke;
+          ctx.lineWidth = inked ? 1 : 0.45;
           ctx.stroke();
 
           // Open stacked-sheet Contact AO + crisp paper-core cut rim (distinguishes open flaps from smooth folded spines!)
@@ -3325,9 +3377,9 @@ function drawPaper(ctx, width, height, cam, frameData, options) {
               }
             }
           }
-          ctx.globalAlpha = 0.48;
-          ctx.strokeStyle = first.shaded.foldStroke;
-          ctx.lineWidth = 0.6;
+          ctx.globalAlpha = inked ? 1 : 0.48;
+          ctx.strokeStyle = inked ? INK : first.shaded.foldStroke;
+          ctx.lineWidth = inked ? 1 : 0.6;
           ctx.stroke();
           ctx.restore();
         }
@@ -4101,7 +4153,7 @@ export function linesOfName(text, most, widthOf) {
 export function drawDragBadge(ctx, width, text, x, y, tone = '') {
   ctx.save();
   ctx.font = '600 11.5px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
-  const widthOf = (s) => ctx.measureText(s).width, lines = linesOfName(text, width - 36, widthOf), tw = Math.max(...lines.map(widthOf)), more = (lines.length - 1) * 15;
+  const widthOf = (s) => ctx.measureText(s).width, lines = linesOfName(text, Math.min(236, width - 36), widthOf), tw = Math.max(...lines.map(widthOf)), more = (lines.length - 1) * 15;
   const bx = Math.max(6, Math.min(width - tw - 22, Math.max(10, x - tw * 0.5 - 8)));
   const by = Math.max(12, y - 11 - more);
   ctx.fillStyle = DRAG_BADGE_TONES[tone] || 'rgba(24, 22, 20, 0.88)';
@@ -4140,7 +4192,7 @@ function isExposedStructuralCorner(px, py, spLayerKey, paperItems) {
 
 function drawFreeStudioOverlay(ctx, width, height, cam, overlay, isDark, layerThick = 0.0014, viewSideZ = 1, paperItems = []) {
   const {
-    interactMode = 'smart',
+    interactMode = 'line',
     snapPoints, hoveredSnap, p1, p2, hoverWorld, foldType, hoverSide, previewFaces,
     dragStart, dragCurrent, dragSnapLabel, dragCrease, dragMirrorCrease = null,
     mirrorAxisX = null, dragIsUnfold = false, unfoldGhost = null, unfoldGhostLabel = 'Unfold',
@@ -4388,41 +4440,8 @@ function drawFreeStudioOverlay(ctx, width, height, cam, overlay, isDark, layerTh
     if (turnHint) drawTurnHint(ctx, width, turnHint, isDark);
   }
 
-  // ---- Mode A: Direct Drag-to-Fold / Unfold visual cues ----
+  // ---- Mode A: paper on its way, to fold or to unfold ----
   if (interactMode === 'drag') {
-    // 1. When idle (not dragging), show clean, occlusion-culled grab rings ONLY on visible corners & major edges
-    if (!dragStart && snapPoints) {
-      for (const sp of snapPoints) {
-        // Minimal guides: only the corner/edge point under the pointer is marked
-        if (!(hoveredSnap && hoveredSnap === sp)) continue;
-        if (sp.kind === 'center' || sp.kind === 'quarter' || sp.kind === 'intersect') continue;
-        if (sp.kind === 'midpoint' && (sp.edgeLen ?? 1) < 0.34) continue;
-        const spLayer = viewSideZ >= 0 ? (sp.maxLayer ?? 0) : (sp.minLayer ?? 0);
-        const spLayerKey = spLayer * viewSideZ;
-        const pr = projectPoint(worldToCamera(snapWorldPos(sp, layerThick, viewSideZ), cam), width, height);
-        const isHov = hoveredSnap && hoveredSnap === sp;
-        if (!isHov && isScreenPointOccluded(pr.x, pr.y, spLayerKey, paperItems)) continue;
-
-        const isCorner = sp.kind === 'vertex' && isExposedStructuralCorner(pr.x, pr.y, spLayerKey, paperItems);
-        const rad = isHov ? 8.8 : isCorner ? 4.8 : 3.1;
-
-        if (isCorner || isHov) {
-          ctx.beginPath();
-          ctx.arc(pr.x, pr.y, rad + (isHov ? 3.5 : 2.6), 0, Math.PI * 2);
-          ctx.fillStyle = isMountain ? 'rgba(220, 38, 38, 0.14)' : 'rgba(37, 99, 235, 0.14)';
-          ctx.fill();
-        }
-        ctx.beginPath();
-        ctx.arc(pr.x, pr.y, rad, 0, Math.PI * 2);
-        ctx.fillStyle = isHov ? foldAccent : (isCorner ? 'rgba(255, 255, 255, 0.94)' : 'rgba(255, 255, 255, 0.78)');
-        ctx.fill();
-        ctx.lineWidth = isHov ? 2.3 : (isCorner ? 1.65 : 1.25);
-        ctx.strokeStyle = isHov ? '#ffffff' : (isCorner ? foldAccent : 'rgba(120, 113, 108, 0.78)');
-        ctx.stroke();
-      }
-    }
-
-    // 2. While actively dragging a corner/edge to fold or unfold!
     if (dragStart && dragCurrent) {
       // Show snap targets (including intersections & quarter points) glued to the visible surface
       if (!dragIsUnfold && !dragCancelZone && snapPoints) {

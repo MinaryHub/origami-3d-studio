@@ -6,6 +6,7 @@
 import { renderOrigami3D, renderCreasePattern2D, isBoundaryUVEdge, isOnCutUV } from './renderer3d.js';
 import { buildFoldFileObject } from './origamiAnalysis.js';
 import { creasePatternOf, countCreases } from './creasePattern.js';
+import { add, scale, buildCamera, worldToCamera, projectPoint, focalPixels } from './math3d.js';
 import { foldsInTurn } from './planarEngine.js';
 
 function escapeXml(str) {
@@ -34,6 +35,25 @@ export function triggerBlobDownload(blob, filename) {
   document.body.removeChild(a);
   setTimeout(() => URL.revokeObjectURL(url), 4000);
 }
+
+/** What a `data:` address holds, as a file of this name. */
+export function fileOfDataUrl(dataUrl, name) {
+  const [head, letters] = dataUrl.split(','), held = atob(letters), bytes = new Uint8Array(held.length);
+  for (let i = 0; i < held.length; i++) bytes[i] = held.charCodeAt(i);
+  return new File([bytes], name, { type: /^data:([^;]+)/.exec(head)[1] });
+}
+
+/** Can this device hand files like this one on to another app? */
+export function canSendFile(file) {
+  try {
+    return !!file && !!navigator.canShare && navigator.canShare({ files: [file] });
+  } catch {
+    return false;
+  }
+}
+
+/** The bytes of a file in words. */
+export const sizeInWords = (bytes) => (bytes < 1e6 ? `${Math.max(1, Math.round(bytes / 1e3))} KB` : `${(bytes / 1e6).toFixed(1)} MB`);
 
 /**
  * Render a high-resolution PNG snapshot of the current 3D origami frame.
@@ -78,15 +98,6 @@ export function renderSnapshotPng(frameData, options = {}) {
 
   const dataUrl = off.toDataURL('image/png');
   return { dataUrl, width, height };
-}
-
-export function downloadDataUrl(dataUrl, filename) {
-  const a = document.createElement('a');
-  a.href = dataUrl;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
 }
 
 /**
@@ -232,15 +243,8 @@ export function pickBestVideoMimeType() {
   return '';
 }
 
-export function downloadVideoBlob(blob, title, mimeType = '') {
-  const isMp4 = String(mimeType || blob?.type || '').toLowerCase().includes('mp4');
-  const ext = isMp4 ? 'mp4' : 'webm';
-  const fname = `${slugifyFilename(title, 'origami')}-3d-60fps.${ext}`;
-  triggerBlobDownload(blob, fname);
-}
-
-/** Text that goes on in the next line where one is full; what does not fit into the last ends in "…". Tells how many lines it took. */
-function drawWrappedSheetText(ctx, text, x, y, maxWidth, lineHeight, maxLines = 2) {
+/** Text broken into lines of this width; what does not fit into the last of them ends in "…". */
+function linesOfText(ctx, text, maxWidth, maxLines) {
   const lines = [];
   let line = '';
   for (const word of String(text || '').trim().split(/[^\S\u00a0]+/).filter(Boolean)) {
@@ -253,11 +257,10 @@ function drawWrappedSheetText(ctx, text, x, y, maxWidth, lineHeight, maxLines = 
     }
   }
   if (line) lines.push(line);
-  lines.forEach((str, i) => {
+  return lines.map((str) => {
     while (str.length > 3 && ctx.measureText(str).width > maxWidth) str = `${str.slice(0, -2)}…`;
-    ctx.fillText(str, x, y + i * lineHeight);
+    return str;
   });
-  return lines.length;
 }
 
 /** Is the paper only creased there, and opened again? */
@@ -265,9 +268,28 @@ export const isCreasedOnly = (step) => step?.type === 'precrease' || !!step?.isP
 /** How far into a step its picture on the sheet is taken: the first of its folds is half over (one that opens again gets there sooner). */
 export const sheetMoment = (step) => (isCreasedOnly(step) ? 0.18 : 0.35) / foldsInTurn(step);
 
+/** The same view, with all these points in the middle of a picture of this size and as large as they fit in, but from no nearer than `nearest`. */
+export function closeUp({ yaw, pitch, spin = 0, target, distance }, points, w, h, nearest = 0) {
+  for (let k = 0; k < 8; k++) {
+    const cam = buildCamera(yaw, pitch, distance, target, 0, spin), seen = points.map(p => projectPoint(worldToCamera(p, cam), w, h)), per = distance / focalPixels(w, h);
+    const [x, y] = ['x', 'y'].map(c => seen.reduce(([lo, hi], q) => [Math.min(lo, q[c]), Math.max(hi, q[c])], [Infinity, -Infinity]));
+    target = add(target, add(scale(cam.right, ((x[0] + x[1]) / 2 - w / 2) * per), scale(cam.up, (h / 2 - (y[0] + y[1]) / 2) * per)));
+    distance = Math.max(nearest, distance * Math.max((x[1] - x[0]) / (w - 44), (y[1] - y[0]) / (h - 30)));
+  }
+  return { yaw, pitch, spin, target, distance };
+}
+
+const SHEET_FONT = '-apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+/** What stands under a picture of the sheet: what is done, how the hand does it, and what one has noted about it oneself. */
+const SHEET_TEXTS = {
+  title: { font: `700 15px ${SHEET_FONT}`, ink: '#1c1917', step: 19, most: 2 },
+  says: { font: `400 13.5px ${SHEET_FONT}`, ink: '#44403c', step: 18, most: 3 },
+  note: { font: `600 13px ${SHEET_FONT}`, ink: '#713f12', step: 17, most: 4 },
+};
+
 /**
- * Render a print-ready grid instruction sheet (CP + step-by-step mid-fold
- * thumbnails with Yoshizawa-Randlett guides & notes + final finished model).
+ * The sheet to print: a picture of every step on its way, with its lines and the way of the hand, what is done there and one's
+ * own note, then the finished work and the map of all creases. The canvas tells in `rows` where a page may end (from and to).
  */
 export function renderInstructionSheetCanvas(model, evaluateAtPos, options = {}) {
   const {
@@ -278,214 +300,186 @@ export function renderInstructionSheetCanvas(model, evaluateAtPos, options = {})
     customFrontTex = null,
     customBackTex = null,
     paperAspect = 1,
-    countLabel = (n) => `${n} steps · 1:1`,
+    subLabel = '',
     valleyLabel = 'Valley',
     mountainLabel = 'Mountain',
     flatLabel = 'Opened',
-    cpCellLabel = 'Crease Pattern',
-    finalCellLabel = 'Finished Model',
-    doneLabel = 'DONE',
-    footerLabel = 'Printable Guide Sheet',
-    stepLabelPrefix = 'STEP',
-    handIn = () => null, // step index => { ahead, isAgain, words }: the way the paper has still to go on its picture (and back), and what the hand does
+    valleyLegend = 'Fold to the front',
+    mountainLegend = 'Fold to the back',
+    cpCellLabel = 'All Creases',
+    finalCellLabel = 'Finished',
+    footerLabel = 'How to fold it',
+    handIn = () => null, // step index => { ahead, isAgain, words, isBetter }: the way the paper has still to go on its picture (and back), and what the hand does (better said than in the step's own words)
   } = options;
 
   const viewOf = typeof camera === 'function' ? camera : () => camera;
   const steps = Array.isArray(model?.displaySteps) ? model.displaySteps : [];
-  const totalCells = steps.length + 2; // Cell 0: CP, Cells 1..N: steps, Last: Finished
-  const cols = totalCells <= 4 ? 2 : totalCells <= 9 ? 3 : 4;
-  const rows = Math.ceil(totalCells / cols);
-
-  const sheetW = 1240;
-  const padX = 48;
-  const headerH = 104;
-  const footerH = 58;
-  const gap = 22;
-  const cellW = Math.floor((sheetW - padX * 2 - gap * (cols - 1)) / cols);
-  const imgH = Math.round(cellW * 0.68);
-  const cellH = imgH + 74;
-  const sheetH = headerH + rows * cellH + Math.max(0, rows - 1) * gap + footerH;
-
-  const sheet = document.createElement('canvas');
-  sheet.width = sheetW;
-  sheet.height = sheetH;
-  const ctx = sheet.getContext('2d');
-
-  // Clean printable white page
-  ctx.fillStyle = '#ffffff';
-  ctx.fillRect(0, 0, sheetW, sheetH);
-
-  // Header
-  ctx.fillStyle = '#1c1917';
-  ctx.font = '700 30px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
-  ctx.textBaseline = 'top';
-  ctx.fillText(String(model?.displayName || 'Origami 3D Model'), padX, 34);
-  ctx.fillStyle = '#78716c';
-  ctx.font = '500 14px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
-  ctx.fillText(`${model?.displaySub || ''} · ${countLabel(steps.length)}`.replace(/^\s*·\s*/, ''), padX, 72);
-
-  ctx.strokeStyle = '#e7e5e4';
-  ctx.lineWidth = 1.5;
-  ctx.beginPath();
-  ctx.moveTo(padX, headerH - 12);
-  ctx.lineTo(sheetW - padX, headerH - 12);
-  ctx.stroke();
-
-  const thumbCanvas = document.createElement('canvas');
-  thumbCanvas.width = cellW - 20;
-  thumbCanvas.height = imgH - 12;
-  const thumbCtx = thumbCanvas.getContext('2d');
-
-  const cpSize = Math.min(thumbCanvas.width, thumbCanvas.height);
-  const cpTemp = document.createElement('canvas');
-  cpTemp.width = cpSize;
-  cpTemp.height = cpSize;
-  const cpTempCtx = cpTemp.getContext('2d');
-
   const finalFrame = evaluateAtPos(steps.length);
   const creases = creasePatternOf(finalFrame || {}), { valleys, mountains, flats } = countCreases(creases);
+  const cells = steps.map((step, i) => {
+    const hand = handIn(i);
+    return {
+      no: i + 1, pos: i + sheetMoment(step), hand,
+      title: String(step?.displayLabel || step?.displayTech || '').split(' · ').map(part => part.replace(/ /g, '\u00a0')).join(' · '),
+      says: (hand?.isBetter && hand.words) || step?.displayDesc || hand?.words || '',
+      note: String(step?.displayNote || '').trim(),
+    };
+  });
+  cells.push({ pos: steps.length, title: `★ ${finalCellLabel}` });
+  cells.push({ isMap: true, title: cpCellLabel, says: [[valleyLabel, valleys], [mountainLabel, mountains], [flatLabel, flats]].filter(([, n]) => n).map(([name, n]) => `${name} ${n}`).join(' · ') });
 
-  for (let i = 0; i < totalCells; i++) {
-    const col = i % cols;
-    const row = Math.floor(i / cols);
-    const x = padX + col * (cellW + gap);
-    const y = headerH + row * (cellH + gap);
+  const cols = cells.length <= 4 ? 2 : cells.length <= 12 ? 3 : 4;
+  const sheetW = 1240, padX = 48, headerH = 106, footerH = 58, gap = 22;
+  const cellW = Math.floor((sheetW - padX * 2 - gap * (cols - 1)) / cols), imgW = cellW - 20, imgH = Math.round(cellW * 0.62);
+  const sheet = document.createElement('canvas'), ctx = sheet.getContext('2d');
 
-    // Card frame
-    ctx.fillStyle = '#faf8f4';
-    ctx.strokeStyle = '#e7e2d9';
-    ctx.lineWidth = 1.4;
+  // First the texts: a row is as high as the longest of them wants it
+  for (const cell of cells) {
+    let high = 0;
+    cell.lines = Object.entries(SHEET_TEXTS).flatMap(([kind, { font, step, most }]) => {
+      if (!cell[kind]) return [];
+      ctx.font = font;
+      if (kind === 'note') high += 12;
+      const lines = linesOfText(ctx, cell[kind], imgW - (kind === 'note' ? 20 : 4), most).map((text, i) => ({ kind, text, y: high + i * step }));
+      high += lines.length * step + (kind === 'note' ? 7 : 3);
+      return lines;
+    });
+    cell.textH = high;
+  }
+  const rows = [];
+  for (let from = 0, y = headerH; from < cells.length; from += cols) {
+    const high = 10 + imgH + 11 + Math.max(...cells.slice(from, from + cols).map(cell => cell.textH)) + 9;
+    rows.push({ y, high });
+    y += high + gap;
+  }
+  const last = rows[rows.length - 1], sheetH = last.y + last.high + footerH;
+
+  // As sharp as print wants it, and no larger than a phone can hold
+  const fine = Math.min(2, Math.sqrt(15e6 / (sheetW * sheetH)));
+  sheet.width = Math.round(sheetW * fine);
+  sheet.height = Math.round(sheetH * fine);
+  ctx.setTransform(fine, 0, 0, fine, 0, 0);
+  sheet.rows = rows.map(({ y, high }, i) => ({ from: i ? Math.round((y - gap / 2) * fine) : 0, to: rows[i + 1] ? Math.round((y + high + gap / 2) * fine) : sheet.height }));
+
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, sheetW, sheetH);
+  ctx.textBaseline = 'top';
+  ctx.fillStyle = '#1c1917';
+  ctx.font = `700 30px ${SHEET_FONT}`;
+  ctx.fillText(String(model?.displayName || 'Origami 3D Model'), padX, 32);
+  ctx.fillStyle = '#57534e';
+  ctx.font = `500 16px ${SHEET_FONT}`;
+  ctx.fillText(subLabel, padX, 70);
+
+  const thumb = document.createElement('canvas');
+  thumb.width = Math.round(imgW * fine);
+  thumb.height = Math.round(imgH * fine);
+  const thumbCtx = thumb.getContext('2d');
+  const box = (x, y, w, h, r) => {
     ctx.beginPath();
-    if (ctx.roundRect) ctx.roundRect(x, y, cellW, cellH, 12);
-    else ctx.rect(x, y, cellW, cellH);
+    if (ctx.roundRect) ctx.roundRect(x, y, w, h, r);
+    else ctx.rect(x, y, w, h);
+  };
+
+  // What becomes smaller while it is folded is drawn a little larger
+  const start = evaluateAtPos(0).faces, nearest = closeUp(viewOf(start, 0), start.flatMap(f => f.pts), imgW, imgH).distance * 0.6;
+  cells.forEach((cell, i) => {
+    const { y, high } = rows[Math.floor(i / cols)], x = padX + (i % cols) * (cellW + gap), ix = x + 10, iy = y + 10;
+    ctx.fillStyle = '#fbf9f5';
+    ctx.strokeStyle = '#ddd6ca';
+    ctx.lineWidth = 1.2;
+    box(x, y, cellW, high, 12);
     ctx.fill();
     ctx.stroke();
 
-    const ix = x + 10;
-    const iy = y + 10;
-
-    if (i === 0) {
-      // Cell 0: 2D Crease Pattern
-      ctx.fillStyle = '#fffdf9';
-      ctx.fillRect(ix, iy, thumbCanvas.width, thumbCanvas.height);
-      renderCreasePattern2D(cpTempCtx, cpSize, creases, false, paperAspect, finalFrame?.faces, finalFrame?.cuts);
-      ctx.drawImage(cpTemp, ix + (thumbCanvas.width - cpSize) * 0.5, iy + (thumbCanvas.height - cpSize) * 0.5);
-
-      ctx.fillStyle = '#0d9488';
-      ctx.font = '700 11px ui-monospace, SFMono-Regular, Menlo, monospace';
-      ctx.fillText('CP 2D', x + 12, y + imgH + 8);
-      ctx.fillStyle = '#1c1917';
-      ctx.font = '700 13px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
-      ctx.fillText(cpCellLabel, x + 12, y + imgH + 26);
-      ctx.fillStyle = '#57534e';
-      ctx.font = '500 11.5px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
-      ctx.fillText([`${valleyLabel} (${valleys})`, `${mountainLabel} (${mountains})`, ...(flats ? [`${flatLabel} (${flats})`] : [])].join(' · '), x + 12, y + imgH + 46);
-    } else if (i === totalCells - 1) {
-      // Last cell: Finished Model
-      renderOrigami3D(thumbCtx, thumbCanvas.width, thumbCanvas.height, finalFrame, {
-        camera: viewOf(finalFrame.faces, steps.length),
-        frontColor,
-        backColor,
-        paperPattern,
-        customFrontTex,
-        customBackTex,
-        isDark: false,
-        showGuides: false,
-        showShadow: true,
-      });
-      ctx.drawImage(thumbCanvas, ix, iy);
-      ctx.fillStyle = '#cf4436';
-      ctx.font = '700 11px ui-monospace, SFMono-Regular, Menlo, monospace';
-      ctx.fillText(`★ ${doneLabel}`, x + 12, y + imgH + 8);
-      ctx.fillStyle = '#1c1917';
-      ctx.font = '700 13.5px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
-      ctx.fillText(finalCellLabel, x + 12, y + imgH + 26);
+    if (cell.isMap) {
+      const size = Math.min(imgW, imgH), map = document.createElement('canvas');
+      map.width = map.height = Math.round(size * fine);
+      const mapCtx = map.getContext('2d');
+      mapCtx.setTransform(fine, 0, 0, fine, 0, 0);
+      renderCreasePattern2D(mapCtx, size, creases, false, paperAspect, finalFrame?.faces, finalFrame?.cuts);
+      ctx.drawImage(map, ix + (imgW - size) * 0.5, iy + (imgH - size) * 0.5, size, size);
     } else {
-      // Step cell (mid-fold snapshot with guides!)
-      const sIdx = i - 1;
-      const stepMeta = steps[sIdx], pos = sIdx + sheetMoment(stepMeta);
-      const frame = evaluateAtPos(pos), hand = handIn(sIdx);
-      renderOrigami3D(thumbCtx, thumbCanvas.width, thumbCanvas.height, frame, {
-        camera: viewOf(frame.faces, pos),
+      const frame = cell.no ? evaluateAtPos(cell.pos) : finalFrame, { hand } = cell;
+      thumbCtx.setTransform(fine, 0, 0, fine, 0, 0);
+      renderOrigami3D(thumbCtx, imgW, imgH, frame, {
+        camera: closeUp(viewOf(frame.faces, cell.pos), [...frame.faces.flatMap(f => f.pts), ...(hand?.ahead || [])], imgW, imgH, nearest),
         frontColor,
         backColor,
         paperPattern,
         customFrontTex,
         customBackTex,
         isDark: false,
-        showGuides: true,
+        transparentBg: true,
+        inked: true,
+        showGuides: !!cell.no,
         showShadow: true,
         practiceOverlay: hand?.ahead && { ahead: hand.ahead, isAgain: hand.isAgain },
       });
-      ctx.drawImage(thumbCanvas, ix, iy);
-
-      ctx.fillStyle = '#cf4436';
-      ctx.font = '700 11px ui-monospace, SFMono-Regular, Menlo, monospace';
-      ctx.fillText(`${stepLabelPrefix} ${sIdx + 1}`, x + 12, y + imgH + 8);
-      ctx.fillStyle = '#1c1917';
-      ctx.font = '700 12.5px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
-      const label = String(stepMeta?.displayLabel || stepMeta?.displayTech || '').split(' · ').map(part => part.replace(/ /g, '\u00a0')).join(' · ');
-      const labelLines = drawWrappedSheetText(ctx, label, x + 12, y + imgH + 24, cellW - 24, 15);
-      const desc = stepMeta?.displayNote || stepMeta?.displayDesc || hand?.words || '';
-      if (desc) {
-        ctx.fillStyle = '#57534e';
-        ctx.font = '400 11px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
-        drawWrappedSheetText(ctx, desc, x + 12, y + imgH + 27 + 15 * labelLines, cellW - 24, 14, labelLines > 1 ? 1 : 2);
-      }
+      ctx.drawImage(thumb, ix, iy, imgW, imgH);
     }
-  }
+    if (cell.no) {
+      ctx.beginPath();
+      ctx.arc(ix + 16, iy + 16, 15, 0, Math.PI * 2);
+      ctx.fillStyle = '#cf4436';
+      ctx.fill();
+      ctx.fillStyle = '#ffffff';
+      ctx.font = `700 ${cell.no > 99 ? 12 : 15}px ${SHEET_FONT}`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(String(cell.no), ix + 16, iy + 16.5);
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'top';
+    }
+    const top = iy + imgH + 11, noted = cell.lines.filter(({ kind }) => kind === 'note');
+    if (noted.length) {
+      ctx.fillStyle = '#fdf0c8';
+      box(ix, top + noted[0].y - 7, imgW, noted.length * SHEET_TEXTS.note.step + 11, 6);
+      ctx.fill();
+    }
+    for (const { kind, text, y: down } of cell.lines) {
+      ctx.fillStyle = SHEET_TEXTS[kind].ink;
+      ctx.font = SHEET_TEXTS[kind].font;
+      ctx.fillText(text, ix + (kind === 'note' ? 10 : 2), top + down);
+    }
+  });
 
-  // Footer legend
-  const fy = sheetH - 30;
+  // What the lines mean
+  const fy = sheetH - 32;
+  let lx = padX;
   ctx.lineCap = 'round';
-  ctx.beginPath();
-  ctx.setLineDash([8, 5]);
-  ctx.strokeStyle = '#2563eb';
-  ctx.lineWidth = 2.4;
-  ctx.moveTo(padX, fy + 6);
-  ctx.lineTo(padX + 34, fy + 6);
-  ctx.stroke();
-  ctx.setLineDash([]);
-  ctx.fillStyle = '#2563eb';
-  ctx.font = '600 13px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
-  ctx.fillText(`${valleyLabel} (${valleys})`, padX + 42, fy - 1);
-
-  ctx.beginPath();
-  ctx.setLineDash([12, 5, 3, 5]);
-  ctx.strokeStyle = '#dc2626';
-  ctx.lineWidth = 2.4;
-  ctx.moveTo(padX + 190, fy + 6);
-  ctx.lineTo(padX + 224, fy + 6);
-  ctx.stroke();
-  ctx.setLineDash([]);
-  ctx.fillStyle = '#dc2626';
-  ctx.fillText(`${mountainLabel} (${mountains})`, padX + 232, fy - 1);
-
-  if (flats) {
+  for (const [dashes, ink, wide, text] of [[[8, 5], '#2563eb', 2.4, valleyLegend], [[12, 5, 3, 5], '#dc2626', 2.4, mountainLegend], ...(flats ? [[[], '#a8a29e', 1.4, flatLabel]] : [])]) {
     ctx.beginPath();
-    ctx.strokeStyle = '#a8a29e';
-    ctx.lineWidth = 1.4;
-    ctx.moveTo(padX + 380, fy + 6);
-    ctx.lineTo(padX + 414, fy + 6);
+    ctx.setLineDash(dashes);
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = wide;
+    ctx.moveTo(lx, fy + 7);
+    ctx.lineTo(lx + 36, fy + 7);
     ctx.stroke();
-    ctx.fillStyle = '#78716c';
-    ctx.fillText(`${flatLabel} (${flats})`, padX + 422, fy - 1);
+    ctx.setLineDash([]);
+    ctx.fillStyle = '#44403c';
+    ctx.font = `600 13.5px ${SHEET_FONT}`;
+    ctx.fillText(text, lx + 46, fy);
+    lx += 46 + ctx.measureText(text).width + 34;
   }
-
   ctx.fillStyle = '#a8a29e';
   ctx.textAlign = 'right';
-  ctx.font = '500 12px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
-  ctx.fillText(`Origami 3D Studio · ${footerLabel}`, sheetW - padX, fy);
+  ctx.font = `500 12px ${SHEET_FONT}`;
+  ctx.fillText(`Origami 3D Studio · ${footerLabel}`, sheetW - padX, fy + 1);
   ctx.textAlign = 'left';
 
   return sheet;
 }
 
-export function downloadInstructionSheetPng(sheetCanvas, title) {
-  if (!sheetCanvas) return;
-  const dataUrl = sheetCanvas.toDataURL('image/png');
-  const fname = `${slugifyFilename(title, 'origami')}-instruction-sheet.png`;
-  downloadDataUrl(dataUrl, fname);
+/** The sheet as pages of paper: each takes as many whole rows of pictures as go on it. */
+export function pagesOfSheet({ rows = [], width, height }, tall = 281 / 194) {
+  const pages = [];
+  for (const { from, to } of rows.length ? rows : [{ from: 0, to: height }]) {
+    const page = pages[pages.length - 1];
+    if (page && to - page.from <= width * tall * 0.985) page.to = to;
+    else pages.push({ from, to });
+  }
+  return pages;
 }
 
 /**
@@ -494,8 +488,12 @@ export function downloadInstructionSheetPng(sheetCanvas, title) {
  */
 export function printInstructionSheetPdf(sheetCanvas, title) {
   if (!sheetCanvas) return;
-  const dataUrl = sheetCanvas.toDataURL('image/png');
-  const safeTitle = escapeXml(title || 'Origami Instruction Sheet');
+  const safeTitle = escapeXml(title || 'Origami Instruction Sheet'), page = document.createElement('canvas');
+  const pictures = pagesOfSheet(sheetCanvas).map(({ from, to }) => {
+    Object.assign(page, { width: sheetCanvas.width, height: to - from });
+    page.getContext('2d').drawImage(sheetCanvas, 0, -from);
+    return `<img src="${page.toDataURL('image/png')}" alt="${safeTitle}" />`;
+  });
   const html = `<!DOCTYPE html>
 <html>
 <head>
@@ -505,10 +503,11 @@ export function printInstructionSheetPdf(sheetCanvas, title) {
     @page { size: A4; margin: 8mm; }
     html, body { margin: 0; padding: 0; background: #fff; }
     img { width: 100%; height: auto; display: block; }
+    img + img { break-before: page; page-break-before: always; }
   </style>
 </head>
 <body>
-  <img src="${dataUrl}" alt="${safeTitle}" />
+  ${pictures.join('\n  ')}
   <script>window.onload = function(){ setTimeout(function(){ window.print(); }, 180); };<\/script>
 </body>
 </html>`;
