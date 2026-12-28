@@ -13,7 +13,7 @@ import { getPaperMaterial, applyCreaseMemoryRelief, solveInextensibleDeform } fr
 import { blowUp, blowUpInPieces } from './bag.js';
 import { fourPockets, pocketsAtRest, mouthBetween } from './pockets.js';
 import { creasesAsBent } from './creasePattern.js';
-import { pleatsOf, pleatsToCome } from './pleats.js';
+import { pleatsOf, pleatsToCome, stripsHanging } from './pleats.js';
 
 // Each face may carry `up`: the unit direction in which higher layer indices stack for
 // that face. It is +z for paper lying in the table plane and is rotated together with
@@ -8206,6 +8206,9 @@ export function pleatOn(baseState) {
   const step = { type: 'inTurn', pleats: true, foldDir: folds[0].type, folds };
   return compilePlanarStep(baseState, step).blocked ? null : step;
 }
+
+/** How many strips folded to and fro along `d` hang on the sheets `on`, among those that lie there (all by their numbers). */
+export const pleatsHangingOn = (faces, ids, on, d) => stripsHanging(faces, jointsOf(faces), ids, on, d);
 
 /** Pleated paper as it lies there open after all turns: `stepIdx` the step that opened it last, its `form`, and its sheets if it were opened otherwise. */
 function pleatsLying({ foldId, playedAt = foldId, compiled: { pleats }, postRigids }, { creases }) {

@@ -11,7 +11,7 @@
 // ============================================================================
 
 import { v3, add, sub, scale, dot, cross, norm, worldToCamera, projectPoint, splitPolygonByPlane, polyArea3D, polyCentroid, polyNormal, convexOutline } from './math3d.js';
-import { sheetsOverlap, findHeldFace } from './planarEngine.js';
+import { sheetsOverlap, findHeldFace, pleatsHangingOn } from './planarEngine.js';
 
 const HF_DEG = 180 / Math.PI;
 const hfEase = (v) => { const c = Math.max(0, Math.min(1, v)); return c * c * (3 - 2 * c); };
@@ -867,7 +867,8 @@ export function collectFlatPaperLines(faces, { limit = 64, viewSign = 0 } = {}) 
 
 /**
  * Lines alongside a pinched edge where sheets end, on top of one that goes on or hidden behind it: `off`, how far away
- * they are, and `isPleat`, whether the sheets reach from there to the edge (or else they begin there).
+ * they are, and `strips`, how many of them are folded to and fro between there and the edge, hanging on the sheet that
+ * goes on (0: they begin there).
  */
 function endsAlong(faces, edge) {
   const L = Math.hypot(edge.b.x - edge.a.x, edge.b.y - edge.a.y), ux = (edge.b.x - edge.a.x) / L, uy = (edge.b.y - edge.a.y) / L;
@@ -880,7 +881,10 @@ function endsAlong(faces, edge) {
       return [-out, out].map(d => faces.filter(f => hfPointInPoly(x - uy * d, y + ux * d, f.pts)));
     });
     const steps = sides.map(([near, far]) => (far.length ? Math.sign(near.length - far.length) : 0));
-    return steps[0] && steps.every(q => q === steps[0]) ? [{ a: T.a, b: T.b, off, isPleat: steps[0] > 0, sides }] : [];
+    if (!steps[0] || steps.some(q => q !== steps[0])) return [];
+    const [near, far] = [0, 1].map(side => [...new Set(sides.flatMap(q => q[side]))].map(f => faces.indexOf(f)));
+    const strips = steps[0] > 0 ? pleatsHangingOn(faces, [...new Set([...near, ...far])], far, v3(ux, uy, 0)) : 0;
+    return steps[0] < 0 || strips ? [{ a: T.a, b: T.b, off, strips, sides }] : [];
   });
 }
 
@@ -893,7 +897,7 @@ export function endsBehind(faces, sheet, edge, viewSign) {
   const L = Math.hypot(edge.b.x - edge.a.x, edge.b.y - edge.a.y), ends = endsAlong(faces, edge).filter(({ sides }) => sides.every(q => q.every(list => list.some(f => sheet.includes(f)))));
   if (!ends.length) return [];
   const seen = collectFlatPaperLines(faces, { viewSign }).filter(({ a, b }) => Math.hypot(b.x - a.x, b.y - a.y) > L * 0.4);
-  return ends.filter(T => !seen.some(o => isSameLine(o, T))).map(({ a, b, off, isPleat }) => ({ a, b, interior: true, off, kind: isPleat ? 'pleat' : 'wrap' }));
+  return ends.filter(T => !seen.some(o => isSameLine(o, T))).map(({ a, b, off, strips }) => ({ a, b, interior: true, off, strips, kind: strips ? 'pleat' : 'wrap' }));
 }
 
 /** Do two lines (nearly) lie on each other? */
@@ -904,16 +908,16 @@ const isSameLine = (o, T) => {
 
 /** Tells whether a line is the end of a pleat that reaches up from one of these edges: to fold there makes the next one as wide. */
 export function pleatEnds(faces, edges) {
-  const ends = edges.flatMap(edge => endsAlong(faces, edge)).filter(T => T.isPleat);
+  const ends = edges.flatMap(edge => endsAlong(faces, edge)).filter(T => T.strips);
   return (line) => ends.some(T => isSameLine(line, T));
 }
 
 /**
- * Has the paper been pleated along this edge? Then all that ends there besides the `sheet` in the hand lies within one
- * strip behind it (see endsBehind), and who folds the next strip has every layer of it between the fingers.
+ * Has the paper been pleated along this edge? Then two strips or more hang there on the `sheet` in the hand, nothing
+ * else ends there, and who folds the next strip has every layer of them between the fingers.
  */
 export function isPleatedAlong(faces, sheet, edge, viewSign) {
-  const width = Math.max(0, ...endsBehind(faces, sheet, edge, viewSign).filter(T => T.kind === 'pleat').map(T => Math.abs(T.off)));
+  const width = Math.max(0, ...endsBehind(faces, sheet, edge, viewSign).filter(T => T.strips > 1).map(T => Math.abs(T.off)));
   if (!width) return false;
   const L = Math.hypot(edge.b.x - edge.a.x, edge.b.y - edge.a.y), offOf = (p) => ((p.x - edge.a.x) * (edge.a.y - edge.b.y) + (p.y - edge.a.y) * (edge.b.x - edge.a.x)) / L;
   const side = sheet.some(f => f.pts.some(p => offOf(p) > 0.02)) ? 1 : -1, reach = faces.filter(f => !sheet.includes(f)).map(f => f.pts.map(p => offOf(p) * side));

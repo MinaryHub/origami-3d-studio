@@ -27,7 +27,7 @@ function stripsAcross(d, sheets, seams) {
   }
   // One after the other they have to make a chain …
   const ends = [...bodies.keys()].filter(r => links.get(r).size === 1), chain = [], lines = [];
-  if (bodies.size < 3 || ends.length !== 2) return null;
+  if (bodies.size < 2 || ends.length !== 2) return null;
   for (let at = ends[0], last = null; at !== undefined;) {
     chain.push({ sheets: bodies.get(at) });
     const next = [...links.get(at).keys()].filter(r => r !== last);
@@ -59,20 +59,38 @@ function stripsAcross(d, sheets, seams) {
   return strips.every(Boolean) ? { d, q, strips } : null;
 }
 
+/** Where flat sheets hang together, and whether they are folded there: `joints` tells for each its neighbours (see jointsOf). */
+function seamsAmong(sheets, joints) {
+  const isOver = sheets.map(f => frontOfSheet(f).n.z < 0), seams = [];
+  joints.forEach((runs, i) => runs.forEach((list, j) => {
+    if (j > i) for (const s of list) if (s.len > 1e-3) seams.push({ i, j, ...s, isFold: isOver[i] !== isOver[j] });
+  }));
+  return seams;
+}
+
+/**
+ * Of all the sheets of a paper some lie together there (`ids`, their numbers): how many strips hang on the end of the
+ * one that goes on (`on`, likewise), folded to and fro along `d`? None (0) if they lie there in any other way.
+ */
+export function stripsHanging(sheets, joints, ids, on, d) {
+  const at = new Map(ids.map((i, k) => [i, k])), own = ids.map(i => sheets[i]);
+  const found = stripsAcross(d, own, seamsAmong(own, ids.map(i => new Map([...joints[i]].flatMap(([j, list]) => (at.has(j) ? [[at.get(j), list]] : []))))));
+  if (!found) return 0;
+  const { strips } = found, isOn = (s) => on.every(i => s.sheets.includes(at.get(i)));
+  return isOn(strips[0]) || isOn(strips[strips.length - 1]) ? strips.length - 1 : 0;
+}
+
 /** The strips of a flat paper folded to and fro (see stripsAcross), whichever way its pleats run, or null. */
 function pleatedIn(sheets, findJoints) {
   if (sheets.length < 3 || sheets.some(f => f.pts.some(p => Math.abs(p.z || 0) > 1e-3))) return null;
-  const isOver = sheets.map(f => frontOfSheet(f).n.z < 0), seams = [], tried = [];
-  findJoints(sheets).forEach((runs, i) => runs.forEach((list, j) => {
-    if (j > i) for (const s of list) if (s.len > 1e-3) seams.push({ i, j, ...s, isFold: isOver[i] !== isOver[j] });
-  }));
+  const seams = seamsAmong(sheets, findJoints(sheets)), tried = [];
   for (const { a, b } of seams.filter(s => s.isFold).sort((s, t) => t.len - s.len)) {
     let d = norm(sub(b, a));
     if (d.y < -0.02 || (d.y <= 0.02 && d.x < 0)) d = scale(d, -1); // (away from who sits there, or to the right)
     if (tried.some(t => Math.abs(cross(t, d).z) < 0.02)) continue;
     tried.push(d);
     const found = stripsAcross(d, sheets, seams);
-    if (found) return found;
+    if (found?.strips.length > 2) return found;
   }
   return null;
 }

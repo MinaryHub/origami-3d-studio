@@ -6386,6 +6386,11 @@ console.log('\n=== 78. Pleating by hand: the next strip becomes as wide as the l
   // Paper that lies double goes on twice behind the strips: then it is for the hand to say how many sheets it takes
   assert(!isPleated(made([fold(0, { side: 1 }), over, fold(-0.75), over, fold(-0.5), over])), '78c: a second sheet that goes on is no strip');
 
+  // The pocket of a water bomb base over the triangle that is done already: they end at the same edge, but none is a strip
+  const bomb = made([fold(0, { side: 1 }), fold(0, { type: 'squash', p1: [0, 1], p2: [0, -2], side: 1, layerScope: 'top', targetLayer: 0.5, seedPoint: [0.84, -0.5], heldUV: [0.985, 0.75], heldWith: [[0.5, 0.25]], onHinge: true }), over]);
+  const rim = { a: v3(1, -1, 0), b: v3(1, 0, 0) }, pocket = sheetAndCovers(bomb, listSheetsAt(bomb, v3(0.99, -0.4, 0), 1)[0].face).sheet.map(i => bomb[i]);
+  assert(bomb.length === 5 && !endsBehind(bomb, pocket, rim, 1).length && !isPleatedAlong(bomb, pocket, rim, 1), `78c: the pocket of a water bomb base folds by itself (${bomb.length})`);
+
   // Nearly in the middle of the paper it is the last strip that counts, not the middle
   const width = 0.2828, near = [fold(-1 + width), over, fold(-1 + 2 * width), over, fold(-1 + 3 * width), over], { edge, pt, sheet } = lowest(made(near), 1);
   const all = computeHandAlignTargets(pt, [edge], [middleLineAlong(edge, v3(0, (pt.y + 1) / 2, 0), 2), ...endsBehind(made(near), sheet, edge, 1)]);
