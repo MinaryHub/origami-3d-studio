@@ -1595,17 +1595,15 @@ export const HAND_HOME_PITCH = -0.4;
 /**
  * Where the sheet comes to rest after it was turned. A sideways flick turns it over. A flat
  * sheet cannot balance on its edge: it drops back, or over once it was turned far enough.
- * A model with standing parts stays exactly as held, unless it was only nudged, and so does the view of
- * somebody who looked at the sheet from elsewhere before, as long as there is something to see of it.
+ * A model with standing parts stays exactly as held, unless it was only nudged.
  * vx is in px/ms. Returns { yaw, pitch, flipped } or null.
  */
-export function resolveTurnRelease({ yaw, pitch, startYaw, startPitch = HAND_HOME_PITCH, vx, vy, dx, flat = false }) {
+export function resolveTurnRelease({ yaw, pitch, startYaw, vx, vy, dx, flat = false }) {
   const face = Math.round(startYaw / Math.PI);
   if (Math.abs(vx) > 0.75 && Math.abs(vx) > Math.abs(vy) * 1.4 && Math.abs(dx) > 40) {
     return { yaw: (face + (vx > 0 ? -1 : 1)) * Math.PI, pitch: HAND_HOME_PITCH, flipped: true };
   }
-  const elsewhere = Math.hypot(startYaw - face * Math.PI, startPitch - HAND_HOME_PITCH) > 0.2;
-  if (flat && !(elsewhere && Math.abs(Math.cos(yaw) * Math.cos(pitch)) > 0.5)) {
+  if (flat) {
     const turned = yaw - face * Math.PI;
     const over = Math.abs(turned) > 0.9 ? Math.max(1, Math.round(Math.abs(turned) / Math.PI)) * Math.sign(turned) : 0;
     return { yaw: (face + over) * Math.PI, pitch: HAND_HOME_PITCH, flipped: over % 2 !== 0 };
@@ -1730,11 +1728,38 @@ export function settleSpin(spin, sides = []) {
   return best ? best.to : spin;
 }
 
+/** How far (radians) a drag of one px turns what is being looked at. */
+export const LOOK_TURN = 0.0085;
+const DESK_LOWEST = 0.15; // (the head stays above the table)
+
+/**
+ * A piece on the desk is looked at from all sides: `round`: how far it has been turned there, `up`: how high the eye is over the
+ * desk (a right angle: straight above it), `lean`: how far the head is put to one side. `half` is odd where it is seen from its back.
+ */
+export function deskLookOf({ yaw, pitch, spin = 0 }) {
+  const half = Math.round(yaw / Math.PI), side = half % 2 ? -1 : 1, lean = yaw - half * Math.PI, cp = Math.cos(pitch);
+  return { half, side, lean, up: Math.asin(Math.max(-1, Math.min(1, cp * Math.cos(lean)))), round: spin - side * Math.atan2(cp * Math.sin(lean), Math.max(1e-6, -Math.sin(pitch))) };
+}
+
+/** The view that belongs to such a look: { yaw, pitch, spin }. */
+export function viewOfLook({ half, side, lean, up, round }) {
+  const pitch = -Math.acos(Math.min(1, Math.sin(up) / Math.cos(lean)));
+  return { yaw: half * Math.PI + lean, pitch, spin: round + side * Math.atan2(Math.cos(pitch) * Math.sin(lean), Math.max(1e-6, -Math.sin(pitch))) };
+}
+
+/** The hand goes on by (dx, dy) px: what is near the eye follows it sideways, up and down the head goes; and soon it is held straight. */
+export function lookOn(look, dx, dy) {
+  return {
+    ...look, lean: Math.abs(look.lean) < 1e-3 ? 0 : look.lean * Math.exp(-Math.hypot(dx, dy) / 60),
+    round: look.round + look.side * dx * LOOK_TURN, up: Math.max(DESK_LOWEST, Math.min(Math.PI / 2, look.up + dy * LOOK_TURN)),
+  };
+}
+
 /** 1 when looking straight at the sheet on the desk, fading to 0 as it is lifted edge-on. */
 export function deskVisibility(cam) {
   const to = turnFlat(sub(cam.eye, cam.target), cam.spin), far = Math.hypot(to.x, to.y, to.z) || 1;
   // (from the chair, however low the head goes there; but not from the sides of a sheet held up)
-  const c = Math.abs(to.z) / far + Math.max(0, -to.y / far) * Math.max(0, 0.6 - Math.abs(to.x) / far);
+  const c = Math.abs(to.z) / far + Math.max(0, -to.y / far) * Math.max(0, 0.7 - Math.abs(to.x) / far);
   const t = Math.max(0, Math.min(1, (c - 0.6) / 0.22));
   return t * t * (3 - 2 * t);
 }

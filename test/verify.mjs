@@ -35,7 +35,7 @@ import {
   trackHandRest, thirdLineAlong, middlesAlong, cornerHalves, slantLandings, mirrorLines, halvingSpots, landingsOnMiddle, halfBeside, twinCreases, slideReach, swingUnderHand,
   layOnTable, twinsOnSheet, hingeOfArc, endUnderHand, withoutDrift, wayOfCorner, askewOfSwing, widthAt,
   trackStillness, thinkAgain, HAND_AGAIN_MS, asksWhereStill, standsAbove, HAND_BACK_REST_MS, HAND_BACK_STAY_MS, HAND_BACK_STOP_MS, HAND_BACK_SURE_MS, HAND_BACK_STAND_MS, HAND_STAND_MS, wholeEdgeLandings, showsBeside,
-  paperAngleAt, goesOnBehind, pushOver, tookAim, restsOnDesk, carryInWords, headsHome,
+  paperAngleAt, goesOnBehind, pushOver, tookAim, restsOnDesk, deskLookOf, viewOfLook, lookOn, carryInWords, headsHome,
 } from '../src/handFold.js';
 import { UI_STRINGS } from '../src/i18n.js';
 
@@ -5793,13 +5793,26 @@ console.log('\nTest Group 66: What the Hand Means, Read From Where and How It Pu
   const steps = [ears, fold([-2, 0.7], [2, 0.7])], now = compilePlanarTimeline(square, steps);
   assert(foldedLast(square, steps, 0, now) === null, '66e: a pair is not folded last by halves');
 
-  // From the chair a flat sheet drops back to the desk. Who looked at it from elsewhere goes on from where they like
+  // From the chair a flat sheet drops back to the desk
   const turn = (o) => resolveTurnRelease({ yaw: 0.6, pitch: -0.7, startYaw: 0, vx: 0, vy: 0, dx: 60, flat: true, ...o });
   assert(turn()?.pitch === HAND_HOME_PITCH && turn().yaw === 0, '66f: turned in the hands it drops back');
-  assert(turn({ startYaw: 0.38, startPitch: -0.66 }) === null, '66f: looked at from the side, it is seen from where the hand left it');
-  assert(turn({ startYaw: 0.38, startPitch: -0.66, yaw: 0.1, pitch: -0.45 })?.yaw === 0, '66f: near the desk view it goes there');
-  assert(turn({ startYaw: 0.38, startPitch: -0.66, yaw: 1.4 }) !== null, '66f: nobody looks at the sheet edge-on');
-  assert(turn({ startYaw: 0.38, startPitch: -0.66, vx: 1.2 })?.flipped === true, '66f: a flick turns it over from there as well');
+  assert(turn({ vx: 1.2 })?.flipped === true, '66f: a flick turns it over');
+
+  // Who looks at it from the side goes round it as if it stood on a turntable: what is near the eye follows the hand, and the desk is level soon
+  const eyeOf = ({ yaw, pitch, spin }) => { const cam = buildCamera(yaw, pitch, 4, v3(0, 0, 0), 0, spin); return { at: norm(cam.eye), right: cam.right }; };
+  for (const view of [{ yaw: 0, pitch: -0.86, spin: -0.5 }, { yaw: 0.38, pitch: -0.66, spin: 0 }, { yaw: 0.38, pitch: -1.2, spin: 2 }, { yaw: 0, pitch: 0, spin: 0.3 }, { yaw: Math.PI, pitch: -0.86, spin: 0.5 }, { yaw: Math.PI - 0.3, pitch: -0.7, spin: 1 }]) {
+    const look = deskLookOf(view), same = viewOfLook(look), name = JSON.stringify(view), isBack = Math.cos(view.yaw) < 0;
+    assert(dist(eyeOf(view).at, eyeOf(same).at) < 1e-6 && dist(eyeOf(view).right, eyeOf(same).right) < 1e-6, `66f: a look at the desk is the view it was taken from (${name})`);
+    let on = look;
+    for (let k = 0; k < 40; k++) on = lookOn(on, 5, 0);
+    const [was, is] = [look, on].map(q => eyeOf(viewOfLook(q)));
+    assert(Math.abs(was.at.z - is.at.z) < 1e-6 && Math.abs(is.right.z) < 0.02, `66f: … to the side the head stays as high, and the desk is level (${name}: ${is.right.z})`);
+    // The spot of the paper nearest to the eye before: where is it seen now?
+    const spot = v3(was.at.x, was.at.y, 0);
+    if (view.pitch < -0.1) assert(dot(spot, is.right) > 0.3 && (isBack ? is.at.z < 0 : is.at.z > 0), `66f: … and the near side goes where the hand goes (${name}: ${dot(spot, is.right).toFixed(2)})`);
+    const [low, high] = [-900, 900].map(dy => eyeOf(viewOfLook(lookOn(look, 0, dy))).at);
+    assert(Math.abs(low.z) > 0.1 && Math.abs(low.z) < 0.2 && Math.abs(high.z) > 0.999 && low.z * high.z > 0, `66f: … up to a look from right above, down to the table, never through it (${name})`);
+  }
   console.log('  [OK] Pushes, pulls, pairs and the way one looks at the paper are taken as meant');
 }
 

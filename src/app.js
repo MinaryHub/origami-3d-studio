@@ -39,7 +39,7 @@ import {
   HAND_HOME_PITCH, findPaperEdgeGrab, restingEdgeGrab, coverTest, showsBeside, paperAngleAt, goesOnBehind, collectFlatPaperLines, endsBehind, pleatEnds, isPleatedAlong, computeHandAlignTargets, edgesMeetingAt, marksAcross, materialPointAt,
   materialUVOnFace, mirroredSpot, shapeBetween, sampleMaterialPath, projectHandPath, closestOnHandPath, handPathSag, resolveHingeRelease, trackStillness, thinkAgain, asksWhereStill, standsAbove, staysUp, HAND_STAND_MS, HAND_BACK_REST_MS, HAND_BACK_STOP_MS, HAND_BACK_STAND_MS, shareOfSwing, trackCarry, carriesOver,
   snapStandingAngle, snapDoubt, cleanPullTolerance, createCreaseRub, advanceCreaseRub, rubbedSpans, isRubMotion, resolveTurnRelease, flickOver, letGoOnTheWay, pushOver, tookAim,
-  deskVisibility, restsOnDesk, paperOutlineAngles, settleSpin, landingsAhead, layOnTable, trackHandRest, middlesAlong, halvingSpots, landingsOnMiddle, halfBeside,
+  deskVisibility, restsOnDesk, LOOK_TURN, deskLookOf, viewOfLook, lookOn, paperOutlineAngles, settleSpin, landingsAhead, layOnTable, trackHandRest, middlesAlong, halvingSpots, landingsOnMiddle, halfBeside,
   handAngleBetween, askewOfSwing, widthAt, ridgeOnPaper, middleLineAlong, thirdLineAlong, cornerHalves, wholeEdgeLandings, slantLandings, twinCreases, twinsOnSheet, sampleHandFrames, trackSpotPath, pickCarryCorner, carryInWords, wayOfCorner,
   outwardPath, carriedFraction, trackHandSwing, withoutDrift, swingRouteGap, swingUnderHand, endUnderHand, readFlapPull, trackFlapOpening, HAND_OPEN_REST_MS, headsHome, hingeOfArc, liesAlike, pullsOffPaper, isDrawnAside, pullsTipAside, takesHingeAlong, isWithinPile, slideReach,
 } from './handFold.js';
@@ -66,6 +66,7 @@ export function initOrigamiStudio() {
     showCP: true,
     askedForCP: false, // switched on by hand: shown even where it covers some paper
     autoOrbit: false,
+    isHeldUp: false, // looked at in the air, not lying on the desk
     themePref: getSavedThemePref(), // 'auto' | 'light' | 'dark'
     isDark: false,
     sheetOpen: false,
@@ -1936,7 +1937,9 @@ export function initOrigamiStudio() {
   let fanWait = null; // the pointer rests on stacked paper: its handles spread out in a moment
   let fanHintDue = false, pileHintShown = false, fanHintShown = false, slideHintShown = false, wayHintShown = false, flickHintShown = false;
   const stepVeils = new WeakMap();
-  let handTurn = null; // the sheet is being turned in the hands
+  let handTurn = null; // the sheet is being turned in the hands (`looks`: only to look at it from all sides)
+  let looking = null, gliding = null; // where the eye is while a hand looks around, and what is left of its push: see lookAround()
+  let toldLook = false; // the hint speaks of looking around
   let handTrail = []; // where the hand has been since it came down a moment ago
   let deskBlend = 0; // 0..1 cross-fade between the open studio floor and the folding desk
 
@@ -3688,6 +3691,8 @@ export function initOrigamiStudio() {
   /** How close to a corner or an edge (px) does a pinch still take it? */
   function handGrabReach() {
     const span = getPaperScreenSpan();
+    // (who looks around takes hold of the paper anywhere to turn it: only right at its tips is it folded, with the mouse at its rims, too)
+    if (isLookedAt()) return withFinger() ? { corner: Math.min(22, span * 0.16), edge: 0 } : { corner: Math.min(14, span * 0.1), edge: Math.min(7, span * 0.05) };
     return withFinger()
       ? { corner: Math.min(36, span * 0.26), edge: Math.min(28, span * 0.2) }
       : { corner: Math.min(26, span * 0.2), edge: Math.min(18, span * 0.14) };
@@ -8816,7 +8821,7 @@ export function initOrigamiStudio() {
         state.pleat = null;
         playPleats({ ...form, open: howOpen(form, shape) }, shape);
         gestureMode = 'orbit';
-        handTurn = { startYaw: state.camera.yaw, startPitch: state.camera.pitch, vx: 0, vy: 0, at: handAt };
+        handTurn = turnFromHere();
         return;
       }
       held.side ||= held.open > PLEAT_WAYS[form.as][1] - 0.05 ? -Math.sign(along) : Math.sign(along);
@@ -9363,6 +9368,7 @@ export function initOrigamiStudio() {
     }
 
     dragMoved = false;
+    looking = gliding = null;
     dragStartX = dragLastX = x;
     dragStartY = dragLastY = y;
     pressedAt = handAt;
@@ -9376,6 +9382,14 @@ export function initOrigamiStudio() {
 
     if (state.mode === 'free') {
       dismissCoachMark();
+      // What turns by itself is stopped by the hand that touches it, and is turned by it from there on
+      if (state.autoOrbit) {
+        keepLooking();
+        gestureMode = 'orbit';
+        handTurn = turnFromHere();
+        canvas.style.cursor = 'grabbing';
+        return;
+      }
     }
 
     // Following along: the paper that moves in this step goes with the hand
@@ -9445,9 +9459,10 @@ export function initOrigamiStudio() {
       }
       closeSheetFan();
       gestureMode = 'orbit';
-      handTurn = { startYaw: state.camera.yaw, startPitch: state.camera.pitch, vx: 0, vy: 0, at: handAt };
+      handTurn = turnFromHere();
       // (A finger that only rests on the paper holds it, it does not open anything)
-      if (pickFrontMostFaceAt(x, y)) canvas.style.cursor = 'move';
+      if (handTurn.looks) canvas.style.cursor = 'grabbing';
+      else if (pickFrontMostFaceAt(x, y)) canvas.style.cursor = 'move';
       else {
         handTurn.beside = canTurnFromBeside();
         if (handTurn.beside) canvas.style.cursor = 'grabbing';
@@ -10003,7 +10018,11 @@ export function initOrigamiStudio() {
     // 3. Camera Orbit drag
     if (gestureMode === 'orbit' && activePointers.size === 1) {
       const far = Math.hypot(x - dragStartX, y - dragStartY);
-      if (handTurn && !dragMoved) {
+      if (handTurn?.looks && !dragMoved) {
+        if (far < (e.pointerType === 'mouse' ? 4 : 8)) return;
+        [dragLastX, dragLastY, handTurn.at] = [x, y, handAt];
+        dragMoved = true;
+      } else if (handTurn && !dragMoved) {
         if (far < (e.pointerType === 'mouse' ? 8 : 12)) return; // too little to tell what the hand is up to
         if (handTurn.beside && startMatTurn(dragStartX, dragStartY, x, y, w, h)) {
           handTurn = null;
@@ -10033,9 +10052,8 @@ export function initOrigamiStudio() {
       const dy = y - dragLastY;
       if (far > 6) dragMoved = true;
       if (dragMoved) {
-        state.camera.yaw -= dx * 0.0085;
-        state.camera.pitch = Math.max(-1.42, Math.min(1.42, state.camera.pitch + dy * 0.0085));
-        leaveCamPreset();
+        lookAround(dx, dy);
+        if (handTurn?.looks) keepLooking(); else leaveCamPreset();
       }
       if (handTurn) {
         const ms = Math.max(4, handAt - handTurn.at);
@@ -10081,7 +10099,7 @@ export function initOrigamiStudio() {
         state.hoverEdge = grab?.edge && !onRidge && !onHandle ? describeHoverEdge(grab) : null;
         const onPaper = !!pickFrontMostFaceAt(x, y);
         state.turnHint = grab || onRidge || onHandle || onPaper ? null : turnHintAt(x, y, w, h);
-        canvas.style.cursor = onHandle || grab ? 'grab' : onRidge ? 'pointer' : onPaper ? 'move' : state.turnHint ? 'grab' : '';
+        canvas.style.cursor = onHandle || grab ? 'grab' : onRidge ? 'pointer' : isLookedAt() ? 'grab' : onPaper ? 'move' : state.turnHint ? 'grab' : '';
         if (had !== !!grab) updateFreeBanner();
       }); else if (lineCapable && !state.pickP2) {
         if (isSmartMode() && !state.pickP1) {
@@ -10309,6 +10327,7 @@ export function initOrigamiStudio() {
   /** The turned sheet lies down on the desk, on this side or on the other. */
   function comeToRest({ yaw, pitch, flipped }) {
     state.targetCamera = { yaw, pitch, distance: state.camera.distance };
+    state.isHeldUp = false;
     state.activeCamPreset = Math.round(yaw / Math.PI) % 2 === 0 ? 'front' : 'back';
     syncCamButtons();
     if (!flipped) return;
@@ -10674,13 +10693,33 @@ export function initOrigamiStudio() {
       canvas.style.cursor = '';
       if (dragMoved) {
         if (activePointers.size === 0) gestureMode = 'none';
-        const stale = handAt - turn.at > 90, flick = flickOver(handTrail, handAt) || pushOver(handTrail, handAt);
+        const stale = handAt - turn.at > 90;
+        if (turn.looks) {
+          const { vx, vy } = turn, much = Math.hypot(vx, vy), most = Math.min(1, 1.6 / Math.max(1e-6, much)), { yaw, spin } = state.camera;
+          if (!stale && much > 0.1) gliding = { vx: vx * most, vy: vy * most };
+          else if (!isLookedAt() && Math.cos(yaw) > 0) { // nearly as it lay before the hands: there it lies down again
+            Object.assign(state, { spinRest: settleSpin(spin, paperOutlineAngles(state.compiledPlanar?.finalState?.faces)), walked: null });
+            comeToRest({ yaw: Math.round(yaw / Math.PI) * Math.PI, pitch: HAND_HOME_PITCH, flipped: false });
+          }
+          noteTip('look', true);
+          tellWayBack();
+          updateFreeBanner();
+          return;
+        }
+        const flick = flickOver(handTrail, handAt) || pushOver(handTrail, handAt), isFlat = isFlatNow();
         const rest = resolveTurnRelease({
-          yaw: state.camera.yaw, pitch: state.camera.pitch, startYaw: turn.startYaw, startPitch: turn.startPitch,
+          yaw: state.camera.yaw, pitch: state.camera.pitch, startYaw: turn.startYaw,
           vx: flick || (stale ? 0 : turn.vx), vy: flick || stale ? 0 : turn.vy, dx: flick ? sweptBy() : x - dragStartX,
-          flat: (state.compiledPlanar?.finalState?.faces || []).every(f => f.pts.every(p => Math.abs(p.z || 0) < 0.04)),
+          flat: isFlat,
         });
+        // (turned over it lies as it lay before, however far the push had turned it on the desk)
+        if (rest?.flipped && looking && !looking.isUp) Object.assign(state, { spinRest: state.walked?.from ?? state.spinRest, walked: null });
         if (rest) comeToRest(rest);
+        else if (isLookedAt()) keepLooking();
+        if (rest && !rest.flipped && isFlat && isToTell('look') && Math.abs(y - dragStartY) > 60) {
+          noteTip('look');
+          showToast(t('toastLookAround'), 3600);
+        }
         return;
       }
     }
@@ -10696,6 +10735,8 @@ export function initOrigamiStudio() {
       }
       return;
     }
+
+    if (gestureMode === 'orbit' && dragMoved && isLookedAt()) keepLooking();
 
     // Mobile double-tap on empty space (outside Line mode) resets camera smoothly
     const wasTap = gestureMode === 'orbit' && !dragMoved && (e.button === 0 || e.pointerType === 'touch');
@@ -12065,6 +12106,7 @@ export function initOrigamiStudio() {
       return;
     }
     banner.style.display = 'flex';
+    toldLook = isLookedAt();
     banner.classList.toggle('has-help', isHandMode() && !state.dragFoldActive && !state.sheetFan && !state.creaseRub && !state.playing);
     const canUnfold = (state.compiledPlanar?.activeFoldCount || 0) > 0;
     if (state.pull3DActive) {
@@ -12090,8 +12132,12 @@ export function initOrigamiStudio() {
         sayHint(t('bannerHandRubbing'));
       } else if (!state.playing && shownSteps() < state.freeSteps.length) {
         sayHint(t('bannerLookingBack', shownSteps(), state.freeSteps.length - shownSteps()));
+      } else if (toldLook && state.autoOrbit) {
+        sayHint(t('bannerSpinning'));
       } else if (shapingStep()) {
         sayHint(t('bannerHandShaped'));
+      } else if (toldLook) {
+        sayHint(t('bannerLookAround'));
       } else if (state.paperPhysics && state.unpressedSpringback?.isTold && !state.playing) {
         sayHint(t('bannerHandRubHint'));
       } else if (state.freeMirror) {
@@ -12225,6 +12271,7 @@ export function initOrigamiStudio() {
       if (btn) btn.classList.toggle('active', !state.autoOrbit && state.activeCamPreset === k);
     }
     if ($('cam-spin')) $('cam-spin').classList.toggle('active', state.autoOrbit);
+    if (toldLook !== isLookedAt()) updateFreeBanner();
   }
 
   /** The step the screen speaks of: in one's own work the last one made, in a lesson the one to come. */
@@ -12769,6 +12816,60 @@ export function initOrigamiStudio() {
     syncCamButtons();
   }
 
+  /** Looked at from all sides: that is what the button "3D" stands for. */
+  function keepLooking() {
+    if (!state.autoOrbit && state.activeCamPreset === '3d') return;
+    Object.assign(state, { autoOrbit: false, activeCamPreset: '3d' });
+    syncCamButtons();
+  }
+
+  /** Is the paper looked at from elsewhere than straight before the hands? Then a drag goes on looking around, and nothing turns it over. */
+  function isLookedAt() {
+    if (state.mode !== 'free') return false;
+    const { yaw, pitch } = state.targetCamera || state.camera;
+    return state.autoOrbit || Math.hypot(yaw - Math.round(yaw / Math.PI) * Math.PI, pitch - HAND_HOME_PITCH) > 0.2;
+  }
+
+  /** A hand comes down on the paper, or beside it, that is not going to fold. */
+  function turnFromHere() {
+    return { startYaw: state.camera.yaw, vx: 0, vy: 0, at: handAt, looks: isLookedAt() };
+  }
+
+  function isFlatNow() {
+    return (state.compiledPlanar?.finalState?.faces || []).every(f => f.pts.every(p => Math.abs(p.z || 0) < 0.04));
+  }
+
+  /**
+   * The hand looks around by (dx, dy) px. What lies on the desk goes round there while the head goes up or down; what would not stand
+   * on it is held up before the eye, and so is a flat sheet that is only lifted for a moment.
+   */
+  function lookAround(dx, dy) {
+    const { camera } = state;
+    if (!looking) {
+      if (state.mode === 'free' && !onTheDesk().rests) state.isHeldUp = true;
+      const isPeek = handTurn && !handTurn.looks && isFlatNow();
+      looking = !isPeek && camera.pitch <= 0.02 && liesBeforeHands() ? deskLookOf(camera) : { isUp: true };
+    }
+    if (looking.isUp) {
+      camera.yaw -= dx * LOOK_TURN;
+      camera.pitch = Math.max(-1.42, Math.min(1.42, camera.pitch + dy * LOOK_TURN));
+      return;
+    }
+    looking = lookOn(looking, dx, dy);
+    const { yaw, pitch, spin } = viewOfLook(looking), { walked, spinRest } = state;
+    Object.assign(camera, { yaw, pitch });
+    setSpin(spin);
+    Object.assign(state, { spinRest: spin, walked: { from: walked?.to === spinRest ? walked.from : spinRest, to: spin } });
+  }
+
+  /** A push keeps it turning for a moment after the hand has let go. */
+  function glideOn(dt) {
+    const { vx, vy } = gliding, k = Math.exp(-dt * 5);
+    if (state.targetCamera || activePointers.size || !isLookedAt() || Math.hypot(vx, vy) < 0.02) return void (gliding = null);
+    lookAround(vx * dt * 1000, vy * dt * 1000);
+    gliding = { vx: vx * k, vy: vy * k };
+  }
+
   /** The sheet lies as one of the buttons shows it again: that one lights up. */
   function findCamPreset() {
     if (state.mode !== 'free' || state.autoOrbit || state.targetCamera || state.spinRest || !showsWholePaper()) return;
@@ -12783,6 +12884,7 @@ export function initOrigamiStudio() {
     state.lookAt = null;
     state.userZoomScale = 1;
     if (turned) return;
+    state.isHeldUp = false;
     state.spinRest = 0;
     state.camera.spin = Math.atan2(Math.sin(state.camera.spin), Math.cos(state.camera.spin));
   }
@@ -12888,7 +12990,7 @@ export function initOrigamiStudio() {
 
   /** Seen from its front or its back, not from the side: then it lies on the desk before the hands. */
   function liesBeforeHands() {
-    return state.mode === 'free' && !!lastCam && deskVisibility(lastCam) > 0.5;
+    return state.mode === 'free' && !state.isHeldUp && !!lastCam && deskVisibility(lastCam) > 0.5;
   }
 
   // Two fingers on the sheet, or one beside it: they slide it, turn it and bring it closer.
@@ -12918,8 +13020,7 @@ export function initOrigamiStudio() {
       if (!mv.moves && !mv.zooms && Math.hypot(x - mv.x, y - mv.y) < 5) return;
       mv.moves = true;
       if (mv.zooms) zoomAt(x, y, (mv.zoom * mv.dist) / dist, w, h);
-      state.camera.yaw -= (x - mv.x) * 0.008;
-      state.camera.pitch = Math.max(-1.42, Math.min(1.42, state.camera.pitch + (y - mv.y) * 0.008));
+      lookAround(x - mv.x, y - mv.y);
       mv.x = x;
       mv.y = y;
       state.autoOrbit = false;
@@ -12949,8 +13050,7 @@ export function initOrigamiStudio() {
 
   /** A flat sheet lying straight before the hands can be turned from the desk beside it. */
   function canTurnFromBeside() {
-    const flat = (state.compiledPlanar?.finalState?.faces || []).every(f => f.pts.every(p => Math.abs(p.z || 0) < 0.04));
-    return flat && liesBeforeHands() && deskVisibility(lastCam) > 0.95;
+    return isFlatNow() && !isLookedAt() && liesBeforeHands() && deskVisibility(lastCam) > 0.95;
   }
 
   /** A mouse close beside the sheet is told that it can turn it from there. */
@@ -13459,13 +13559,14 @@ export function initOrigamiStudio() {
 
     if (laterFolds && !isPaperInHand()) settleLaterFolds();
     stepStageShift(dt, now);
-    deskBlend += ((isAtDesk() ? 1 : 0) - deskBlend) * (1 - Math.exp(-dt * 9));
+    deskBlend += ((isAtDesk() && !(state.mode === 'free' && state.isHeldUp) ? 1 : 0) - deskBlend) * (1 - Math.exp(-dt * 9));
 
     // Smooth camera transitions & continuous auto-framing around the paper's true 3D center
     const handsOnPaper = state.practice.pull || state.creaseRub || handPending || sheetMove || state.mouth?.held || state.pleat?.held;
     if (!state.dragFoldActive && !state.angleScrubActive && !state.pull3DActive && !handsOnPaper) {
       const bounds = getCurrentPaperBounds(), step = practiceEyeRest() || studioEyeRest(bounds);
       const rest = step?.at || eyeRest(bounds);
+      if (gliding) glideOn(dt);
       stepSpin(dt);
       state.camera.zoom += (1 / Math.min(1, state.userZoomScale) - state.camera.zoom) * (1 - Math.exp(-dt * 8));
       if (state.targetCamera) {
@@ -14419,11 +14520,12 @@ export function initOrigamiStudio() {
   }
 
   // Camera presets (always re-center & auto-frame the current paper!)
-  function applyCameraPreset(yaw, pitch, presetKey = '', walk = 0) {
+  function applyCameraPreset(yaw, pitch, presetKey = '', walk = 0, isHeldUp = false) {
     state.autoOrbit = false;
     state.activeCamPreset = presetKey;
     const isStraight = presetKey === 'front' || (presetKey === 'back' && isViewingBackSide()); // pressed for the side in view: lay it straight
     resetLook(!isStraight);
+    state.isHeldUp = isHeldUp; // (before the eye, not on the desk)
     // `walk`: that far around the desk (back again with the next button, unless the sheet was turned by hand since then)
     const { walked, spinRest } = state, own = !isStraight && walked?.to === spinRest ? walked.from : spinRest;
     state.walked = walk ? { from: own, to: own + walk } : null;
@@ -14445,7 +14547,9 @@ export function initOrigamiStudio() {
   }
   /** From the side, to see how high it stands. Paper on the desk: the head goes down to the right of the chair, not around to the far side. */
   function lookAcross() {
-    applyCameraPreset(...(isAtDesk() ? [(isViewingBackSide() ? Math.PI : 0) + 0.38, -0.66] : [0.52, 0.38]), '3d');
+    const isBack = isViewingBackSide();
+    if (state.mode === 'free') applyCameraPreset(...(onTheDesk().rests ? [isBack ? Math.PI : 0, -0.86, '3d', isBack ? 0.5 : -0.5] : [0.52, 0.38, '3d', 0, true]));
+    else applyCameraPreset(...(isAtDesk() ? [(isBack ? Math.PI : 0) + 0.38, -0.66] : [0.52, 0.38]), '3d');
   }
   /** What lies on the desk is seen as from there: from the side with the head low, or from straight above. */
   function onTheDesk() {
@@ -14453,10 +14557,12 @@ export function initOrigamiStudio() {
     return lies?.rests ? lies : { rests: false, tall: 0 };
   }
   function lookFromTheSide() {
-    applyCameraPreset(...(onTheDesk().rests ? [0.0, -1.12, 'side', -Math.PI / 2] : [1.48, 0.22, 'side']));
+    const { rests, tall } = onTheDesk();
+    applyCameraPreset(...(rests ? [0.0, tall > 0.15 ? -1.3 : -1.12, 'side', -Math.PI / 2] : [1.48, 0.22, 'side', 0, true]));
   }
   function lookFromAbove() {
-    applyCameraPreset(0.0, onTheDesk().rests ? 0.0 : 1.32, 'top');
+    const { rests } = onTheDesk();
+    applyCameraPreset(0.0, rests ? 0.0 : 1.32, 'top', 0, !rests);
   }
   $('cam-3d').addEventListener('click', lookAcross);
   const deskPitchOr = (pitch) => (isAtDesk() ? HAND_HOME_PITCH : pitch);
@@ -14470,6 +14576,7 @@ export function initOrigamiStudio() {
     // A box is turned on the desk; what is drawn upright, or has a back to show, turns before the eye
     state.onTurntable = onTheDesk().tall > 0.15;
     if (state.onTurntable) applyCameraPreset(0.0, Math.max(-1.05, Math.min(-0.85, state.camera.pitch)));
+    else state.isHeldUp = true;
     state.autoOrbit = true;
     syncCamButtons();
   });
