@@ -2790,6 +2790,8 @@ function drawPaper(ctx, width, height, cam, frameData, options) {
   //     A face lying wholly on the camera side of z = 0 can never be hidden by a face
   //     lying in z = 0, so drawing all resting paper first, then a physically projected
   //     soft shadow of the lifted flaps, then the lifted flaps keeps depth order exact.
+  //     (What comes after a lifted sheet may lie on it, however low it is itself, such as a piece near the
+  //     ridge of paper that is nearly down: it stays behind it in the order, or the sheet below shows through.)
   const ELEV_EPS = 0.004;
   const ELEV_MIN = 0.018;
   let drawSeq = sorted;
@@ -2801,12 +2803,12 @@ function drawPaper(ctx, width, height, cam, frameData, options) {
     const resting = [];
     for (let i = 0; i < sorted.length; i++) {
       const it = sorted[i];
-      const isLifted = it.sideZMin > -ELEV_EPS && it.sideZMax > ELEV_MIN;
+      const isLifted = it.sideZMin > -ELEV_EPS && it.sideZMax > (!lifted.length ? ELEV_MIN : it.isSpine ? ELEV_EPS : 1e-5);
       if (isLifted) lifted.push(it); else resting.push(it);
     }
     restingFlat = resting.filter(it => !it.isSpine && it.sideZMax < ELEV_EPS && it.sideZMin > -ELEV_EPS);
     if (lifted.length > 0 && restingFlat.length > 0) {
-      liftedItems = lifted;
+      liftedItems = lifted.filter(it => it.sideZMax > ELEV_MIN);
       liftedSet = new Set(lifted);
       drawSeq = [...resting, { isShadowMarker: true }, ...lifted];
     }

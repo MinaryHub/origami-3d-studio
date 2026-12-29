@@ -747,7 +747,9 @@ export function initOrigamiStudio() {
       state.playPos = state.freeSteps.length;
       const bounds = getCurrentPaperBounds();
       resetLook();
+      state.activeCamPreset = 'front';
       state.targetCamera = { ...getFreeHomeView(), distance: idealDistanceForRadius(bounds.radius) };
+      if (!liesFlatAt(state.playPos)) lookAcross();
       renderPaperSwatches();
       saveFreeDraft();
       syncUI();
@@ -3176,18 +3178,10 @@ export function initOrigamiStudio() {
       ];
     }
     if (macroId === 'pocketOpen') {
-      return [{
-        type: 'pocketOpen',
-        label: 'Open Pocket', labelEn: 'Open Pocket', labelKo: '주머니 벌려 누르기',
-        techniqueEn: 'Pocket Open', techniqueKo: '주머니 벌려 누르기',
-      }];
+      return [{ ...OPEN_HAT }];
     }
     if (macroId === 'boatOpen') {
-      return [{
-        type: 'shape3d', mode: 'boatHull',
-        label: 'Pull Boat Hull', labelEn: 'Pull Boat Hull', labelKo: '3D 배 펼치기',
-        techniqueEn: '3D Pull-Out', techniqueKo: '3D 배 펼치기',
-      }];
+      return [{ ...OPEN_BOAT }];
     }
     if (macroId === 'inflate') {
       return [{ ...BLOW_UP }];
@@ -4928,6 +4922,28 @@ export function initOrigamiStudio() {
   }
 
   /**
+   * Once the paper is turned over, the half in front is the one that the fold through the middle had left on the table. Is
+   * nothing but the end of that half turned back here, as far as the ridge? Then it is a wing just like the first.
+   */
+  function isOtherWing(compiled, landing) {
+    const { faces } = state.compiledPlanar.finalState, moved = [];
+    for (const { uvs, pts } of compiled.endState.faces) {
+      const on = uvPolyCentroid(uvs), was = materialPointAt(faces, on);
+      if (was && dist(was, polyCentroid(pts)) >= 0.02) moved.push(on);
+    }
+    return moved.length > 0 && openHints().some(({ movingUVs, swing }) => {
+      if (!swing || swing.deg < 168 || !hasWing({ movingUVs }) || moved.some(on => isInSheets(movingUVs, on))) return false;
+      const rest = faces.filter(f => !isInSheets(movingUVs, uvPolyCentroid(f.uvs)));
+      // (the ridge: where the corners lie that both halves have)
+      const spine = rest.length < 2 ? [] : rest.flatMap(f => f.pts.filter((p, i) => movingUVs.some(poly => poly.some(q => Math.hypot(q.u - f.uvs[i].u, q.v - f.uvs[i].v) < 1e-4))));
+      const a = spine[0], b = spine.reduce((far, p) => (dist(p, a) > dist(far, a) ? p : far), a);
+      if (!a || dist(a, b) < 0.1) return false;
+      const beside = (p) => (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x), from = beside(state.dragStart);
+      return beside(landing) * Math.sign(from) <= 0.25 * Math.abs(from);
+    });
+  }
+
+  /**
    * The flap whose end is folded back here may stand over this place just as well: { flap, deg }, or null. A wing
    * stands by itself once it is folded: { own, deg }.
    */
@@ -4936,7 +4952,7 @@ export function initOrigamiStudio() {
     if (state.dragBack) return mayStandThere() ? { flap: flapSwung(), deg: standingDeg() } : state.dragBack.was.dragHingeActive && hasWing(flapSwung()) ? wing : null;
     // Folded without having been lifted: up to its old crease it is the wall of a box
     const hg = uv && made?.landing && !made.pocket ? openingsAt(uv).hinge : null, flap = hg?.hint || topUnfoldHint;
-    if (!(hg?.startDeg >= 168)) return null;
+    if (!(hg?.startDeg >= 168)) return !hg && uv && made?.landing && !made.pocket && isOtherWing(compiled, made.landing) ? wing : null;
     const foot = hingeOfFlap(hg), way = sub(hg.path.samples[hg.path.samples.length - 1].p, foot), off = sub(made.landing, foot);
     if (Math.hypot(off.x, off.y) > Math.hypot(way.x, way.y) * 0.15) return null;
     const goesAlong = compiled.endState.faces.every(({ uvs, pts }) => {
@@ -4951,7 +4967,7 @@ export function initOrigamiStudio() {
     const { dragStill: still } = state;
     if (gestureMode !== 'drag-fold' || !mayStandThere()) return null;
     const share = (performance.now() - still.at) / HAND_BACK_STAND_MS, progress = Math.min(1, (share - 0.25) / 0.75);
-    return progress > 0 ? { pointer: state.dragFinger, progress, label: t('handStandLabel', standingDeg()), isBelow: !withFinger() } : null;
+    return progress > 0 ? { pointer: state.dragFinger, progress, label: t('handStandHold', standingDeg()), isBelow: !withFinger() } : null;
   }
 
   /** How a flap stands that was held on where its end would be folded back: with the end above that place. */
@@ -7195,7 +7211,7 @@ export function initOrigamiStudio() {
         else if (best[0] !== placed && !compiled.blocked) best = walk(corner, null, true) || best;
         return !best || best[0] !== placed ? slide(best) : best;
       };
-      if (compiled.blocked || (!pocket && !isFlatPaper(base.faces))) {
+      if (compiled.blocked ? compiled.blocked !== 'thick' : !pocket && !isFlatPaper(base.faces)) {
         const isSame = (step, f) => foldsAsFarAs(base, plainStep(step), tip, f.u, f.radius);
         // (nor does it take more sheets along on the way there)
         const isOwn = !!heldUV && !pocket && isSame(placed.step, made);
@@ -8251,6 +8267,22 @@ export function initOrigamiStudio() {
     descKo: '늘 같은 너비로 앞뒤로 번갈아, 종이가 끝날 때까지 접습니다.',
   };
 
+  const OPEN_HAT = {
+    type: 'pocketOpen',
+    label: 'Open Pocket', labelEn: 'Open Pocket', labelKo: '주머니 벌려 누르기',
+    techniqueEn: 'Pocket Open', techniqueKo: '주머니 벌려 누르기',
+    descEn: 'Put your thumbs into the opening, spread front and back until the two ends meet, and press it flat into a diamond.',
+    descKo: '열린 곳에 엄지를 넣어 앞뒤로 벌리고, 양 끝이 만나면 마름모로 납작하게 누릅니다.',
+  };
+
+  const OPEN_BOAT = {
+    type: 'shape3d', mode: 'boatHull',
+    label: 'Pull Boat Hull', labelEn: 'Pull Boat Hull', labelKo: '3D 배 펼치기',
+    techniqueEn: '3D Pull-Out', techniqueKo: '3D 배 펼치기',
+    descEn: 'Take the two loose tips at the top and draw them apart, slowly, until the boat stands open.',
+    descKo: '위쪽에 겹친 두 끝을 잡고 양옆으로 천천히 벌리면 배가 됩니다.',
+  };
+
   const BLOW_UP = {
     type: 'shape3d', mode: 'inflate', bag: true,
     label: '3D Inflate', labelEn: '3D Inflate', labelKo: '입체 부풀리기',
@@ -8298,16 +8330,8 @@ export function initOrigamiStudio() {
     const pulls = [
       ['pull3dPockets', { ...FOUR_POCKETS }],
       ['pull3dPleats', { ...PLEATS.ridges }],
-      lastStep.type === 'pocketOpen' && spanL >= 5.5 && ['pull3dBoat', {
-        type: 'shape3d', mode: 'boatHull',
-        label: 'Pull Boat Hull', labelEn: 'Pull Boat Hull', labelKo: '3D 배 펼치기',
-        techniqueEn: '3D Pull-Out', techniqueKo: '3D 배 펼치기',
-      }],
-      isHatTriangle && ['pull3dPocket', {
-        type: 'pocketOpen',
-        label: 'Open Pocket', labelEn: 'Open Pocket', labelKo: '주머니 벌려 누르기',
-        techniqueEn: 'Pocket Open', techniqueKo: '주머니 벌려 누르기',
-      }],
+      lastStep.type === 'pocketOpen' && spanL >= 5.5 && ['pull3dBoat', { ...OPEN_BOAT }],
+      isHatTriangle && ['pull3dPocket', { ...OPEN_HAT }],
       (spanL > 14 ? best : upright) > 0.93 && ['pull3dBlow', { ...BLOW_UP }],
     ];
     // Offer only what real paper could end up in, and what comes out as even as it was
@@ -9144,17 +9168,58 @@ export function initOrigamiStudio() {
     });
     if (!compiled || compiled.blocked) return false;
     foldWhatIsShown();
+    takePull3D({ step, compiled }, isOn(-6) ? null : grab);
+    return true;
+  }
+
+  function takePull3D({ step, compiled }, grab = null) {
+    const { x, y } = lastCam.pullHandleRect || {};
     gestureMode = 'pull-3d';
-    state.pull3DAt = { x: phRect.x, y: phRect.y };
+    state.pull3DAt = x === undefined ? null : { x, y };
     state.pull3DStep = step;
     state.pull3DCompiled = compiled;
-    state.pull3DGrab = isOn(-6) ? null : grab;
+    state.pull3DGrab = grab;
     state.pull3DActive = true;
     state.pull3DProgress = 0.04;
+    state.hoverCorner = state.hoveredSnap = null; // (the corner is on its way now)
     paperAudio.pickup();
     paperAudio.startRustle();
     triggerHaptic(8);
     updateFreeBanner();
+  }
+
+  /** A boat or pleats open when they are drawn apart: { step, compiled }, once that has been found out while the paper rested (see thinkAhead). */
+  function drawnOpen() {
+    const { of, spec } = pull3DCache;
+    if (of !== state.compiledPlanar || !['pull3dBoat', 'pull3dPleats'].includes(spec?.labelKey) || state.playPos < state.freeSteps.length - 0.01) return null;
+    spec.compiled ||= compilePlanarStep(of.finalState, spec.step);
+    return spec.compiled.blocked ? null : spec;
+  }
+
+  /** Is this the tip where the two ends of the boat lie on each other, and does the hand draw one of them off to its side? */
+  function drawsEndsApart({ pt }, dx, dy, w, h) {
+    const spec = drawnOpen();
+    if (!spec || spec.labelKey !== 'pull3dBoat') return null;
+    const open = spec.compiled.evaluate(0, { progress: 1, bend: false }).faces, ends = [];
+    for (const { pts, uvs } of state.compiledPlanar.finalState.faces) {
+      pts.forEach((p, i) => { const to = dist(p, pt) < 0.03 && materialPointAt(open, uvs[i], 1e-3); if (to) ends.push(to); });
+    }
+    let way = null, most = 0.3;
+    for (const a of ends) for (const b of ends) if (Math.hypot(b.x - a.x, b.y - a.y) > most) { way = v3(b.x - a.x, b.y - a.y, 0); most = Math.hypot(way.x, way.y); }
+    if (!way) return null;
+    const [from, to] = [pt, add(pt, scale(way, 0.2 / most))].map(p => projectPoint(worldToCamera(p, lastCam), w, h)), ux = to.x - from.x, uy = to.y - from.y;
+    return Math.abs(dx * ux + dy * uy) > 0.72 * Math.hypot(dx, dy) * Math.hypot(ux, uy) ? spec : null;
+  }
+
+  /** Pulled off the paper there is nothing to fold: that draws a boat, or pleats, open instead. */
+  function opensByPullingOff(x, y) {
+    if (!isHandMode() || !state.dragOutwards || !state.dragCancelZone || state.dragHingeActive || state.dragIsUnfold || state.dragReopened || state.dragHome || state.dragSlid) return false;
+    if (Math.hypot(x - dragStartX, y - dragStartY) < (withFinger() ? 26 : 18)) return false;
+    const spec = drawnOpen();
+    if (!spec) return false;
+    clearInteractiveDraft();
+    [dragStartX, dragStartY] = [x, y]; // (from here on it opens, without a jump)
+    takePull3D(spec);
     return true;
   }
 
@@ -9480,6 +9545,8 @@ export function initOrigamiStudio() {
     if (rubbedFrom && hp.grab.pt && dist(hp.grab.pt, rubbedFrom.pt) < 0.05 && isRubMotion(rubbedFrom.segs, dx, dy, 0.92)) learnRub(false);
     rubbedFrom = null;
     ridgeBeside = !hp.wants && isRubMotion(hp.ridges, dx, dy, 0.92) ? hp.ridges : null;
+    const boat = useAll || hp.chosen || hp.grab.picked || hp.grab.edge ? null : drawsEndsApart(hp.grab, dx, dy, w, h);
+    if (boat) return void takePull3D(boat);
     liftPaper(hp, useAll, e, x, y, w, h);
   }
 
@@ -10074,6 +10141,7 @@ export function initOrigamiStudio() {
       state.dragStill = trackStillness(state.dragStill, hold.x, hold.y, handAt, withFinger() ? 6 : 4);
       if (state.dragBackOff && Math.hypot(hold.x - state.dragBackOff.x, hold.y - state.dragBackOff.y) > (withFinger() ? 10 : 7)) state.dragBackOff = null;
       updateDirectDragFold(hold.x, hold.y, w, h);
+      if (opensByPullingOff(x, y)) return;
       noteLanding(handAt);
       updateFreeBanner();
       return;
@@ -13329,7 +13397,7 @@ export function initOrigamiStudio() {
       const began = performance.now();
       if (!ahead.isHeard) paperAudio.getReady();
       ahead.isHeard = true;
-      while (performance.now() - began < 5) if (!(isHandMode() && sheet.prepareHints()) && !lookForPull3D()) { ahead.since = Infinity; break; }
+      while (performance.now() - began < 5) if (![isHandMode() && sheet.prepareHints(), lookForPull3D()].some(Boolean)) { ahead.since = Infinity; break; }
     }
   }
 
@@ -13457,7 +13525,7 @@ export function initOrigamiStudio() {
           previewFaces: computeFreePreviewFaces(),
           dragStart: state.dragStart,
           dragCurrent: state.dragCurrent,
-          dragSnapLabel: state.dragTold && state.dragSnapped && state.dragSnapLabel ? `${state.dragSnapLabel} · ${t('besideLabel')}` : state.dragSnapLabel,
+          dragSnapLabel: untilItStands() ? '' : state.dragTold && state.dragSnapped && state.dragSnapLabel ? `${state.dragSnapLabel} · ${t('besideLabel')}` : state.dragSnapLabel,
           dragCrease: state.dragCrease,
           dragMirrorCrease: state.dragMirrorCrease,
           mirrorAxisX,
@@ -13852,12 +13920,14 @@ export function initOrigamiStudio() {
 
   /** All of the paper as it lies on the stage, in a picture of whatever shape. */
   function pictureOfStage(width, height) {
-    const transparentBg = !!$('png-transparent')?.checked, frame = evaluateAtPos(state.playPos);
+    const transparentBg = !!$('png-transparent')?.checked, frame = evaluateAtPos(state.playPos), view = wholeView(frame.faces, state.playPos);
+    // (seen from the chair flat paper narrows towards the far side: its picture is taken from straight above)
+    if (/^(front|back)$/.test(state.activeCamPreset) && liesFlatAt(state.playPos)) view.pitch = 0;
     return renderSnapshotPng(frame, {
       width,
       height,
       transparentBg,
-      camera: wholeView(frame.faces, state.playPos),
+      camera: view,
       frontColor: state.frontColor,
       backColor: state.backColor,
       paperPattern: state.paperPattern,
@@ -13881,6 +13951,14 @@ export function initOrigamiStudio() {
     img.src = pictureOfStage(520, Math.round((520 * ph) / pw));
   }
 
+  const ACROSS = { pitch: -0.86, spin: -0.5 }, HELD_UP = { yaw: 0.52, pitch: 0.38 };
+  /** Whatever view is on, the sheet is drawn like a page of a book: from straight above, and from the side where paper stands or is made to. */
+  function sheetView(faces, pos) {
+    const { center, radius } = computePaperBounds(faces), isFlat = liesFlatAt(Math.floor(pos)) && liesFlatAt(Math.ceil(pos));
+    const from = isFlat ? { yaw: 0, pitch: 0, spin: 0 } : restsOnDesk(faces).rests ? { yaw: 0, ...ACROSS } : { ...HELD_UP, spin: 0 };
+    return { ...from, target: center, distance: state.mode === 'free' ? idealDistanceForRadius(radius) : libraryDistanceAt(pos) };
+  }
+
   /** What the hand does in a step, for its picture on the sheet: the way the paper has still to go there, and in words. */
   function handInStep(i) {
     const step = getActiveModel().steps[i], turns = foldsInTurn(step);
@@ -13889,7 +13967,7 @@ export function initOrigamiStudio() {
     const carry = pickCarryCorner(frames, null, (f, faceIdx, j) => practiceSpotPath(frames, f, faceIdx, f.pts[j], f.uvs?.[j]));
     if (!carry) return null;
     const own = step.folds?.[0] || step, type = own.foldType || own.type, isPlain = /^(valley|mountain)$/.test(type);
-    const { yaw, pitch, spin } = state.camera, side = Math.cos(yaw) * Math.cos(pitch) < 0 ? -1 : 1;
+    const { spin } = sheetView(frames[0], i + sheetMoment(step)), side = 1; // (as its picture is seen)
     // (the name of that way stands above already)
     const inWay = Object.entries(t('foldWayTitles')).find(([way]) => way === (own.way || { insideReverse: 'inside', outsideReverse: 'outside' }[type] || type))?.[1].replace(/ \([^)]*\)$/, '');
     const kind = step.pleats ? '' : type === 'unfoldAll' ? '' : /^unfold/.test(type) ? 'open' : type === 'stand' ? 'stand' : isCreasedOnly(step) ? 'mark' : isPlain ? 'fold' : inWay ? 'way' : '';
@@ -13910,7 +13988,7 @@ export function initOrigamiStudio() {
     const model = getLocalizedActiveModel();
     const pSpec = state.mode === 'free' ? state.freePaper : (getActiveModel().paper || { width: 2, height: 2 });
     state.sheetCanvas = renderInstructionSheetCanvas(model, evaluateAtPos, {
-      camera: wholeView,
+      camera: sheetView,
       handIn: handInStep,
       frontColor: state.frontColor,
       backColor: state.backColor,
@@ -14803,10 +14881,15 @@ export function initOrigamiStudio() {
     }
     if (notify) showToast(t('toastCamReset'), 1400);
   }
+  /** Is there nothing that stands up from the paper at this moment? */
+  function liesFlatAt(pos) {
+    const heights = evaluateAtPos(pos).faces.flatMap(f => f.pts.map(p => p.z || 0));
+    return heights.reduce((most, z) => Math.max(most, z), -Infinity) - heights.reduce((least, z) => Math.min(least, z), Infinity) < 0.06;
+  }
   /** From the side, to see how high it stands. Paper on the desk: the head goes down to the right of the chair, not around to the far side. */
   function lookAcross() {
     const isBack = isViewingBackSide();
-    if (state.mode === 'free') applyCameraPreset(...(onTheDesk().rests ? [isBack ? Math.PI : 0, -0.86, '3d', isBack ? 0.5 : -0.5] : [0.52, 0.38, '3d', 0, true]));
+    if (state.mode === 'free') applyCameraPreset(...(onTheDesk().rests ? [isBack ? Math.PI : 0, ACROSS.pitch, '3d', isBack ? -ACROSS.spin : ACROSS.spin] : [HELD_UP.yaw, HELD_UP.pitch, '3d', 0, true]));
     else applyCameraPreset(...(isAtDesk() ? [(isBack ? Math.PI : 0) + 0.38, -0.66] : [0.52, 0.38]), '3d');
   }
   /** What lies on the desk is seen as from there: from the side with the head low, or from straight above. */

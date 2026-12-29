@@ -7648,5 +7648,42 @@ console.log('\n=== 103. Paper with many cuts, a full storage, works that are too
   console.log(`  [OK] A mended fold takes the later ones along (${homes} of ${tried} library folds back as they were)`);
 }
 
+// 105. Paper on its way down: no sheet shows through those that lie on it
+{
+  const folded = [
+    { type: 'valley', p1: [0, 1.45], p2: [0, -1.45], side: 1, angleDeg: 180, layerScope: 'all' },
+    { type: 'valley', p1: [-1.8, 0], p2: [0.78, 0], side: 1, angleDeg: 180, layerScope: 'top', targetLayer: 0.5, seedPoint: [-0.507, 0.84], heldUV: [0.754, 0.985], heldWith: [[0.25, 0.5]] },
+    { type: 'valley', p1: [-1.075, -1.075], p2: [0.075, 0.075], side: 1, angleDeg: 180, layerScope: 'top', targetLayer: 1.5, seedPoint: [-0.92, -0.08], heldUV: [0.008, 0.507], heldWith: [[0.25, 0.25], [0.75, 0.25], [0.75, 0.75]] },
+    { type: 'cut', lines: [[[0.156, -0.345], [-0.152, -0.472], [0.126, -0.621]]] },
+    { type: 'cut', lines: [[[-0.576, -0.515], [-0.545, -0.557], [-0.533, -0.595], [-0.532, -0.625], [-0.54, -0.654], [-0.554, -0.681], [-0.567, -0.696], [-0.595, -0.712], [-0.711, -0.657]]] },
+    { type: 'cut', lines: [[[-0.57, -1.054], [-0.483, -0.864], [-0.392, -1.054]]] },
+    { type: 'cut', lines: [[[-0.164, -0.124], [0, -0.205]]] },
+  ];
+  const { compiledSteps } = compilePlanarTimeline({ width: 2, height: 2 }, [...folded, { type: 'unfoldLast' }]), opens = compiledSteps[compiledSteps.length - 1];
+  const camera = { yaw: 0, pitch: -0.4, distance: 5, target: { x: 0, y: -0.3, z: 0 } }, red = '#cf4436', cream = '#fffdf5';
+  /** What is seen at a grid of places: the last paint that went over each. */
+  const seenAt = (t) => {
+    const paints = [];
+    let ink = '', path = [];
+    const shade = (stops) => ({ stops, addColorStop: (_, c) => stops.push(c) }), pen = new Proxy(makeMockCtx(), {
+      get: (o, key) => (key === 'createLinearGradient' ? () => shade([]) : key === 'beginPath' ? () => { path = []; } : key === 'moveTo' ? (x, y) => path.push([[x, y]]) : key === 'lineTo' ? (x, y) => path[path.length - 1].push([x, y]) : key === 'fill' ? () => {
+        const rgb = ink?.stops && /^rgb\((\d+), ?(\d+), ?(\d+)\)$/.exec(ink.stops[0]); // (a sheet, not one of the ridges)
+        if (rgb) paints.push({ path, isRed: rgb[1] - rgb[2] > 70 });
+      } : o[key]),
+      set: (o, key, v) => { if (key === 'fillStyle') ink = v; o[key] = v; return true; },
+    });
+    renderOrigami3D(pen, 900, 650, { ...opens.evaluate(t), guides: [] }, { camera, frontColor: red, backColor: cream, desk: { half: 1.6, alpha: 1 } });
+    const isIn = ([x, y], P) => P.reduce((inside, a, i) => { const b = P[(i + 1) % P.length]; return (a[1] > y) !== (b[1] > y) && x < ((b[0] - a[0]) * (y - a[1])) / (b[1] - a[1]) + a[0] ? !inside : inside; }, false);
+    const topAt = (at) => paints.reduce((top, p) => (p.path.some(P => isIn(at, P)) ? p : top), null);
+    const spots = Array.from({ length: 60 * 44 }, (_, i) => [150.3 + (i % 60) * 10, 80.7 + Math.floor(i / 60) * 12]).filter(topAt);
+    // (the rims of the sheets, drawn a little apart, are red lines)
+    return { paper: spots.length, red: spots.filter(([x, y]) => [[0, 0], [3, 0], [-3, 0], [0, 3], [0, -3]].every(([dx, dy]) => topAt([x + dx, y + dy])?.isRed)).length };
+  };
+  const moments = Array.from({ length: 24 }, (_, i) => (i < 6 ? 0.1 + i * 0.02 : 0.76 + (i - 6) * 0.01)), looks = moments.map(seenAt);
+  assert(looks.every(({ paper }) => paper > 100), `105: the paper is in the picture (${Math.min(...looks.map(q => q.paper))} places)`);
+  assert(looks.every(({ red: seen }) => !seen), `105: a snowflake that lies back up shows its back all the way (${looks.map((q, i) => (q.red ? `${moments[i].toFixed(2)}: ${q.red} ` : '')).join('')}places of the front)`);
+  console.log('  [OK] Paper on its way down is painted in the order it lies in');
+}
+
 console.log(`\nSUMMARY: ${passed} passed, ${failed} failed`);
 if (failed > 0) process.exit(1);
